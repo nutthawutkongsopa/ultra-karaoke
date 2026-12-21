@@ -1,0 +1,15 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod app;
+mod emk;
+mod library;
+mod lyrics;
+mod ncn;
+mod player;
+
+fn main() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("Ultra Karaoke").with_inner_size([1280.0, 760.0]),
+        ..Default::default()
+    };
+    eframe::run_native("Ultra Karaoke", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
