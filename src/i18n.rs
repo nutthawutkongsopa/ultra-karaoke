@@ -105,6 +105,7 @@ const EN: &[(&str, &str)] = &[
     ("แสดง VU meter บนจอ", "Show VU meter on screen"),
     ("ค้างค่าสูงสุด (วินาที)", "Peak hold (s)"),
     ("เปิดมิกเซอร์ (F2)", "Open mixer (F2)"),
+    ("เสียงสแนร์", "Snare"),
     ("ชุดซาวด์ฟ้อนท์", "SoundFont set"),
     ("แต่ละชุดจำว่าเครื่องดนตรีไหนใช้ซาวด์ฟ้อนท์ไหน (ตั้งในตั้งค่า › เสียงและอุปกรณ์) กดเพื่อสลับตามแนวเพลง", "Each set remembers which SoundFont each instrument uses (Settings › Sound & devices); switch it per music style"),
     ("ปิดเสียง", "Mute"),

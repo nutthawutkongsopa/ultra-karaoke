@@ -241,6 +241,17 @@ fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
             patch_combo(ui, ("lock", ch), ch, lock, t("ไม่ล็อก (ตามเพลง)"), 260.0);
             ui.end_row();
         }
+        // snare lock: every GM snare hit (38/40) plays this drum note instead
+        const SNARES: [(u8, &str); 5] = [(38, "Acoustic Snare"), (40, "Electric Snare"), (37, "Side Stick"), (39, "Hand Clap"), (31, "Sticks")];
+        ui.label(t("เสียงสแนร์"));
+        let shown = locks.snare.map_or(t("ไม่ล็อก (ตามเพลง)").to_string(), |n| SNARES.iter().find(|s| s.0 == n).map_or(format!("{n}"), |s| s.1.to_string()));
+        egui::ComboBox::from_id_salt("lock-snare").width(260.0).selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut locks.snare, None, t("ไม่ล็อก (ตามเพลง)"));
+            for (n, name) in SNARES {
+                ui.selectable_value(&mut locks.snare, Some(n), format!("{n} {name}"));
+            }
+        });
+        ui.end_row();
     });
 }
 
