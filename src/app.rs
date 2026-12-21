@@ -495,10 +495,10 @@ impl App {
                     let vocal_ch = l.vocal_ch;
                     // the song's own mixer profile, else the default one (before load, so it seeks with it)
                     let profile = library::song_profile(&self.db, &song.path);
-                    let want = self.prefs.engine.profiles.iter().position(|n| *n == profile).unwrap_or(0);
+                    let want = self.prefs.engine.profiles.iter().position(|p| p.name == profile).unwrap_or(0);
                     if want != self.prefs.engine.profile {
                         let mut cfg = self.prefs.engine.clone();
-                        cfg.profile = want;
+                        cfg.set_profile(want);
                         let dev = self.prefs.audio_device.clone();
                         self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, 0.0);
                     }

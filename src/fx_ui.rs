@@ -166,35 +166,11 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
     *cfg != before
 }
 
-/// Settings › sound & devices: extra SoundFonts, output device, MIDI out.
-/// The main SoundFont row is drawn by the caller.
+/// Settings › sound & devices: output device, MIDI out (SoundFonts have their own page).
 pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String, devices: &[String], ports: &[String]) -> Action {
     let before = cfg.clone();
     let before_dev = device.clone();
     let mut action = Action::None;
-
-    theme::section(ui, t("ซาวด์ฟ้อนท์เพิ่มเติม"));
-    theme::help(ui, t("ใช้ซาวด์ฟ้อนท์อื่นกับเครื่องดนตรีบางชนิด เช่น กลองหรือเบสจากอีกไฟล์"));
-    let mut remove = None;
-    for (i, p) in cfg.extra_soundfonts.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.label(format!("{}.", i + 1));
-            ui.label(theme::file_name(p)).on_hover_text(p);
-            if ui.button(t("เอาออก")).clicked() {
-                remove = Some(i);
-            }
-        });
-    }
-    if let Some(i) = remove {
-        cfg.remove_soundfont(i);
-    }
-    if ui.button(t("+ เพิ่มซาวด์ฟ้อนท์…")).clicked()
-        && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
-    {
-        cfg.extra_soundfonts.push(f.to_string_lossy().into_owned());
-    }
-
-    theme::help(ui, t("เลือกว่าแต่ละเครื่องดนตรีใช้ซาวด์ฟ้อนท์และเสียงไหน ได้ที่ซินธ์มิกเซอร์ (F10) › โปรไฟล์"));
 
     theme::section(ui, t("อุปกรณ์เสียงออก"));
     ui.horizontal(|ui| {
@@ -235,8 +211,6 @@ pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String
         action
     } else if *device != before_dev {
         Action::Device
-    } else if cfg.extra_soundfonts != before.extra_soundfonts {
-        Action::ReloadSoundFonts
     } else if cfg.midi_out != before.midi_out {
         Action::MidiOuts
     } else if *cfg != before {

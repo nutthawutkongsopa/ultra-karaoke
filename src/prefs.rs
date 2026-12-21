@@ -175,6 +175,7 @@ mod tests {
         p.engine.groups[4].strip.gain = 0.5;
         p.engine.groups[0].icon = "piano.png".into();
         p.engine.add_profile("ลูกทุ่ง".into());
+        p.engine.groups[3].strip.mute = true;
         p.locks.drums = Some(25);
         p.locks.snare = Some(40);
         p.midi_in = "USB MIDI".into();

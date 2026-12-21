@@ -123,7 +123,7 @@ impl Default for InstStrip {
 
 /// A user-defined instrument group (one synth-mixer strip): GM programs (melodic) or
 /// drum notes on channel 10 (`drum`). A program/note belongs to at most one group of its kind.
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 pub struct InstGroup {
     pub name: String,
     #[serde(default)]
@@ -135,23 +135,63 @@ pub struct InstGroup {
     pub icon: String,
     #[serde(default)]
     pub strip: InstStrip,
-    /// Sound per mixer profile (index = `EngineCfg::profiles`); None = use the default profile's.
+    /// Its sound: None = the default SoundFont, playing the song's own program.
     #[serde(default)]
-    pub patches: Vec<Option<Patch>>,
+    pub patch: Option<Patch>,
+    /// Per-profile sounds from the first profiles version (SoundFont by index); read once to migrate.
+    #[serde(default, skip_serializing)]
+    pub patches: Vec<Option<OldPatch>>,
 }
 
-/// A strip's sound in one mixer profile: a SoundFont and optionally one of its presets.
+/// A group's sound: a whole SoundFont, or one preset in it.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Patch {
-    /// 0 = main SoundFont, n = `extra_soundfonts[n - 1]`.
-    pub sf: u8,
+    /// SoundFont file; one that is no longer in the list plays from the default SoundFont.
+    pub sf: String,
     /// (bank, program) in that SoundFont; None = the song's own program.
     pub preset: Option<(u16, u8)>,
     /// Shown on the strip.
     pub name: String,
 }
 
-/// Name of the fixed first mixer profile, the fallback for strips other profiles leave unset.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+pub struct OldPatch {
+    sf: u8,
+    preset: Option<(u16, u8)>,
+    name: String,
+}
+
+/// A mixer profile: its own instrument groups (with their sounds and mixer settings).
+/// The active profile's groups live in `EngineCfg::groups`; its entry here stays empty.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(from = "ProfileIn")]
+pub struct Profile {
+    pub name: String,
+    pub groups: Vec<InstGroup>,
+}
+
+/// The first profiles version stored only names.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProfileIn {
+    Name(String),
+    Full {
+        name: String,
+        #[serde(default)]
+        groups: Vec<InstGroup>,
+    },
+}
+
+impl From<ProfileIn> for Profile {
+    fn from(p: ProfileIn) -> Self {
+        match p {
+            ProfileIn::Name(name) => Profile { name, groups: Vec::new() },
+            ProfileIn::Full { name, groups } => Profile { name, groups },
+        }
+    }
+}
+
+/// Name of the fixed first mixer profile.
 pub const DEFAULT_PROFILE: &str = "ค่าเริ่มต้น";
 
 /// HandyKaraoke's grouping: 26 melodic types + 16 drum pieces (`gm::INST`).
@@ -165,7 +205,7 @@ pub fn default_groups() -> Vec<InstGroup> {
                 .filter(|&m| if drum { crate::gm::inst_of_drum(m) == i } else { crate::gm::inst_of_program(m) == i })
                 .collect();
             let icon = format!("{}{}", crate::icons::PREFIX, crate::icons::DEFAULT[i]);
-            InstGroup { name: name.to_string(), drum, members, icon, strip: InstStrip::default(), patches: Vec::new() }
+            InstGroup { name: name.to_string(), drum, members, icon, ..Default::default() }
         })
         .collect()
 }
@@ -181,11 +221,11 @@ pub struct EngineCfg {
     pub master: Vec<FxSlot>,
     /// Extra SoundFonts; index 0 is always the main SoundFont from the settings.
     pub extra_soundfonts: Vec<String>,
-    /// Mixer profile names; [0] is the fixed default profile.
-    pub profiles: Vec<String>,
-    /// Active profile.
+    /// Mixer profiles; [0] is the fixed default profile.
+    pub profiles: Vec<Profile>,
+    /// Active profile (its groups are `groups`).
     pub profile: usize,
-    /// Synth-mixer groups (user-editable; defaults to HandyKaraoke's layout).
+    /// The active profile's synth-mixer groups (user-editable; defaults to HandyKaraoke's layout).
     #[serde(default)]
     pub groups: Vec<InstGroup>,
     /// Pre-groups configs stored one strip per `gm::INST`; read once to migrate.
@@ -211,7 +251,7 @@ impl Default for EngineCfg {
             buses: vec![BusCfg { name: "Main".into(), channels: 0xFFFF, gain: 1.0, speaker: Speaker::Stereo, fx: Vec::new() }],
             master,
             extra_soundfonts: Vec::new(),
-            profiles: vec![DEFAULT_PROFILE.into()],
+            profiles: vec![Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new() }],
             profile: 0,
             groups: default_groups(),
             inst: Vec::new(),
@@ -269,58 +309,64 @@ impl EngineCfg {
         if s.mute || (solo && !s.solo) { 0.0 } else { s.gain }
     }
 
-    /// A group's sound in the active profile, else in the default profile.
+    /// A group's sound (None = default SoundFont, song's program).
     pub fn patch(&self, group: Option<usize>) -> Option<&Patch> {
-        let p = &self.groups.get(group?)?.patches;
-        p.get(self.profile).and_then(Option::as_ref).or_else(|| p.first().and_then(Option::as_ref))
+        self.groups.get(group?)?.patch.as_ref()
     }
 
-    /// Set a group's sound in the active profile (None = fall back to the default profile).
-    pub fn set_patch(&mut self, group: usize, patch: Option<Patch>) {
-        let p = &mut self.groups[group].patches;
-        if p.len() <= self.profile {
-            p.resize(self.profile + 1, None);
+    /// Make profile `i` active: park the current groups in their profile, take out `i`'s.
+    pub fn set_profile(&mut self, i: usize) {
+        if i == self.profile || i >= self.profiles.len() {
+            return;
         }
-        p[self.profile] = patch;
+        self.profiles[self.profile].groups = std::mem::take(&mut self.groups);
+        self.groups = std::mem::take(&mut self.profiles[i].groups);
+        self.profile = i;
     }
 
+    /// New profile starting as a copy of the active one, and switch to it.
     pub fn add_profile(&mut self, name: String) {
-        self.profiles.push(name);
-        self.profile = self.profiles.len() - 1;
+        self.profiles.push(Profile { name, groups: self.groups.clone() });
+        self.set_profile(self.profiles.len() - 1);
     }
 
-    /// Delete profile `i` (never the default) and its sounds.
+    /// Delete profile `i` (never the default).
     pub fn remove_profile(&mut self, i: usize) {
         if i == 0 || i >= self.profiles.len() {
             return;
         }
-        self.profiles.remove(i);
-        for g in &mut self.groups {
-            if i < g.patches.len() {
-                g.patches.remove(i);
-            }
+        if i == self.profile {
+            self.set_profile(0);
         }
-        if self.profile >= i {
+        self.profiles.remove(i);
+        if self.profile > i {
             self.profile -= 1;
         }
     }
 
-    /// Forget extra SoundFont `i` (0-based in `extra_soundfonts`); sounds on it go back to the main one.
+    /// Every group of every profile (for repairs and SoundFont removal).
+    fn all_groups(&mut self) -> impl Iterator<Item = &mut InstGroup> {
+        self.groups.iter_mut().chain(self.profiles.iter_mut().flat_map(|p| p.groups.iter_mut()))
+    }
+
+    /// Forget extra SoundFont `i` (0-based in `extra_soundfonts`); groups on it go back to the default.
     pub fn remove_soundfont(&mut self, i: usize) {
-        self.extra_soundfonts.remove(i);
-        let removed = (i + 1) as u8;
-        for p in self.groups.iter_mut().flat_map(|g| g.patches.iter_mut()) {
-            match p {
-                Some(x) if x.sf == removed => *p = None,
-                Some(x) if x.sf > removed => x.sf -= 1,
-                _ => {}
+        let path = self.extra_soundfonts.remove(i);
+        for g in self.all_groups() {
+            if g.patch.as_ref().is_some_and(|p| p.sf == path) {
+                g.patch = None;
             }
         }
     }
 
+    /// Loaded-SoundFont index of a file: 0 = default (also for files not in the list).
+    pub fn sf_index(&self, path: &str) -> usize {
+        self.extra_soundfonts.iter().position(|p| p == path).map_or(0, |i| i + 1)
+    }
+
     /// SoundFont a group plays from in the active profile.
     pub fn sf_for(&self, group: Option<usize>, n_soundfonts: usize) -> usize {
-        (self.patch(group).map_or(0, |p| p.sf) as usize).min(n_soundfonts.saturating_sub(1))
+        self.patch(group).map_or(0, |p| self.sf_index(&p.sf)).min(n_soundfonts.saturating_sub(1))
     }
 
     /// SoundFonts the active profile plays from (always includes the main one), sorted.
@@ -337,14 +383,41 @@ impl EngineCfg {
         self.buses.iter().enumerate().skip(1).find(|(_, b)| b.channels & (1 << ch) != 0).map_or(0, |(i, _)| i)
     }
 
+    /// Profiles saved as names only (groups shared, sounds per profile): give every profile
+    /// its own copy of the groups with that profile's sound (else the default profile's).
+    fn migrate_profiles(&mut self) {
+        let extra = self.extra_soundfonts.clone();
+        let convert = |old: &Vec<Option<OldPatch>>, k: usize| {
+            old.get(k).cloned().flatten().or_else(|| old.first().cloned().flatten()).map(|o| Patch {
+                sf: if o.sf == 0 { String::new() } else { extra.get(o.sf as usize - 1).cloned().unwrap_or_default() },
+                preset: o.preset,
+                name: o.name,
+            })
+        };
+        let active = self.profile;
+        for k in 0..self.profiles.len() {
+            if k != active && self.profiles[k].groups.is_empty() {
+                self.profiles[k].groups = self.groups.iter().map(|g| InstGroup { patch: convert(&g.patches, k), patches: Vec::new(), ..g.clone() }).collect();
+            }
+        }
+        self.profiles[active].groups.clear();
+        for g in &mut self.groups {
+            if !g.patches.is_empty() {
+                g.patch = convert(&g.patches, active);
+                g.patches.clear();
+            }
+        }
+    }
+
     /// Repair a config read from disk (missing/short vectors).
     pub fn sanitize(mut self) -> Self {
         if self.buses.is_empty() {
             self.buses = EngineCfg::default().buses;
         }
         if self.profiles.is_empty() {
-            self.profiles.push(DEFAULT_PROFILE.into());
+            self.profiles.push(Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new() });
         }
+        self.profiles[0].name = DEFAULT_PROFILE.into();
         self.profile = self.profile.min(self.profiles.len() - 1);
         if self.groups.is_empty() {
             self.groups = default_groups();
@@ -377,8 +450,8 @@ impl EngineCfg {
             }
             self.icons_set = 2;
         }
-        for g in &mut self.groups {
-            g.patches.truncate(self.profiles.len());
+        self.migrate_profiles();
+        for g in self.all_groups() {
             g.members.retain(|&m| m < 128);
             g.members.sort();
             g.members.dedup();
@@ -467,8 +540,9 @@ mod tests {
         let mut c = EngineCfg::default();
         c.buses.push(BusCfg { name: "Vocal".into(), channels: 1 << 8, gain: 1.0, speaker: Speaker::Left, fx: vec![FxSlot::new(FxKind::Echo)] });
         assert_eq!((c.bus_of(8), c.bus_of(0)), (1, 0));
-        let pat = |sf: u8, preset: Option<(u16, u8)>| Some(Patch { sf, preset, name: String::new() });
-        c.set_patch(5, pat(1, None)); // Bass from extra SoundFont 1 in the default profile
+        c.extra_soundfonts = vec!["/sf/a.sf2".into(), "/sf/b.sf2".into()];
+        let pat = |sf: &str, preset: Option<(u16, u8)>| Some(Patch { sf: sf.into(), preset, name: String::new() });
+        c.groups[5].patch = pat("/sf/a.sf2", None); // Bass: whole extra SoundFont 1
 
         let json = serde_json::to_string(&c).unwrap();
         let back: EngineCfg = serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize();
@@ -481,22 +555,41 @@ mod tests {
         assert_eq!((fixed.profile, fixed.buses[1].fx[0].params.len(), fixed.buses[1].fx[0].params[0]), (0, 3, 2000.0));
         assert_eq!(FxKind::Eq15.params().len(), 15);
 
-        // profiles: unset strips fall back to the default profile, deleting shifts the rest
-        c.add_profile("ลูกทุ่ง".into());
-        c.set_patch(0, pat(2, Some((0, 3))));
-        assert_eq!((c.sf_for(Some(0), 3), c.sf_for(Some(5), 3), c.sf_for(Some(1), 3), c.sf_for(None, 3)), (2, 1, 0, 0));
-        assert_eq!(c.sf_for(Some(0), 2), 1); // clamped to the loaded SoundFonts
-        assert_eq!(c.used_soundfonts(3), vec![0, 1, 2]);
-        c.profile = 0;
+        // SoundFonts by file: unknown files and "no sound" play from the default one
+        assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3), c.sf_for(Some(5), 1)), (1, 0, 0, 0));
+        c.groups[0].patch = pat("/gone.sf2", Some((0, 3)));
         assert_eq!(c.sf_for(Some(0), 3), 0);
+        // profiles: a new one copies the active groups; each keeps its own groups, sounds and faders
+        c.add_profile("ลูกทุ่ง".into());
+        assert_eq!((c.profile, c.groups[5].patch.clone(), c.profiles[1].groups.len()), (1, pat("/sf/a.sf2", None), 0));
+        c.groups[5].patch = pat("/sf/b.sf2", Some((0, 33)));
+        c.groups[5].strip.gain = 0.3;
+        c.groups.pop();
+        assert_eq!(c.used_soundfonts(3), vec![0, 2]);
+        c.set_profile(0);
+        assert_eq!((c.groups.len(), c.groups[5].strip.gain, c.sf_for(Some(5), 3)), (42, 1.0, 1));
+        assert_eq!(c.profiles[1].groups.len(), 41);
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize(), c);
         c.add_profile("สากล".into());
         c.remove_profile(1);
-        assert_eq!((c.profiles.len(), c.profile, c.groups[0].patches.len()), (2, 1, 1));
+        assert_eq!((c.profiles.len(), c.profile, c.profiles[1].name.as_str()), (2, 1, "สากล"));
+        c.remove_profile(1); // deleting the active one falls back to the default
+        assert_eq!((c.profiles.len(), c.profile, c.groups.len()), (1, 0, 42));
         c.remove_profile(0); // the default stays
-        assert_eq!(c.profiles[0], DEFAULT_PROFILE);
-        c.extra_soundfonts = vec!["a.sf2".into(), "b.sf2".into()];
+        assert_eq!(c.profiles[0].name, DEFAULT_PROFILE);
         c.remove_soundfont(0);
-        assert_eq!((c.patch(Some(5)), c.extra_soundfonts.len()), (None, 1));
+        assert_eq!((c.groups[5].patch.clone(), c.extra_soundfonts.len()), (None, 1));
+        // the first profiles version (names + per-profile sounds by SoundFont index) migrates
+        let v1: EngineCfg = serde_json::from_str(
+            r#"{"extra_soundfonts":["/x.sf2"],"profiles":["ค่าเริ่มต้น","ลูกทุ่ง"],"profile":1,
+                "groups":[{"name":"Piano","members":[0],"patches":[{"sf":1,"preset":null,"name":"x"},{"sf":0,"preset":[0,4],"name":"EP"}]},
+                          {"name":"Bass","members":[33],"patches":[{"sf":1,"preset":null,"name":"x"}]}]}"#,
+        )
+        .unwrap();
+        let v1 = v1.sanitize();
+        assert_eq!((v1.profile, v1.groups[0].patch.as_ref().map(|p| p.preset), v1.groups[1].patch.as_ref().map(|p| p.sf.as_str())), (1, Some(Some((0, 4))), Some("/x.sf2")));
+        assert_eq!(v1.profiles[0].groups[0].patch.as_ref().map(|p| p.sf.as_str()), Some("/x.sf2"));
         // configs from before profiles drop the old SoundFont map and get the default profile
         let old: EngineCfg = serde_json::from_str(r#"{"sf_map":[2],"sf_maps":[[1]],"sf_preset":3}"#).unwrap();
         let old = old.sanitize();
@@ -542,7 +635,7 @@ mod tests {
         // moving a program into another group takes it out of the old one
         let mut e = EngineCfg::default();
         let thai = e.groups.len();
-        e.groups.push(InstGroup { name: "ระนาด".into(), drum: false, members: vec![], icon: String::new(), strip: InstStrip::default(), patches: Vec::new() });
+        e.groups.push(InstGroup { name: "ระนาด".into(), ..Default::default() });
         e.assign(thai, 13); // Xylophone
         let (prog, _) = e.group_tables();
         assert_eq!(prog[13] as usize, thai);

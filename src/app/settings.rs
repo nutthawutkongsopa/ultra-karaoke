@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 8] = ["คลังเพลง", "เสียงและอุปกรณ์", "กลุ่มเครื่องดนตรี", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 8] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 23] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -143,24 +143,75 @@ impl App {
         theme::help(ui, t("โฟลเดอร์อื่นจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor) และ KAR ทีละไฟล์"));
     }
 
-    fn page_sound(&mut self, ui: &mut egui::Ui) -> (Action, EngineCfg, String) {
-        theme::section(ui, t("ซาวด์ฟ้อนท์หลัก"));
-        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่ใช้เล่นเพลง เลือกแล้วใช้ได้ทันที"));
-        ui.horizontal(|ui| {
-            let missing = !Path::new(&self.sf_path).is_file();
-            let name = if self.sf_path.is_empty() { t("ยังไม่ได้เลือก").to_string() } else { theme::file_name(&self.sf_path) };
-            ui.label(RichText::new(name).strong()).on_hover_text(&self.sf_path);
-            if missing {
+    /// Settings › SoundFonts: the files groups can play from; the first is the default.
+    fn page_soundfonts(&mut self, ui: &mut egui::Ui) {
+        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่เลือกใช้ได้ในโปรไฟล์มิกเซอร์ กลุ่มที่ตั้งเป็น \"ค่าเริ่มต้น\" จะเล่นจากไฟล์ค่าเริ่มต้น"));
+        let mut cfg = self.prefs.engine.clone();
+        let mut main = self.sf_path.clone();
+        let row = |ui: &mut egui::Ui, path: &str| {
+            ui.label(RichText::new(if path.is_empty() { t("ยังไม่ได้เลือก").to_string() } else { theme::file_name(path) }).strong()).on_hover_text(path);
+            if !Path::new(path).is_file() {
                 theme::badge(ui, t("ไม่พบไฟล์"), theme::DANGER);
             }
-            if ui.button(t("เลือกไฟล์…")).clicked()
-                && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
-            {
-                self.sf_path = f.to_string_lossy().into_owned();
-                library::set_setting(&self.db, "soundfont", &self.sf_path);
-                self.restart_audio();
+        };
+        egui::Grid::new("soundfonts").num_columns(2).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                row(ui, &main);
+                theme::badge(ui, t("ค่าเริ่มต้น"), theme::GOLD);
+            });
+            ui.horizontal(|ui| {
+                if ui.button(t("เปลี่ยนไฟล์…")).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
+                {
+                    main = f.to_string_lossy().into_owned();
+                }
+            });
+            ui.end_row();
+            let mut remove = None;
+            let mut make_default = None;
+            for (i, p) in cfg.extra_soundfonts.iter().enumerate() {
+                ui.horizontal(|ui| row(ui, p));
+                ui.horizontal(|ui| {
+                    if ui.button(t("ตั้งเป็นค่าเริ่มต้น")).clicked() {
+                        make_default = Some(i);
+                    }
+                    if ui.button(t("เอาออก")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+            if let Some(i) = make_default {
+                std::mem::swap(&mut main, &mut cfg.extra_soundfonts[i]);
+            }
+            if let Some(i) = remove {
+                cfg.remove_soundfont(i);
             }
         });
+        if ui.button(t("+ เพิ่มซาวด์ฟ้อนท์…")).clicked()
+            && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
+        {
+            let f = f.to_string_lossy().into_owned();
+            if f != main && !cfg.extra_soundfonts.contains(&f) {
+                cfg.extra_soundfonts.push(f);
+            }
+        }
+        if main != self.sf_path || cfg != self.prefs.engine {
+            self.sf_path = main;
+            library::set_setting(&self.db, "soundfont", &self.sf_path);
+            if self.player.is_some() {
+                let now = ui.ctx().input(|i| i.time);
+                let dev = self.prefs.audio_device.clone();
+                self.apply_sound(Action::ReloadSoundFonts, cfg, dev, now);
+            } else {
+                self.prefs.engine = cfg;
+                self.prefs.save(&self.db);
+                self.restart_audio();
+            }
+        }
+    }
+
+    fn page_sound(&mut self, ui: &mut egui::Ui) -> (Action, EngineCfg, String) {
         if self.devices.is_empty() && self.ports.is_empty() {
             self.devices = output_devices();
             self.ports = midi_ports();
@@ -217,29 +268,27 @@ impl App {
         Ok(dst.to_string_lossy().into_owned())
     }
 
-    /// Settings › instrument groups: which GM programs / drum notes each synth-mixer strip
-    /// controls, its name and picture. Returns the edited engine config when something changed.
-    fn page_groups(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
-        let mut cfg = self.prefs.engine.clone();
-        let before = cfg.clone();
+    /// The active profile's groups: which GM programs / drum notes each synth-mixer strip
+    /// controls, its name, picture and sound.
+    fn groups_editor(&mut self, ui: &mut egui::Ui, cfg: &mut EngineCfg) {
         theme::help(ui, t("แต่ละกลุ่มคือหนึ่งแถบในซินธ์มิกเซอร์ (F10) เลือกได้ว่ากลุ่มไหนคุมเครื่องดนตรีหมายเลขใด (1-128) หรือชิ้นกลองไหน"));
         ui.horizontal(|ui| {
             if ui.button(t("+ กลุ่มเครื่องดนตรี")).clicked() {
-                cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), drum: false, members: vec![], icon: String::new(), strip: Default::default(), patches: Vec::new() });
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), ..Default::default() });
                 self.group_sel = cfg.groups.len() - 1;
             }
             if ui.button(t("+ กลุ่มกลอง")).clicked() {
-                cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, members: vec![], icon: String::new(), strip: Default::default(), patches: Vec::new() });
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, ..Default::default() });
                 self.group_sel = cfg.groups.len() - 1;
             }
-            let reset = ui.button(t("คืนค่าแบบ HandyKaraoke")).on_hover_text(t("ดับเบิลคลิกเพื่อคืนค่า กลุ่มและรูปที่ตั้งเองจะหาย"));
+            let reset = ui.button(t("ใช้ค่าเริ่มต้น")).on_hover_text(t("ดับเบิลคลิกเพื่อใช้ 42 กลุ่มเริ่มต้น กลุ่ม รูป และเสียงที่ตั้งเองในโปรไฟล์นี้จะหาย"));
             if reset.double_clicked() {
                 cfg.groups = crate::engine::default_groups();
                 self.group_sel = 0;
             }
         });
         if cfg.groups.is_empty() {
-            return (cfg != before).then_some(cfg);
+            return;
         }
         self.group_sel = self.group_sel.min(cfg.groups.len() - 1);
         let owner = |cfg: &EngineCfg, drum: bool, m: u8| cfg.groups.iter().position(|g| g.drum == drum && g.members.contains(&m));
@@ -283,6 +332,14 @@ impl App {
                     ui.label(t("ชื่อ"));
                     ui.add(egui::TextEdit::singleline(&mut cfg.groups[gi].name).desired_width(200.0));
                     theme::badge(ui, if cfg.groups[gi].drum { t("ชิ้นกลอง (ช่อง 10)") } else { t("เครื่องดนตรี") }, if cfg.groups[gi].drum { theme::GOLD } else { theme::ACCENT });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(t("เสียง"));
+                    let sf_paths: Vec<String> = std::iter::once(self.sf_path.clone()).chain(cfg.extra_soundfonts.iter().cloned()).collect();
+                    let g = &cfg.groups[gi];
+                    if let Some(p) = crate::mixer_ui::patch_menu(ui, self.player.as_ref(), &sf_paths, g.drum, g.patch.as_ref()) {
+                        cfg.groups[gi].patch = p;
+                    }
                 });
                 ui.horizontal(|ui| {
                     let icon = cfg.groups[gi].icon.clone();
@@ -348,53 +405,35 @@ impl App {
                     };
                     if drum {
                         for m in 27..=87u8 {
-                            toggle(&mut cfg, ui, m, format!("{m}  {}", crate::gm::drum_note_name(m)));
+                            toggle(cfg, ui, m, format!("{m}  {}", crate::gm::drum_note_name(m)));
                         }
                         theme::help(ui, t("โน้ตกลองอื่นนอกช่วงนี้อยู่ในกลุ่ม Perc โดยค่าเริ่มต้น"));
                     } else {
                         for (fam, name) in crate::gm::GROUPS.iter().enumerate().take(16) {
                             ui.label(RichText::new(*name).color(theme::GOLD).size(14.0));
                             for m in (fam * 8) as u8..(fam * 8 + 8) as u8 {
-                                toggle(&mut cfg, ui, m, format!("{}  {}", m + 1, crate::gm::PROGRAMS[m as usize]));
+                                toggle(cfg, ui, m, format!("{}  {}", m + 1, crate::gm::PROGRAMS[m as usize]));
                             }
                         }
                     }
                 });
             });
         });
-        (cfg != before).then_some(cfg)
     }
 
-    /// Settings › mixer profiles: the sound of each synth-mixer strip per profile.
+    /// Settings › mixer profiles: each profile's own instrument groups and their sounds.
     fn page_profiles(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
         let mut cfg = self.prefs.engine.clone();
         let before = cfg.clone();
-        theme::help(ui, t("แต่ละโปรไฟล์เลือกซาวด์ฟ้อนท์และเสียงให้แต่ละกลุ่มเครื่องดนตรี ช่องที่ไม่ได้ตั้งจะใช้ของโปรไฟล์ค่าเริ่มต้น  ·  สลับโปรไฟล์และผูกกับเพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้ผูกจะเล่นด้วยค่าเริ่มต้น"));
+        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์ของตัวเอง  ·  สลับโปรไฟล์และผูกกับเพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้ผูกจะเล่นด้วยค่าเริ่มต้น"));
         if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg) {
             library::rename_song_profile(&self.db, &from, &to);
             if let Some(n) = self.now.as_mut().filter(|n| n.profile == from) {
                 n.profile = to;
             }
         }
-        ui.add_space(6.0);
-        let sf_names: Vec<String> =
-            std::iter::once(t("ซาวด์ฟ้อนท์หลัก").to_string()).chain(cfg.extra_soundfonts.iter().map(|p| theme::file_name(p))).collect();
-        let player = self.player.clone();
-        let mut picks = Vec::new();
-        egui::Grid::new("profile-sounds").num_columns(2).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
-            for g in 0..cfg.groups.len() {
-                let grp = &cfg.groups[g];
-                ui.label(RichText::new(&grp.name).color(if grp.drum { theme::GOLD } else { theme::TEXT }));
-                let (patch, own) = (cfg.patch(Some(g)).cloned(), cfg.groups[g].patches.get(cfg.profile).is_some_and(Option::is_some));
-                if let Some(p) = crate::mixer_ui::patch_menu(ui, player.as_ref(), &sf_names, grp.drum, &(patch, own), cfg.profile == 0) {
-                    picks.push((g, p));
-                }
-                ui.end_row();
-            }
-        });
-        for (g, p) in picks {
-            cfg.set_patch(g, p);
-        }
+        ui.separator();
+        self.groups_editor(ui, &mut cfg);
         (cfg != before).then_some(cfg)
     }
 
@@ -585,8 +624,8 @@ impl App {
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
                             0 => self.page_library(ui),
-                            1 => sound = Some(self.page_sound(ui)),
-                            2 => groups = self.page_groups(ui),
+                            1 => self.page_soundfonts(ui),
+                            2 => sound = Some(self.page_sound(ui)),
                             3 => groups = self.page_profiles(ui),
                             4 => self.page_lyrics(ui),
                             5 => self.page_display(ui),

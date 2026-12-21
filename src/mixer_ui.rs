@@ -180,9 +180,8 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
     }
 }
 
-/// Synth mixer (HandyKaraoke's "Handy Synth Mixer"): one strip per instrument type with
-/// mute/solo, VU, fader and bus routing, the 11 genre SoundFont presets on top, bus strips last.
-/// Synth mixer (F10). `song_profile`: profile name tied to the playing song ("" = none),
+/// Synth mixer (F10, HandyKaraoke's "Handy Synth Mixer"): one strip per instrument group with
+/// mute/solo, VU, fader and bus routing, bus strips last. `song_profile`: profile name tied to the playing song ("" = none),
 /// None when nothing plays. Profiles are edited in Settings; here they are only switched.
 pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>) {
     let (levels, bus_peaks) = {
@@ -277,10 +276,13 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
     });
 }
 
-/// A strip's sound in the active profile and whether this profile sets it itself.
+/// A strip's sound and whether it is set (else the default SoundFont).
 pub fn patch_label(cfg: &EngineCfg, g: usize) -> (String, bool) {
-    let own = cfg.groups[g].patches.get(cfg.profile).is_some_and(Option::is_some);
-    (cfg.patch(Some(g)).map_or_else(|| t("ตามเพลง").to_string(), |p| p.name.clone()), own)
+    cfg.patch(Some(g)).map_or_else(|| (t("ค่าเริ่มต้น").to_string(), false), |p| (p.name.clone(), true))
+}
+
+fn profile_name(cfg: &EngineCfg, i: usize) -> String {
+    if i == 0 { t(DEFAULT_PROFILE).to_string() } else { cfg.profiles[i].name.clone() }
 }
 
 /// Mixer: switch profile, tie the playing song to one.
@@ -288,9 +290,8 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
     ui.horizontal_wrapped(|ui| {
         ui.label(t("โปรไฟล์"));
         for i in 0..cfg.profiles.len() {
-            let name = if i == 0 { t(DEFAULT_PROFILE).to_string() } else { cfg.profiles[i].clone() };
-            if ui.selectable_label(cfg.profile == i, name).clicked() {
-                cfg.profile = i;
+            if ui.selectable_label(cfg.profile == i, profile_name(cfg, i)).clicked() {
+                cfg.set_profile(i);
             }
         }
     });
@@ -299,9 +300,10 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
             let current = if sp.is_empty() { t(DEFAULT_PROFILE).to_string() } else { sp.clone() };
             ui.label(format!("{} {current}", t("เพลงนี้เล่นด้วยโปรไฟล์:")));
             if cfg.profile > 0 {
-                let mut tied = *sp == cfg.profiles[cfg.profile];
+                let active = cfg.profiles[cfg.profile].name.clone();
+                let mut tied = *sp == active;
                 if ui.checkbox(&mut tied, t("ใช้โปรไฟล์นี้กับเพลงนี้ทุกครั้ง")).changed() {
-                    *sp = if tied { cfg.profiles[cfg.profile].clone() } else { String::new() };
+                    *sp = if tied { active } else { String::new() };
                 }
             } else if !sp.is_empty() && ui.button(t("กลับไปใช้ค่าเริ่มต้น")).clicked() {
                 sp.clear();
@@ -316,28 +318,27 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg) -> Option<(String
     ui.horizontal_wrapped(|ui| {
         ui.label(t("โปรไฟล์"));
         for i in 0..cfg.profiles.len() {
-            let name = if i == 0 { t(DEFAULT_PROFILE).to_string() } else { cfg.profiles[i].clone() };
-            if ui.selectable_label(cfg.profile == i, name).clicked() {
-                cfg.profile = i;
+            if ui.selectable_label(cfg.profile == i, profile_name(cfg, i)).clicked() {
+                cfg.set_profile(i);
             }
         }
-        if ui.button(t("+ เพิ่มโปรไฟล์")).clicked() {
-            let name = (cfg.profiles.len()..).map(|n| format!("{} {n}", t("โปรไฟล์"))).find(|n| !cfg.profiles.contains(n)).unwrap_or_default();
+        if ui.button(t("+ เพิ่มโปรไฟล์")).on_hover_text(t("เริ่มจากสำเนาของโปรไฟล์ที่เลือกอยู่")).clicked() {
+            let name = (cfg.profiles.len()..).map(|n| format!("{} {n}", t("โปรไฟล์"))).find(|n| !cfg.profiles.iter().any(|p| p.name == *n)).unwrap_or_default();
             cfg.add_profile(name);
         }
     });
     let active = cfg.profile;
     if active > 0 {
         ui.horizontal(|ui| {
-            ui.label(t("ชื่อ"));
-            let mut name = cfg.profiles[active].clone();
+            ui.label(t("ชื่อโปรไฟล์"));
+            let mut name = cfg.profiles[active].name.clone();
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
             // songs are tied by name: no empty or duplicate names
-            if !name.trim().is_empty() && name != cfg.profiles[active] && !cfg.profiles.contains(&name) && name != t(DEFAULT_PROFILE) {
-                renamed = Some((std::mem::replace(&mut cfg.profiles[active], name.clone()), name));
+            if !name.trim().is_empty() && !cfg.profiles.iter().any(|p| p.name == name) && name != t(DEFAULT_PROFILE) {
+                renamed = Some((std::mem::replace(&mut cfg.profiles[active].name, name.clone()), name));
             }
             if ui.button(t("ลบโปรไฟล์")).on_hover_text(t("ดับเบิลคลิกเพื่อลบ")).double_clicked() {
-                renamed = Some((cfg.profiles[active].clone(), String::new()));
+                renamed = Some((cfg.profiles[active].name.clone(), String::new()));
                 cfg.remove_profile(active);
             }
         });
@@ -345,48 +346,39 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg) -> Option<(String
     renamed
 }
 
-/// The strip's sound button: pick a SoundFont and one of its presets, or fall back.
-/// `shown` = (patch in effect, set in this profile itself). Returns the pick, if any.
-pub fn patch_menu(
-    ui: &mut egui::Ui,
-    player: Option<&Arc<Mutex<Player>>>,
-    sf_names: &[String],
-    drum: bool,
-    shown: &(Option<Patch>, bool),
-    default_profile: bool,
-) -> Option<Option<Patch>> {
-    let (patch, own) = shown;
-    let label = patch.as_ref().map_or_else(|| t("ตามเพลง").to_string(), |p| p.name.clone());
-    let text = RichText::new(&label).size(12.0).color(if *own { theme::ACCENT } else { theme::MUTED });
+/// A group's sound picker, three levels: default (default SoundFont, song's program),
+/// a whole SoundFont (song's program), or SoundFont + one of its instruments.
+/// `sf_paths[0]` is the default SoundFont. Returns the pick, if any.
+pub fn patch_menu(ui: &mut egui::Ui, player: Option<&Arc<Mutex<Player>>>, sf_paths: &[String], drum: bool, current: Option<&Patch>) -> Option<Option<Patch>> {
+    let label = current.map_or_else(|| t("ค่าเริ่มต้น").to_string(), |p| p.name.clone());
     let mut pick = None;
-    ui.menu_button(text, |ui| {
-        let none = if default_profile { t("ตามเพลง (ซาวด์ฟ้อนท์หลัก)") } else { t("ใช้ของโปรไฟล์ค่าเริ่มต้น") };
-        if ui.selectable_label(!own, none).clicked() {
+    ui.menu_button(RichText::new(&label).color(if current.is_some() { theme::ACCENT } else { theme::MUTED }), |ui| {
+        if ui.selectable_label(current.is_none(), t("ค่าเริ่มต้น (ซาวด์ฟ้อนท์ค่าเริ่มต้น เสียงตามเพลง)")).clicked() {
             pick = Some(None);
         }
         ui.separator();
-        for (sf, sf_name) in sf_names.iter().enumerate() {
-            ui.menu_button(sf_name, |ui| {
-                let follow = Patch { sf: sf as u8, preset: None, name: sf_name.clone() };
-                if ui.selectable_label(*own && patch.as_ref() == Some(&follow), t("ตามเพลง")).clicked() {
-                    pick = Some(Some(follow));
+        for (i, path) in sf_paths.iter().enumerate() {
+            let file = theme::file_name(path);
+            let title = if i == 0 { format!("{file}  ({})", t("ค่าเริ่มต้น")) } else { file.clone() };
+            ui.menu_button(title, |ui| {
+                let whole = Patch { sf: path.clone(), preset: None, name: file.clone() };
+                if ui.selectable_label(current == Some(&whole), t("ทั้งชุด (เสียงตามเพลง)")).clicked() {
+                    pick = Some(Some(whole));
                 }
                 ui.separator();
-                let presets = player.map(|p| p.lock().unwrap().presets(sf)).unwrap_or_default();
+                let presets = player.map(|p| p.lock().unwrap().presets(i)).unwrap_or_default();
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (bank, prog, name) in presets.into_iter().filter(|p| (p.0 >= 128) == drum) {
-                        let p = Patch { sf: sf as u8, preset: Some((bank, prog)), name };
-                        let line = format!("{bank:03}:{prog:03}  {}", p.name);
-                        if ui.selectable_label(*own && patch.as_ref() == Some(&p), line).clicked() {
+                        let line = format!("{bank:03}:{prog:03}  {name}");
+                        let p = Patch { sf: path.clone(), preset: Some((bank, prog)), name };
+                        if ui.selectable_label(current == Some(&p), line).clicked() {
                             pick = Some(Some(p));
                         }
                     }
                 });
             });
         }
-    })
-    .response
-    .on_hover_text(format!("{label}\n{}", if *own { t("ตั้งในโปรไฟล์นี้") } else { t("ตามโปรไฟล์ค่าเริ่มต้น / ตามเพลง") }));
+    });
     pick
 }
 

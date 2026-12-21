@@ -846,7 +846,8 @@ mod tests {
         let sf = Arc::new(SoundFont::new(&mut f).unwrap());
         let mut cfg = EngineCfg::default();
         // the test song's patch (program 5, the Piano strip) plays a violin from the second SoundFont
-        cfg.set_patch(0, Some(crate::engine::Patch { sf: 1, preset: Some((0, 40)), name: "Violin".into() }));
+        cfg.extra_soundfonts = vec!["second.sf2".into()];
+        cfg.groups[0].patch = Some(crate::engine::Patch { sf: "second.sf2".into(), preset: Some((0, 40)), name: "Violin".into() });
         cfg.buses.push(crate::engine::BusCfg {
             name: "Left only".into(),
             channels: 1, // ch0
