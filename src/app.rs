@@ -127,6 +127,12 @@ pub struct App {
     update_offer: Option<(String, String)>,
     /// The second-screen window was raised once since it opened.
     second_raised: bool,
+    midi_in_conn: Option<midir::MidiInputConnection<()>>,
+    in_ports: Vec<String>,
+    /// The pending update check was started automatically: stay quiet unless there is news.
+    update_silent: bool,
+    /// Latency slider moved; restart audio once it is released.
+    latency_dirty: bool,
 }
 
 fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
@@ -152,6 +158,20 @@ fn load_soundfonts(main: &str, cfg: &EngineCfg) -> Result<(Vec<Arc<rustysynth::S
 pub fn output_devices() -> Vec<String> {
     use cpal::traits::HostTrait;
     cpal::default_host().output_devices().map(|d| d.map(|d| d.to_string()).collect()).unwrap_or_default()
+}
+
+pub fn midi_in_ports() -> Vec<String> {
+    midir::MidiInput::new("Ultra Karaoke in")
+        .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Play a MIDI keyboard live through the player (synths, buses, FX).
+fn connect_midi_in(name: &str, player: &Arc<Mutex<Player>>) -> Result<midir::MidiInputConnection<()>, String> {
+    let m = midir::MidiInput::new("Ultra Karaoke in").map_err(|e| e.to_string())?;
+    let port = m.ports().into_iter().find(|p| m.port_name(p).ok().as_deref() == Some(name)).ok_or(format!("MIDI in {name} not found"))?;
+    let p = player.clone();
+    m.connect(&port, "ultra-karaoke-in", move |_, msg, _| p.lock().unwrap().live(msg), ()).map_err(|e| e.to_string())
 }
 
 pub fn midi_ports() -> Vec<String> {
@@ -183,25 +203,10 @@ fn connect_midi(cfg: &EngineCfg) -> (Vec<(String, midir::MidiOutputConnection)>,
 /// A running player, its output stream, and a non-fatal warning to show.
 type Audio = (Arc<Mutex<Player>>, cpal::Stream, Option<String>);
 
-fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
-    let (sfs, warn) = load_soundfonts(sf_path, &prefs.engine)?;
-    let host = cpal::default_host();
-    let device = host
-        .output_devices()
-        .ok()
-        .and_then(|mut it| it.find(|d| !prefs.audio_device.is_empty() && d.to_string() == prefs.audio_device))
-        .or_else(|| host.default_output_device())
-        .ok_or("no audio output device")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
-    let channels = config.channels as usize;
-    let player = Arc::new(Mutex::new(Player::new(sfs, config.sample_rate, prefs.engine.clone())?));
-    let (outs, midi_err) = connect_midi(&prefs.engine);
-    player.lock().unwrap().set_midi_outs(outs);
+fn build_stream(device: &cpal::Device, config: cpal::StreamConfig, format: cpal::SampleFormat, channels: usize, player: &Arc<Mutex<Player>>) -> Result<cpal::Stream, String> {
     let p = player.clone();
     let err = |e| eprintln!("audio: {e}");
-    let stream = match format {
+    match format {
         cpal::SampleFormat::F32 => device.build_output_stream(
             config,
             move |out: &mut [f32], _: &cpal::OutputCallbackInfo| p.lock().unwrap().fill(out, channels),
@@ -225,7 +230,34 @@ fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
         }
         f => return Err(format!("unsupported audio sample format {f}")),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())
+}
+
+fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
+    let (sfs, warn) = load_soundfonts(sf_path, &prefs.engine)?;
+    let host = cpal::default_host();
+    let device = host
+        .output_devices()
+        .ok()
+        .and_then(|mut it| it.find(|d| !prefs.audio_device.is_empty() && d.to_string() == prefs.audio_device))
+        .or_else(|| host.default_output_device())
+        .ok_or("no audio output device")?;
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let format = supported.sample_format();
+    let config: cpal::StreamConfig = supported.into();
+    let channels = config.channels as usize;
+    let player = Arc::new(Mutex::new(Player::new(sfs, config.sample_rate, prefs.engine.clone())?));
+    let (outs, midi_err) = connect_midi(&prefs.engine);
+    player.lock().unwrap().set_midi_outs(outs);
+    let mut cfg = config;
+    if prefs.latency_ms > 0 {
+        cfg.buffer_size = cpal::BufferSize::Fixed(config.sample_rate * prefs.latency_ms / 1000);
+    }
+    let stream = match build_stream(&device, cfg, format, channels, &player) {
+        Ok(s) => s,
+        Err(_) if prefs.latency_ms > 0 => build_stream(&device, config, format, channels, &player)?, // device refused that buffer size
+        Err(e) => return Err(e),
+    };
     stream.play().map_err(|e| e.to_string())?;
     Ok((player, stream, warn.or(midi_err)))
 }
@@ -349,12 +381,25 @@ impl App {
             update_rx: None,
             update_offer: None,
             second_raised: false,
+            midi_in_conn: None,
+            in_ports: Vec::new(),
+            update_silent: false,
+            latency_dirty: false,
         };
         app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
         if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
             app.scanned_dirs = app.dirs.clone(); // libraries scanned before this setting existed
         }
         app.restart_audio();
+        if app.prefs.update_hours > 0 {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let last: u64 = library::get_setting(&app.db, "last_update_check").parse().unwrap_or(0);
+            if now.saturating_sub(last) >= app.prefs.update_hours as u64 * 3600 {
+                library::set_setting(&app.db, "last_update_check", &now.to_string());
+                app.update_silent = true;
+                app.check_updates();
+            }
+        }
         // files given on the command line (or "open with") are queued straight away
         for a in std::env::args_os().skip(1) {
             let p = Path::new(&a);
@@ -395,7 +440,20 @@ impl App {
                 }
                 self.player = Some(p);
                 self._stream = Some(s);
+                self.reconnect_midi_in();
             }
+            Err(e) => self.toast(0.0, e),
+        }
+    }
+
+    fn reconnect_midi_in(&mut self) {
+        self.midi_in_conn = None; // closes the old port
+        if self.prefs.midi_in.is_empty() {
+            return;
+        }
+        let Some(p) = self.player.clone() else { return };
+        match connect_midi_in(&self.prefs.midi_in, &p) {
+            Ok(c) => self.midi_in_conn = Some(c),
             Err(e) => self.toast(0.0, e),
         }
     }
@@ -411,6 +469,9 @@ impl App {
     fn play_next(&mut self) {
         if let Some(n) = self.now.take() {
             self.history.push(n.song);
+            if self.history.len() > 200 {
+                self.history.remove(0);
+            }
         }
         self.tex.clear();
         while !self.queue.is_empty() {
@@ -489,11 +550,25 @@ impl App {
         self.pre_key = 0;
     }
 
+    /// Played songs listed above the queue when "keep played songs" is on (most recent last).
+    fn hist_n(&self) -> usize {
+        if self.prefs.keep_played { self.history.len().min(30) } else { 0 }
+    }
+
+    /// The queue index under the playlist cursor (None on a played-song row).
+    fn sel_queue(&self) -> Option<usize> {
+        self.pl_sel.checked_sub(self.hist_n()).filter(|&i| i < self.queue.len())
+    }
+
+    fn pl_total(&self) -> usize {
+        self.hist_n() + self.queue.len()
+    }
+
     fn change_key(&mut self, d: i32, t_now: f64) {
         match self.overlay {
             Overlay::Search => self.pre_key = (self.pre_key + d).clamp(-12, 12),
             Overlay::Playlist => {
-                if let Some(s) = self.queue.get_mut(self.pl_sel) {
+                if let Some(s) = self.sel_queue().and_then(|i| self.queue.get_mut(i)) {
                     s.transpose = (s.transpose + d).clamp(-12, 12);
                 }
             }
@@ -552,7 +627,7 @@ impl App {
 
     /// Start the medley cut editor for the selected queue entry.
     fn edit_medley(&mut self) {
-        let Some(s) = self.queue.get(self.pl_sel) else { return };
+        let Some(s) = self.sel_queue().and_then(|i| self.queue.get(i)) else { return };
         let Ok(l) = library::load(s) else { return };
         let bars = l.midi.end_tick / l.midi.bar_ticks().max(1) + 1;
         let (a, b) = s.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
@@ -623,7 +698,7 @@ impl App {
                 (Key::ArrowLeft, true) => (a, (b - 1).max(a + 1)),
                 (Key::ArrowRight, true) => (a, (b + 1).min(bars)),
                 (Key::Enter, _) => {
-                    if let Some(s) = self.queue.get_mut(self.pl_sel) {
+                    if let Some(s) = self.sel_queue().and_then(|i| self.queue.get_mut(i)) {
                         s.cut = Some((a, b));
                     }
                     self.overlay = Overlay::Playlist;
@@ -725,27 +800,37 @@ impl App {
             // playlist
             (Key::ArrowUp | Key::ArrowDown, Overlay::None | Overlay::Search) => {
                 self.overlay = Overlay::Playlist;
-                self.pl_sel = self.pl_sel.min(self.queue.len().saturating_sub(1));
+                // start on the first upcoming song, below any played ones
+                self.pl_sel = self.hist_n().min(self.pl_total().saturating_sub(1));
                 self.overlay_until = now + self.prefs.overlay_secs;
             }
             (Key::ArrowUp, Overlay::Playlist) => self.pl_sel = self.pl_sel.saturating_sub(1),
-            (Key::ArrowDown, Overlay::Playlist) => self.pl_sel = (self.pl_sel + 1).min(self.queue.len().saturating_sub(1)),
+            (Key::ArrowDown, Overlay::Playlist) => self.pl_sel = (self.pl_sel + 1).min(self.pl_total().saturating_sub(1)),
             (Key::Delete, Overlay::Playlist) => {
-                if self.pl_sel < self.queue.len() {
-                    self.queue.remove(self.pl_sel);
-                    self.pl_sel = self.pl_sel.min(self.queue.len().saturating_sub(1));
+                let h = self.hist_n();
+                if let Some(qi) = self.sel_queue() {
+                    self.queue.remove(qi);
+                } else if self.pl_sel < h {
+                    self.history.remove(self.history.len() - h + self.pl_sel);
                 }
+                self.pl_sel = self.pl_sel.min(self.pl_total().saturating_sub(1));
             }
-            (Key::PageUp, Overlay::Playlist) if self.pl_sel > 0 && self.pl_sel < self.queue.len() => {
-                self.queue.swap(self.pl_sel, self.pl_sel - 1);
+            (Key::PageUp, Overlay::Playlist) if self.sel_queue().is_some_and(|i| i > 0) => {
+                let i = self.sel_queue().unwrap();
+                self.queue.swap(i, i - 1);
                 self.pl_sel -= 1;
             }
-            (Key::PageDown, Overlay::Playlist) if self.pl_sel + 1 < self.queue.len() => {
-                self.queue.swap(self.pl_sel, self.pl_sel + 1);
+            (Key::PageDown, Overlay::Playlist) if self.sel_queue().is_some_and(|i| i + 1 < self.queue.len()) => {
+                let i = self.sel_queue().unwrap();
+                self.queue.swap(i, i + 1);
                 self.pl_sel += 1;
             }
-            (Key::Enter, Overlay::Playlist) if self.pl_sel < self.queue.len() => {
-                let s = self.queue.remove(self.pl_sel);
+            (Key::Enter, Overlay::Playlist) if self.pl_sel < self.pl_total() => {
+                let h = self.hist_n();
+                let s = match self.sel_queue() {
+                    Some(i) => self.queue.remove(i),
+                    None => self.history[self.history.len() - h + self.pl_sel].clone(), // play a played song again
+                };
                 self.queue.insert(0, s);
                 self.overlay = Overlay::None;
                 self.play_next();
@@ -808,6 +893,7 @@ impl App {
         }
         ui.separator();
         if ui.button(t("ตรวจสอบอัปเดต…")).clicked() {
+            self.update_silent = false;
             self.check_updates();
             self.toast(now, t("กำลังตรวจสอบอัปเดต…"));
             ui.close();
@@ -880,8 +966,9 @@ impl App {
         {
             self.update_rx = None;
             match r {
-                Ok(crate::update::Check::UpToDate) => self.toast(now, format!("{} ({})", t("เป็นรุ่นล่าสุดแล้ว"), crate::update::VERSION)),
                 Ok(crate::update::Check::Newer { tag, url }) => self.update_offer = Some((tag, url)),
+                _ if self.update_silent => {} // automatic check: only speak up when there is a new version
+                Ok(crate::update::Check::UpToDate) => self.toast(now, format!("{} ({})", t("เป็นรุ่นล่าสุดแล้ว"), crate::update::VERSION)),
                 Err(e) => self.toast(now, format!("{}: {e}", t("ตรวจสอบอัปเดตไม่ได้"))),
             }
         }
@@ -1045,16 +1132,15 @@ impl App {
             }
         }
 
-        let (tick, playing, transpose, speed, elapsed, duration, ppq, bpm, sig, (bar, beat), stop_at) = self
-            .with_player(|p| {
-                (p.tick(), p.playing, p.transpose, p.speed, p.elapsed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat(), p.stop_at)
-            })
-            .unwrap_or((0, false, 0, 1.0, 0.0, 0.0, 96, 120.0, (4, 4), (0, 0), None));
+        let (tick, playing, transpose, speed, duration, ppq, bpm, sig, (bar, beat)) = self
+            .with_player(|p| (p.tick(), p.playing, p.transpose, p.speed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat()))
+            .unwrap_or((0, false, 0, 1.0, 0.0, 96, 120.0, (4, 4), (0, 0)));
 
         // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
         if main {
+        let clock = if self.prefs.show_clock { format!("{}      ", chrono::Local::now().format("%H:%M")) } else { String::new() };
         let mut status = format!(
-            "{} {transpose:+}   {} {:.0}%   {} {}   {} {:.0}",
+            "{clock}{} {transpose:+}   {} {:.0}%   {} {}   {} {:.0}",
             t("คีย์"),
             t("เทมโป"),
             speed * 100.0,
@@ -1090,6 +1176,7 @@ impl App {
                     format!("{n} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
                         t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวา = เมนู")),
                     FontId::proportional(18.0), Color32::from_gray(170));
+                self.draw_transport(ui, rect, now_t);
                 self.draw_overlays(ui, rect, now_t);
             }
             return;
@@ -1173,28 +1260,90 @@ impl App {
         if !main {
             return;
         }
-        // progress (click to seek) + time; in a medley the bar shows the cut
-        let bar_r = Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.bottom() - 26.0), Pos2::new(rect.right() - 140.0, rect.bottom() - 20.0));
+        self.draw_transport(ui, rect, now_t);
+        self.draw_overlays(ui, rect, now_t);
+    }
+
+    /// Bottom bar: seek + time always (while a song plays); transport buttons and volume
+    /// appear while the mouse is moving or hovering the bar, like a video player.
+    fn draw_transport(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {
+        let painter = ui.painter_at(rect);
+        let (elapsed, duration, end, stop_at, playing) = self
+            .with_player(|p| (p.elapsed, p.duration(), p.end_tick().max(1), p.stop_at, p.playing))
+            .unwrap_or((0.0, 0.0, 1, None, false));
+        let has_song = self.now.is_some();
+        let pointer = ui.ctx().input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement()));
+        let zone = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 80.0), rect.max);
+        let controls = pointer.1 < 3.0 || pointer.0.is_some_and(|p| zone.contains(p));
+        let row_y = rect.bottom() - 30.0;
+
+        let mut x = rect.left() + 24.0;
+        if controls {
+            painter.rect_filled(zone, 0.0, Color32::from_black_alpha(120));
+            let mut button = |icon: Icon, tip: &str| -> bool {
+                let r = Rect::from_center_size(Pos2::new(x + 18.0, row_y), Vec2::splat(36.0));
+                x += 42.0;
+                let resp = ui.interact(r, ui.scope_id().with(("tb", tip)), egui::Sense::click()).on_hover_text(tip);
+                if resp.hovered() {
+                    painter.circle_filled(r.center(), 18.0, Color32::from_white_alpha(30));
+                }
+                draw_icon(&painter, r.center(), icon, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(215) });
+                resp.clicked()
+            };
+            if button(Icon::Prev, t("เพลงก่อนหน้า (F8)")) {
+                self.play_previous();
+            }
+            let toggle = if has_song && playing { button(Icon::Pause, t("พัก (F6)")) } else { button(Icon::Play, t("เล่น (F5)")) };
+            if toggle {
+                if self.now.is_none() {
+                    self.play_next();
+                } else {
+                    self.with_player(|p| p.playing = !p.playing);
+                }
+            }
+            if button(Icon::Stop, t("หยุด (F7)")) {
+                self.stop();
+            }
+            if button(Icon::Next, t("เพลงถัดไป (F9)")) {
+                self.play_next();
+            }
+            x += 8.0;
+            // volume, right-aligned
+            let vr = Rect::from_min_max(Pos2::new(rect.right() - 150.0, row_y - 3.0), Pos2::new(rect.right() - 24.0, row_y + 3.0));
+            draw_icon(&painter, Pos2::new(vr.left() - 20.0, row_y), Icon::Volume, Color32::from_gray(215));
+            painter.rect_filled(vr, CornerRadius::same(3), Color32::from_white_alpha(40));
+            let vf = (self.volume / 1.5).clamp(0.0, 1.0);
+            painter.rect_filled(Rect::from_min_max(vr.min, Pos2::new(vr.left() + vr.width() * vf, vr.bottom())), CornerRadius::same(3), ACCENT);
+            painter.circle_filled(Pos2::new(vr.left() + vr.width() * vf, row_y), 7.0, Color32::WHITE);
+            let vresp = ui.interact(vr.expand2(Vec2::new(4.0, 10.0)), ui.scope_id().with("vol"), egui::Sense::click_and_drag()).on_hover_text(t("ระดับเสียง"));
+            if let Some(pos) = vresp.interact_pointer_pos().filter(|_| vresp.clicked() || vresp.dragged()) {
+                self.volume = ((pos.x - vr.left()) / vr.width()).clamp(0.0, 1.0) * 1.5;
+                let v = self.volume;
+                self.with_player(|p| p.set_volume(v));
+            }
+        }
+        if !has_song {
+            return;
+        }
+        // seek bar + time; in a medley the bar shows the cut
+        let right = if controls { rect.right() - 200.0 } else { rect.right() - 24.0 };
+        let time = format!("{} / {}", mmss(elapsed), mmss(duration));
+        let time_w = 130.0;
+        let bar_r = Rect::from_min_max(Pos2::new(x, row_y - 3.0), Pos2::new(right - time_w, row_y + 3.0));
         let frac = if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
         painter.rect_filled(bar_r, CornerRadius::same(3), Color32::from_white_alpha(40));
         painter.rect_filled(Rect::from_min_max(bar_r.min, Pos2::new(bar_r.left() + bar_r.width() * frac, bar_r.bottom())), CornerRadius::same(3), ACCENT);
         if let Some(e) = stop_at {
-            let end = self.with_player(|p| p.end_tick()).unwrap_or(1).max(1);
             let x = bar_r.left() + bar_r.width() * (e as f32 / end as f32).min(1.0);
             painter.line_segment([Pos2::new(x, bar_r.top() - 4.0), Pos2::new(x, bar_r.bottom() + 4.0)], Stroke::new(2.0, GOLD));
         }
-        painter.text(Pos2::new(rect.right() - 24.0, bar_r.center().y), Align2::RIGHT_CENTER,
-            format!("{} / {}", mmss(elapsed), mmss(duration)), FontId::monospace(16.0), Color32::from_gray(200));
+        painter.text(Pos2::new(right, row_y), Align2::RIGHT_CENTER, time, FontId::monospace(16.0), Color32::from_gray(210));
         let resp = ui.interact(bar_r.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
-            self.with_player(|p| {
-                let target = (p.end_tick() as f32 * f) as u32;
-                p.seek(target);
-            });
+            self.with_player(|p| p.seek((end as f32 * f) as u32));
         }
-
-        self.draw_overlays(ui, rect, now_t);
+        let _ = now;
     }
 
     fn draw_overlays(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {
@@ -1220,25 +1369,30 @@ impl App {
             }
             Overlay::Playlist | Overlay::Medley(..) => {
                 let row = 34.0;
-                let h = (100.0 + row * self.queue.len().max(1) as f32).min(rect.height() - 160.0);
+                let hist_n = self.hist_n();
+                let hist: Vec<Song> = self.history[self.history.len() - hist_n..].to_vec();
+                let total = hist_n + self.queue.len();
+                let h = (100.0 + row * total.max(1) as f32).min(rect.height() - 160.0);
                 let r = Rect::from_min_size(Pos2::new(rect.right() - 540.0, rect.top() + 110.0), Vec2::new(516.0, h));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 painter.text(r.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP,
                     format!("{} ({}){}", t("คิวเพลง"), self.queue.len(), if self.medley { format!("  ·  {}", t("เมดเลย์")) } else { String::new() }),
                     FontId::proportional(22.0), GOLD);
-                if self.queue.is_empty() {
+                if total == 0 {
                     painter.text(r.left_top() + Vec2::new(20.0, 52.0), Align2::LEFT_TOP, t("ยังไม่มีเพลงในคิว"), FontId::proportional(18.0), Color32::from_gray(170));
                 }
                 let visible = ((h - 100.0) / row).max(1.0) as usize;
                 let first = self.pl_sel.saturating_sub(visible.saturating_sub(1));
-                for (i, s) in self.queue.iter().enumerate().skip(first).take(visible) {
+                for (i, s) in hist.iter().chain(self.queue.iter()).enumerate().skip(first).take(visible) {
+                    let played = i < hist_n;
                     let y = r.top() + 50.0 + (i - first) as f32 * row;
                     let rr = Rect::from_min_size(Pos2::new(r.left() + 10.0, y), Vec2::new(r.width() - 20.0, row - 4.0));
                     if i == self.pl_sel {
                         painter.rect_filled(rr, CornerRadius::same(6), ACCENT.gamma_multiply(0.6));
                     }
-                    painter.text(rr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER,
-                        format!("{}. {}  {}", i + 1, s.code, s.title), FontId::proportional(18.0), Color32::WHITE);
+                    let label = if played { format!("{}  {}  {}", t("เล่นแล้ว"), s.code, s.title) } else { format!("{}. {}  {}", i - hist_n + 1, s.code, s.title) };
+                    painter.text(rr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(18.0),
+                        if played { Color32::from_gray(140) } else { Color32::WHITE });
                     let mut right = key_label(&s.key, s.transpose);
                     if let (true, Some((a, b))) = (self.medley, s.cut) {
                         right = format!("{} {}-{}   {right}", t("ห้อง"), a + 1, b);
@@ -1255,7 +1409,7 @@ impl App {
                 if let Overlay::Medley(a, b, bars) = self.overlay {
                     let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, 170.0));
                     painter.rect(m, CornerRadius::same(14), PANEL, Stroke::new(2.0, GOLD), egui::StrokeKind::Inside);
-                    let title = self.queue.get(self.pl_sel).map_or(String::new(), |s| format!("{} {}", s.code, s.title));
+                    let title = self.sel_queue().and_then(|i| self.queue.get(i)).map_or(String::new(), |s| format!("{} {}", s.code, s.title));
                     painter.text(m.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP, format!("{}: {title}", t("ตัดช่วงเมดเลย์")), FontId::proportional(20.0), GOLD);
                     let track = Rect::from_min_size(m.left_top() + Vec2::new(20.0, 64.0), Vec2::new(m.width() - 40.0, 18.0));
                     painter.rect_filled(track, CornerRadius::same(4), Color32::from_white_alpha(30));
@@ -1283,6 +1437,47 @@ impl App {
             } else if now >= *until {
                 self.toast = None;
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Prev,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Volume,
+}
+
+/// Transport icons drawn as vector shapes (no glyph fonts needed).
+fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, col: Color32) {
+    let tri = |pts: Vec<Pos2>| egui::Shape::convex_polygon(pts, col, Stroke::NONE);
+    match icon {
+        Icon::Play => {
+            p.add(tri(vec![c + Vec2::new(-6.0, -9.0), c + Vec2::new(9.0, 0.0), c + Vec2::new(-6.0, 9.0)]));
+        }
+        Icon::Pause => {
+            p.rect_filled(Rect::from_center_size(c - Vec2::new(4.5, 0.0), Vec2::new(5.0, 17.0)), 1.0, col);
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(4.5, 0.0), Vec2::new(5.0, 17.0)), 1.0, col);
+        }
+        Icon::Stop => {
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(15.0)), 2.0, col);
+        }
+        Icon::Prev => {
+            p.rect_filled(Rect::from_center_size(c - Vec2::new(7.0, 0.0), Vec2::new(3.0, 15.0)), 1.0, col);
+            p.add(tri(vec![c + Vec2::new(8.0, -8.0), c + Vec2::new(8.0, 8.0), c + Vec2::new(-5.0, 0.0)]));
+        }
+        Icon::Next => {
+            p.rect_filled(Rect::from_center_size(c + Vec2::new(7.0, 0.0), Vec2::new(3.0, 15.0)), 1.0, col);
+            p.add(tri(vec![c + Vec2::new(-8.0, -8.0), c + Vec2::new(5.0, 0.0), c + Vec2::new(-8.0, 8.0)]));
+        }
+        Icon::Volume => {
+            p.rect_filled(Rect::from_min_size(c + Vec2::new(-8.0, -3.5), Vec2::new(4.0, 7.0)), 0.0, col);
+            p.add(tri(vec![c + Vec2::new(-4.0, -3.5), c + Vec2::new(2.0, -8.0), c + Vec2::new(2.0, 8.0), c + Vec2::new(-4.0, 3.5)]));
+            p.add(egui::Shape::line_segment([c + Vec2::new(5.0, -4.0), c + Vec2::new(7.0, 0.0)], Stroke::new(1.5, col)));
+            p.add(egui::Shape::line_segment([c + Vec2::new(7.0, 0.0), c + Vec2::new(5.0, 4.0)], Stroke::new(1.5, col)));
         }
     }
 }

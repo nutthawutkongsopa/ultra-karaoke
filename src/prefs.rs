@@ -32,6 +32,15 @@ pub struct Prefs {
     pub audio_device: String,
     /// Mirror the stage in a second window (for a second monitor / projector).
     pub second_screen: bool,
+    pub show_clock: bool,
+    /// MIDI input port played live through the synth ("" = none).
+    pub midi_in: String,
+    /// Output buffer in ms (0 = device default).
+    pub latency_ms: u32,
+    /// Show played songs in the queue so they can be played again.
+    pub keep_played: bool,
+    /// Check GitHub for a new release every N hours (0 = only when asked).
+    pub update_hours: u32,
 }
 
 impl Default for Prefs {
@@ -53,6 +62,11 @@ impl Default for Prefs {
             engine: EngineCfg::default(),
             audio_device: String::new(),
             second_screen: false,
+            show_clock: true,
+            midi_in: String::new(),
+            latency_ms: 0,
+            keep_played: false,
+            update_hours: 0,
         }
     }
 }
@@ -100,12 +114,17 @@ impl Prefs {
                 sung_outline: col("lyric_sung_outline", d.style.sung_outline),
             },
             groups,
-            locks: Locks { bass: patch("lock_bass"), drums: patch("lock_drums"), melody: patch("lock_melody") },
+            locks: Locks { bass: patch("lock_bass"), drums: patch("lock_drums"), melody: patch("lock_melody"), snare: patch("lock_snare") },
             show_vu: flag("show_vu", d.show_vu),
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
             engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
             audio_device: g("audio_device"),
             second_screen: flag("second_screen", d.second_screen),
+            show_clock: flag("show_clock", d.show_clock),
+            midi_in: g("midi_in"),
+            latency_ms: num("latency_ms", 0.0).clamp(0.0, 500.0) as u32,
+            keep_played: flag("keep_played", d.keep_played),
+            update_hours: num("update_hours", 0.0).clamp(0.0, 720.0) as u32,
         }
     }
 
@@ -134,6 +153,12 @@ impl Prefs {
             ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
             ("second_screen", b(self.second_screen).to_string()),
+            ("show_clock", b(self.show_clock).to_string()),
+            ("midi_in", self.midi_in.clone()),
+            ("latency_ms", self.latency_ms.to_string()),
+            ("keep_played", b(self.keep_played).to_string()),
+            ("update_hours", self.update_hours.to_string()),
+            ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
             set_setting(db, k, &v);
         }
@@ -153,6 +178,11 @@ mod tests {
         p.style.family = "Noto Sans Thai".into();
         p.groups[4] = 0.5;
         p.locks.drums = Some(25);
+        p.locks.snare = Some(40);
+        p.midi_in = "USB MIDI".into();
+        p.latency_ms = 40;
+        p.keep_played = true;
+        p.update_hours = 24;
         p.show_vu = false;
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());

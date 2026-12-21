@@ -163,6 +163,41 @@ impl App {
         if self.devices.is_empty() && self.ports.is_empty() {
             self.devices = output_devices();
             self.ports = midi_ports();
+            self.in_ports = midi_in_ports();
+        }
+        theme::section(ui, t("รับเสียงจากคีย์บอร์ด (MIDI in)"));
+        theme::help(ui, t("เล่นคีย์บอร์ดหรือกลองไฟฟ้าผ่านเสียงและเอฟเฟกต์ของโปรแกรม"));
+        let before_in = self.prefs.midi_in.clone();
+        ui.horizontal(|ui| {
+            let shown = if self.prefs.midi_in.is_empty() { t("ไม่ใช้").to_string() } else { self.prefs.midi_in.clone() };
+            egui::ComboBox::from_id_salt("midiin").width(360.0).selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.prefs.midi_in, String::new(), t("ไม่ใช้"));
+                for p in &self.in_ports {
+                    ui.selectable_value(&mut self.prefs.midi_in, p.clone(), p);
+                }
+            });
+            if self.in_ports.is_empty() {
+                theme::help(ui, t("ไม่พบอุปกรณ์"));
+            }
+        });
+        if self.prefs.midi_in != before_in {
+            self.prefs.save(&self.db);
+            self.reconnect_midi_in();
+        }
+        theme::section(ui, t("ค่าความหน่วงเสียง"));
+        theme::help(ui, t("ค่าน้อยตอบสนองเร็ว (เช่นเล่นคีย์บอร์ด) แต่ถ้าเสียงกระตุกให้เพิ่มค่า"));
+        let before_lat = self.prefs.latency_ms;
+        ui.add(egui::Slider::new(&mut self.prefs.latency_ms, 0..=200).custom_formatter(|v, _| if v == 0.0 { t("อัตโนมัติ").to_string() } else { format!("{v:.0} ms") }));
+        if self.prefs.latency_ms != before_lat && !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.prefs.save(&self.db);
+            self.restart_audio();
+        } else if self.prefs.latency_ms != before_lat {
+            self.latency_dirty = true;
+        }
+        if self.latency_dirty && !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.latency_dirty = false;
+            self.prefs.save(&self.db);
+            self.restart_audio(); // apply once the slider is released
         }
         let mut cfg = self.prefs.engine.clone();
         let mut dev = self.prefs.audio_device.clone();
@@ -262,6 +297,7 @@ impl App {
         ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
         ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
         theme::help(ui, t("เปิดหน้าต่างเนื้อร้องอีกหน้าต่าง ลากไปจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อเต็มจอ"));
+        ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
         if self.prefs.show_vu {
             ui.horizontal(|ui| {
@@ -280,6 +316,8 @@ impl App {
     fn page_playback(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
         theme::help(ui, t("ถ้าปิด เพลงจบแล้วจะหยุดรอ กด F5 เพื่อเล่นเพลงถัดไป"));
+        ui.checkbox(&mut self.prefs.keep_played, t("เก็บเพลงที่เล่นแล้วไว้ในคิว"));
+        theme::help(ui, t("เพลงที่เล่นแล้วจะแสดงจางๆ เหนือคิว เลือกแล้วกด Enter เพื่อเล่นซ้ำ"));
         ui.add_space(6.0);
         egui::Grid::new("playback").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
             row(ui, t("ซ่อนช่องค้นหาและคิวหลัง"), |ui| {
@@ -290,6 +328,26 @@ impl App {
             });
         });
         theme::help(ui, t("โหมดเมดเลย์ (F4) เล่นทุกเพลงที่ความเร็วนี้ ต่อกันเฉพาะช่วงที่ตัดไว้"));
+
+        theme::section(ui, t("อัปเดต"));
+        ui.horizontal(|ui| {
+            ui.label(t("ตรวจสอบรุ่นใหม่อัตโนมัติ"));
+            egui::ComboBox::from_id_salt("upd").selected_text(match self.prefs.update_hours {
+                0 => t("ไม่ตรวจเอง").to_string(),
+                24 => t("ทุกวัน").to_string(),
+                168 => t("ทุกสัปดาห์").to_string(),
+                h => format!("{h} h"),
+            }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.prefs.update_hours, 0, t("ไม่ตรวจเอง"));
+                ui.selectable_value(&mut self.prefs.update_hours, 24, t("ทุกวัน"));
+                ui.selectable_value(&mut self.prefs.update_hours, 168, t("ทุกสัปดาห์"));
+            });
+            if ui.button(t("ตรวจตอนนี้")).clicked() {
+                self.update_silent = false;
+                self.check_updates();
+            }
+        });
+        theme::help(ui, format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION).as_str());
     }
 
     fn page_shortcuts(&mut self, ui: &mut egui::Ui) {

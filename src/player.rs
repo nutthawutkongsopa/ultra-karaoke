@@ -125,6 +125,8 @@ pub struct Locks {
     pub bass: Option<u8>,
     pub drums: Option<u8>,
     pub melody: Option<u8>,
+    /// Drum note every snare hit (GM 38/40) is replaced with.
+    pub snare: Option<u8>,
 }
 
 /// What the song itself set on a channel, before the mixer.
@@ -377,6 +379,14 @@ impl Player {
         (self.tick() / bar, self.tick() % bar / beat)
     }
 
+    /// A raw message from a MIDI input device, played through the synths and buses.
+    pub fn live(&mut self, msg: &[u8]) {
+        let (Some(&st), d1, d2) = (msg.first(), msg.get(1).copied().unwrap_or(0), msg.get(2).copied().unwrap_or(0)) else { return };
+        if (0x80..0xF0).contains(&st) {
+            self.send(st & 0x0F, st & 0xF0, d1, d2);
+        }
+    }
+
     /// Live note from the keyboard drum pads.
     pub fn note(&mut self, ch: u8, key: u8, on: bool) {
         self.send(ch, if on { 0x90 } else { 0x80 }, key, if on { 100 } else { 0 });
@@ -551,7 +561,13 @@ impl Player {
                             let lv = d2 as f32 / 127.0 * self.eff_vol(ch) as f32 / 127.0;
                             self.levels[c] = self.levels[c].max(lv);
                         }
-                        let k = if ch != DRUMS { (d1 as i32 + self.transpose).clamp(0, 127) as u8 } else { d1 };
+                        let k = if ch != DRUMS {
+                            (d1 as i32 + self.transpose).clamp(0, 127) as u8
+                        } else if let (Some(s), 38 | 40) = (self.locks.snare, d1) {
+                            s
+                        } else {
+                            d1
+                        };
                         self.send(ch, cmd, k, d2);
                     }
                     _ => self.send(ch, cmd, d1, d2),
@@ -718,6 +734,16 @@ mod tests {
         assert_eq!(last(&p, 2, 0xC0, 0).unwrap()[2], 38);
         p.dispatch(Ev::Msg { ch: 3, cmd: 0xC0, d1: 0, d2: 0 }); // not a bass: untouched
         assert_eq!(last(&p, 3, 0xC0, 0).unwrap()[2], 0);
+
+        // snare lock rewrites snare hits on the drum channel only
+        p.locks.snare = Some(39);
+        p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 38, d2: 100 });
+        assert_eq!(last(&p, 9, 0x90, 39).unwrap()[2], 39);
+        p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 36, d2: 100 });
+        assert!(last(&p, 9, 0x90, 36).is_some());
+        // a MIDI keyboard's note goes straight to the synth
+        p.live(&[0x93, 64, 90]);
+        assert!(last(&p, 3, 0x90, 64).is_some());
 
         // the song's own CC7 is scaled, not replaced
         p.dispatch(Ev::Msg { ch: 0, cmd: 0xB0, d1: 7, d2: 80 });
