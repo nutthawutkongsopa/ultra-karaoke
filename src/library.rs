@@ -219,6 +219,11 @@ fn find_dbf(root: &Path) -> Option<PathBuf> {
     ["SONG.DBF", "song.dbf", "Song.dbf"].iter().map(|f| root.join("Data").join(f)).find(|p| p.is_file())
 }
 
+/// Case- and separator-insensitive key: Windows walks give `\\`, our relative paths use `/`.
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
 /// Index an eXtreme root from its SONG.DBF (no per-file decoding). File names are matched
 /// case-insensitively: Windows packs mix `.MID`/`.mid`.
 fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
@@ -226,7 +231,7 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
     let mut files = Vec::new();
     walk(&root.join("Songs"), &mut files);
     let by_lower: HashMap<String, PathBuf> =
-        files.into_iter().map(|p| (p.to_string_lossy().to_lowercase(), p)).collect();
+        files.into_iter().map(|p| (path_key(&p), p)).collect();
     let mut out = Vec::new();
     for r in rows {
         progress.fetch_add(1, Ordering::Relaxed);
@@ -237,7 +242,7 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
             "EMK" => format!("Songs/MIDI/EMK/{c0}/{code}.emk"),
             _ => continue, // MP3/video types not supported yet
         };
-        let Some(path) = by_lower.get(&root.join(rel).to_string_lossy().to_lowercase()) else { continue };
+        let Some(path) = by_lower.get(&path_key(&root.join(rel))) else { continue };
         out.push(Song {
             kind: sub,
             code: code.clone(),
@@ -443,6 +448,7 @@ mod tests {
         assert!(s[0].path.ends_with("77001.EMK"));
         assert_eq!(search(&db, "00042", Mode::Code, 5)[0].kind, "NCN");
         assert!(root_soundfont(&root).unwrap().ends_with("Live.SF2"));
+        assert_eq!(path_key(Path::new("C:\\X\\Songs/MIDI\\A.MID")), "c:/x/songs/midi/a.mid");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
