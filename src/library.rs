@@ -171,10 +171,16 @@ pub fn song_of(p: &Path) -> Option<Song> {
             })
         }
         "mid" | "midi" if cur_path(p).is_some() => {
+            // half-extracted collections leave 0-byte / broken .mid files behind
+            player::parse_midi(&std::fs::read(p).ok()?).ok()?;
             let l = ncn::parse_lyr(&std::fs::read(lyr_path(p)?).ok()?);
             Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path, transpose: 0 })
         }
         "kar" | "mid" | "midi" => {
+            // a karaoke library only wants MIDI that carries lyrics
+            if player::parse_midi(&std::fs::read(p).ok()?).ok()?.syllables.is_empty() {
+                return None;
+            }
             Some(Song { kind: "KAR".into(), code: stem(p), title: stem(p), path, ..Default::default() })
         }
         _ => None,
@@ -244,7 +250,13 @@ mod tests {
         for d in ["NCN/Song/A", "NCN/Lyrics/A", "NCN/Cursor/A", "EMK"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
-        std::fs::write(root.join("NCN/Song/A/00042.mid"), b"MThd").unwrap();
+        const SMF: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0";
+        std::fs::write(root.join("NCN/Song/A/00042.mid"), SMF).unwrap();
+        // broken NCN (0-byte .mid, as in half-extracted packs) and lyric-less MIDI are skipped
+        std::fs::write(root.join("NCN/Song/A/00043.mid"), b"").unwrap();
+        std::fs::write(root.join("NCN/Lyrics/A/00043.lyr"), &[]).unwrap();
+        std::fs::write(root.join("NCN/Cursor/A/00043.cur"), &[]).unwrap();
+        std::fs::write(root.join("EMK/plain.mid"), SMF).unwrap();
         let lyr = encoding_rs::WINDOWS_874.encode("ลมหนาว\r\nศิลปิน\r\nAm\r\n\r\nเนื้อ\r\n").0;
         std::fs::write(root.join("NCN/Lyrics/A/00042.lyr"), &lyr).unwrap();
         std::fs::write(root.join("NCN/Cursor/A/00042.cur"), [0u8; 12]).unwrap();
