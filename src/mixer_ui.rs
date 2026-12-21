@@ -302,9 +302,6 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
             }
         }
     });
-    ui.horizontal(|ui| {
-        theme::help(ui, t("เพิ่มบัสและเอฟเฟกต์ได้ที่หน้าต่างเอฟเฟกต์ (F3) ส่วนกลุ่มเครื่องดนตรี รูป และโปรไฟล์ แก้ไขได้ที่ตั้งค่า (F12)"));
-    });
 }
 
 /// A strip's sound and whether it is set (else the default SoundFont).
@@ -339,6 +336,20 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
                 ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
                     .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
+                // tie the playing song to the active profile (songs not tied play with General)
+                if let Some(sp) = song_profile {
+                    ui.separator();
+                    if cfg.profile > 0 {
+                        let active = cfg.profiles[cfg.profile].name.clone();
+                        let mut tied = *sp == active;
+                        if ui.checkbox(&mut tied, t("ใช้โปรไฟล์นี้กับเพลงนี้ทุกครั้ง")).changed() {
+                            *sp = if tied { active } else { String::new() };
+                        }
+                    } else if !sp.is_empty() && ui.button(t("กลับไปใช้โปรไฟล์ทั่วไป")).clicked() {
+                        sp.clear();
+                        ui.close();
+                    }
+                }
                 ui.separator();
                 if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
                     for g in &mut cfg.groups {
@@ -349,21 +360,6 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
             });
         });
     });
-    if let Some(sp) = song_profile {
-        ui.horizontal(|ui| {
-            let current = if sp.is_empty() { t(DEFAULT_PROFILE).to_string() } else { sp.clone() };
-            ui.label(format!("{} {current}", t("โปรไฟล์ของเพลงนี้:")));
-            if cfg.profile > 0 {
-                let active = cfg.profiles[cfg.profile].name.clone();
-                let mut tied = *sp == active;
-                if ui.checkbox(&mut tied, t("ใช้โปรไฟล์นี้กับเพลงนี้ทุกครั้ง")).changed() {
-                    *sp = if tied { active } else { String::new() };
-                }
-            } else if !sp.is_empty() && ui.button(t("กลับไปใช้โปรไฟล์ทั่วไป")).clicked() {
-                sp.clear();
-            }
-        });
-    }
 }
 
 /// Settings: profile tabs plus add / rename / delete. Returns (old, new) on a rename (new "" = deleted).
