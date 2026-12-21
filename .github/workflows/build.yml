@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # 22.04: an older glibc, so the release binary also runs on older distros
+          - os: ubuntu-22.04
             bin: ultra-karaoke
           - os: windows-latest
             bin: ultra-karaoke.exe
@@ -31,7 +32,15 @@ jobs:
         with:
           name: ultra-karaoke-${{ runner.os }}
           path: target/release/${{ matrix.bin }}
+      # release assets: the names install.sh / install.ps1 download
+      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp target/release/ultra-karaoke packaging/linux/ultra-karaoke.svg packaging/linux/ultra-karaoke.desktop dist/
+          tar -czf ultra-karaoke-linux-x86_64.tar.gz -C dist .
+      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
+        run: Compress-Archive -Path target/release/ultra-karaoke.exe, packaging/windows/ultra-karaoke.ico -DestinationPath ultra-karaoke-windows-x86_64.zip
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/release/${{ matrix.bin }}
+          files: ultra-karaoke-*-x86_64.*

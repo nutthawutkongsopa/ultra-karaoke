@@ -19,7 +19,11 @@ mod update;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Ultra Karaoke").with_inner_size([1280.0, 760.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Ultra Karaoke")
+            .with_app_id("ultra-karaoke") // matches the .desktop file, so Linux desktops show its icon
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/app-icon.png")).unwrap_or_default())
+            .with_inner_size([1280.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native("Ultra Karaoke", opts, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

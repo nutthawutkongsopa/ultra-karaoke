@@ -2,6 +2,24 @@
 
 โปรแกรมคาราโอเกะ MIDI เขียนด้วย Rust รันได้ทั้ง Linux และ Windows ได้แรงบันดาลใจจาก [HandyKaraoke](https://github.com/pie62/HandyKaraoke) แต่เขียนใหม่ทั้งหมด ไม่มีโค้ดของ HandyKaraoke อยู่ในนี้
 
+## ติดตั้ง
+
+**Linux** (x86_64, ติดตั้งให้ผู้ใช้คนเดียว ไม่ต้องใช้ sudo):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
+```
+
+**Windows** (x64, ไม่ต้องใช้สิทธิ์ admin) เปิด PowerShell แล้วรัน:
+
+```powershell
+irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
+```
+
+script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ รันซ้ำเพื่ออัปเดต จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
+
+ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือ `-Purge` (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
+
 ## รองรับ
 
 | ชนิด | ไฟล์ |
@@ -86,7 +104,7 @@ cargo run --release -- song.emk a.kar    # เปิดเล่นไฟล์�
 ## Build
 
 - **Windows**: `cargo build --release` (ใช้ toolchain MSVC) หรือโหลด artifact จาก GitHub Actions
-- **Release**: push tag `vX.Y.Z` แล้ว CI จะแนบไฟล์ Linux และ Windows ไว้ใน GitHub Releases ซึ่งเมนู "ตรวจสอบอัปเดต" จะไปเช็คที่นั่น
+- **Release**: push tag `vX.Y.Z` แล้ว CI จะแนบ `ultra-karaoke-linux-x86_64.tar.gz` และ `ultra-karaoke-windows-x86_64.zip` (โปรแกรม + icon + ไฟล์เมนู) ไว้ใน GitHub Releases ซึ่ง script ติดตั้งและเมนู "ตรวจสอบอัปเดต" ใช้
 - **Linux**: ต้องมี `libasound2-dev` และฟอนต์ภาษาไทย (เช่น `fonts-thai-tlwg` หรือ `fonts-noto-core`)
 
 ## รูปแบบไฟล์ EMK
@@ -115,5 +133,7 @@ VST/VSTi และ EMK ที่ไม่ใช่ MIDI (MP3/วิดีโอ)
 ## License
 
 MIT
+
+icon โปรแกรม (`packaging/linux/ultra-karaoke.svg` และ `.ico`, `assets/app-icon.png`) วาดขึ้นใหม่สำหรับโปรเจกต์นี้
 
 รูปเครื่องดนตรีฝังอยู่ในตัวโปรแกรม: `assets/icons/gen/` (200 รูป: เครื่องดนตรีทั่วไป 118 รูป และเครื่องดนตรีไทย 82 รูป `th_*`) สร้างให้โปรเจกต์นี้ด้วย ChatGPT แล้วตัดเป็นรูปละชิ้นพื้นโปร่งใส ส่วน `assets/icons/*.png` (20 รูป) มาจาก [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT, ดู `assets/icons/LICENSE-fluentui-emoji`)

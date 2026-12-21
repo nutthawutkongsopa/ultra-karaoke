@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#26308a"/>
+      <stop offset="1" stop-color="#0a0e2c"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.5">
+      <stop offset="0" stop-color="#468cff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#468cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe9a0"/>
+      <stop offset="0.5" stop-color="#ffcd46"/>
+      <stop offset="1" stop-color="#c98a12"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3a447e"/>
+      <stop offset="0.5" stop-color="#6b76b8"/>
+      <stop offset="1" stop-color="#262d5c"/>
+    </linearGradient>
+    <radialGradient id="shine">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="head"><circle cx="0" cy="0" r="88"/></clipPath>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#glow)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="106.5" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+  <!-- music note, behind the mic -->
+  <g fill="#5fa0ff">
+    <path d="M330 92 L410 74 L410 104 L346 118 L346 214 A34 28 -20 1 1 330 190 Z"/>
+    <path d="M394 78 L410 74 L410 186 A34 28 -20 1 1 394 162 Z"/>
+  </g>
+  <!-- microphone, tilted -->
+  <g transform="translate(206 204) rotate(-30)">
+    <path d="M-42 92 L42 92 L26 252 Q0 268 -26 252 Z" fill="url(#handle)"/>
+    <rect x="-46" y="82" width="92" height="26" rx="10" fill="url(#gold)"/>
+    <circle cx="0" cy="0" r="92" fill="url(#gold)"/>
+    <g clip-path="url(#head)" stroke="#8a5a00" stroke-opacity="0.55" stroke-width="7" fill="none">
+      <path d="M-100 -60 L100 -60 M-100 -30 L100 -30 M-100 0 L100 0 M-100 30 L100 30 M-100 60 L100 60"/>
+      <path d="M-60 -100 L-60 100 M-30 -100 L-30 100 M0 -100 L0 100 M30 -100 L30 100 M60 -100 L60 100"/>
+    </g>
+    <circle cx="-30" cy="-34" r="44" fill="url(#shine)"/>
+    <circle cx="0" cy="0" r="92" fill="none" stroke="#7a4e00" stroke-opacity="0.5" stroke-width="6"/>
+  </g>
+  <!-- sparkles -->
+  <g fill="#ffe9a0">
+    <path d="M118 104 l9 22 22 9 -22 9 -9 22 -9 -22 -22 -9 22 -9 Z"/>
+    <path d="M404 300 l6 15 15 6 -15 6 -6 15 -6 -15 -15 -6 15 -6 Z" fill-opacity="0.8"/>
+  </g>
+</svg>

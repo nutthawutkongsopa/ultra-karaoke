@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Ultra Karaoke
+Name[th]=อัลตร้าคาราโอเกะ
+Comment=MIDI karaoke player (EMK, NCN, KAR)
+Comment[th]=โปรแกรมคาราโอเกะ MIDI (EMK, NCN, KAR)
+Exec=@BIN@ %F
+Icon=ultra-karaoke
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=karaoke;midi;emk;ncn;kar;คาราโอเกะ;
+MimeType=audio/midi;audio/x-midi;
+StartupWMClass=ultra-karaoke
+Terminal=false

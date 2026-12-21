@@ -1,6 +1,6 @@
 [package]
 name = "ultra-karaoke"
-version = "0.2.0"
+version = "0.3.0"
 license = "MIT"
 description = "MIDI karaoke player (EMK, NCN, KAR) with Thai lyrics"
 edition = "2024"
