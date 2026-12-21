@@ -1,0 +1,127 @@
+//! UI language: Thai source strings, English on request (HandyKaraoke offers ไทย / English).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENGLISH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_english(on: bool) {
+    ENGLISH.store(on, Ordering::Relaxed);
+}
+
+/// Translate a Thai UI string; unknown strings pass through unchanged.
+pub fn t(th: &'static str) -> &'static str {
+    if !ENGLISH.load(Ordering::Relaxed) {
+        return th;
+    }
+    EN.iter().find(|(k, _)| *k == th).map_or(th, |(_, en)| en)
+}
+
+const EN: &[(&str, &str)] = &[
+    ("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด",
+     "←/→ browse   Tab search mode   Ins/Del key   Enter add to queue   Esc close"),
+    ("←/→ ห้องเริ่ม   Ctrl+←/→ ห้องจบ   Enter บันทึก   Esc ยกเลิก", "←/→ start bar   Ctrl+←/→ end bar   Enter save   Esc cancel"),
+    ("BPM ของเมดเลย์", "Medley BPM"),
+    ("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Ctrl+↑↓ คีย์  Ctrl+S/O บันทึก/เปิด",
+     "Enter play now  Del remove  PgUp/PgDn move  Ctrl+↑↓ key  Ctrl+S/O save/open"),
+    ("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Space ตัดช่วงเมดเลย์  Ctrl+S/O บันทึก/เปิด",
+     "Enter play now  Del remove  PgUp/PgDn move  Space medley cut  Ctrl+S/O save/open"),
+    ("การเล่น", "Playback"),
+    ("กำลังสแกน...", "Scanning..."),
+    ("ขนาดตัวอักษร", "Text size"),
+    ("ขอบ", "outline"),
+    ("ค้นหา", "Search"),
+    ("คลังเพลง", "Library"),
+    ("ค่าเริ่มต้น", "Defaults"),
+    ("ค่าเริ่มต้นของระบบ", "System default"),
+    ("คิวเพลง", "Queue"),
+    ("คีย์", "Key"),
+    ("คีย์เพลง", "Key"),
+    ("ใช้", "Apply"),
+    ("ซ่อนช่องค้นหา/คิวหลัง (วินาที)", "Hide search/queue after (s)"),
+    ("ดูรายชื่อเพลง", "browse songs"),
+    ("ตรวจ", "checked"),
+    ("ตั้งค่า", "settings"),
+    ("ตั้งค่า (F12)", "Settings (F12)"),
+    ("ตัดช่วงเมดเลย์", "Medley cut"),
+    ("เต็มจอ", "fullscreen"),
+    ("เทมโป", "Tempo"),
+    ("เนื้อร้อง", "Lyrics"),
+    ("บันทึกรายการเล่นล้มเหลว", "Could not save playlist"),
+    ("บันทึกรายการเล่นแล้ว", "Playlist saved"),
+    ("ปิด", "off"),
+    ("เปลี่ยนภาพทุก (วินาที)", "Change picture every (s)"),
+    ("เปิด", "on"),
+    ("เปิดไม่ได้", "Cannot open"),
+    ("เปิดรายการเล่นล้มเหลว", "Could not open playlist"),
+    ("พัก", "paused"),
+    ("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย", "Type a song code, title or artist"),
+    ("เพลง", "songs"),
+    ("เพลงในคลัง", "songs in library"),
+    ("เพิ่มเข้าคิว", "Queued"),
+    ("เพิ่มโฟลเดอร์…", "Add folder…"),
+    ("ฟอนต์", "Font"),
+    ("โฟลเดอร์ (สไลด์)…", "Folder (slideshow)…"),
+    ("โฟลเดอร์หลักแบบ eXtreme (มี Data/SONG.DBF) อ่านรายชื่อจาก SONG.DBF ส่วนโฟลเดอร์อื่นจะสแกนหา EMK, NCN และ KAR ทีละไฟล์",
+     "eXtreme-style roots (with Data/SONG.DBF) are indexed from SONG.DBF; other folders are scanned file by file for EMK, NCN and KAR"),
+    ("ไฟล์", "files"),
+    ("ภาพพื้นหลัง", "Background"),
+    ("ภาษา", "Language"),
+    ("เมดเลย์", "Medley"),
+    ("ไม่พบเพลง", "No match"),
+    ("ไม่มี", "none"),
+    ("ไม่มีไฟล์ไหนเป็นเพลงที่สมบูรณ์", "no complete songs found"),
+    ("ยังไม่ได้เลือก SoundFont (.sf2) กด F12 เพื่อตั้งค่า", "No SoundFont (.sf2) selected, press F12"),
+    ("ยังไม่มีเพลงในคิว", "Queue is empty"),
+    ("ยังไม่ร้อง", "Unsung"),
+    ("รหัส", "Code"),
+    ("ร้องแล้ว", "Sung"),
+    ("ระดับเสียง", "Volume"),
+    ("รายการ", "entries"),
+    ("รูป…", "Picture…"),
+    ("ล้าง", "Clear"),
+    ("เล่นเพลงถัดไปในคิวอัตโนมัติ", "Play the next queued song automatically"),
+    ("เลือก…", "Browse…"),
+    ("สแกนเพลง", "Scan songs"),
+    ("สแกนไม่สำเร็จ", "Scan failed"),
+    ("สแกนเสร็จ: ได้", "Scan done:"),
+    ("เสียง", "Sound"),
+    ("เสียงร้อง", "Vocal"),
+    ("เสียงร้องนำ: ปิด", "Guide vocal: off"),
+    ("เสียงร้องนำ: เปิด", "Guide vocal: on"),
+    ("หน้าจอ", "Display"),
+    ("ห้อง", "Bar"),
+    ("อยู่บนสุดตลอดเวลา", "Always on top"),
+    ("ทั้งหมด", "All"),
+    ("รหัสเพลง", "Code"),
+    ("ชื่อเพลง", "Title"),
+    ("ศิลปิน", "Artist"),
+    ("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
+      * เสียงร้องนำ · Space รายละเอียดเพลง · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+      F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง",
+     "Shortcuts: type to search · ←→ browse · ↑↓ queue · Ins/Del key · Ctrl+↑↓ volume · Ctrl+←→ tempo · \
+      * guide vocal · Space song info · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
+      F11 fullscreen · Ctrl+M K J H L U I O P drums"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_table_covers_app_strings() {
+        set_english(true);
+        assert_eq!(t("คิวเพลง"), "Queue");
+        assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
+        // every t("…") literal in app.rs has an English entry
+        let src = include_str!("app.rs");
+        let mut missing = Vec::new();
+        for part in src.split("t(\"").skip(1) {
+            let lit = &part[..part.find("\")").unwrap_or(0)];
+            if lit.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) && !lit.contains('\\') && !EN.iter().any(|(k, _)| *k == lit) {
+                missing.push(lit.to_string());
+            }
+        }
+        set_english(false);
+        assert!(missing.is_empty(), "untranslated: {missing:?}");
+    }
+}

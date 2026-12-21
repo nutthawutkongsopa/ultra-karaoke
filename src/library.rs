@@ -16,6 +16,8 @@ pub struct Song {
     pub path: String,
     /// Key change chosen while queueing (not stored in the library).
     pub transpose: i32,
+    /// Medley cut as (start bar, end bar), 0-based, end exclusive.
+    pub cut: Option<(u32, u32)>,
 }
 
 pub struct Loaded {
@@ -123,6 +125,7 @@ pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
             key: r.get(4)?,
             path: r.get(5)?,
             transpose: 0,
+            cut: None,
         })
     })
     .map(|rows| rows.flatten().collect())
@@ -181,13 +184,14 @@ pub fn song_of(p: &Path) -> Option<Song> {
                 key: e.info("KEY").into(),
                 path,
                 transpose: 0,
+            cut: None,
             })
         }
         "mid" | "midi" if cur_path(p).is_some() => {
             // half-extracted collections leave 0-byte / broken .mid files behind
             player::parse_midi(&std::fs::read(p).ok()?).ok()?;
             let l = ncn::parse_lyr(&std::fs::read(lyr_path(p)?).ok()?);
-            Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path, transpose: 0 })
+            Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path, transpose: 0, cut: None })
         }
         "kar" | "mid" | "midi" => {
             // a karaoke library only wants MIDI that carries lyrics
@@ -201,8 +205,9 @@ pub fn song_of(p: &Path) -> Option<Song> {
 }
 
 /// eXtreme Karaoke root layout: `Data/SONG.DBF` + `Songs/MIDI/{NCN/Song,EMK}/<first char>/<code>.<ext>`.
-pub const EXTREME_DIRS: [&str; 6] = [
+pub const EXTREME_DIRS: [&str; 7] = [
     "Data",
+    "PlayLists",
     "Songs/MIDI/NCN/Song",
     "Songs/MIDI/NCN/Lyrics",
     "Songs/MIDI/NCN/Cursor",
@@ -241,6 +246,7 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
             key: r[4].clone(),
             path: path.to_string_lossy().into_owned(),
             transpose: 0,
+            cut: None,
         });
     }
     Some(out)
@@ -275,6 +281,44 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
     }
     tx.commit()?;
     Ok(n)
+}
+
+const PLAYLIST_HEADER: &str = "#ULTRA-KARAOKE-PLAYLIST 1";
+
+/// Playlist file: header line, then one tab-separated song per line.
+pub fn save_playlist(path: &Path, songs: &[Song]) -> std::io::Result<()> {
+    let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let mut out = format!("{PLAYLIST_HEADER}\n");
+    for s in songs {
+        let (a, b) = s.cut.map_or((String::new(), String::new()), |(a, b)| (a.to_string(), b.to_string()));
+        out += &[clean(&s.kind), clean(&s.code), clean(&s.title), clean(&s.artist), clean(&s.key), clean(&s.path),
+            s.transpose.to_string(), a, b].join("\t");
+        out.push('\n');
+    }
+    std::fs::write(path, out)
+}
+
+pub fn load_playlist(path: &Path) -> Result<Vec<Song>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut lines = text.lines();
+    if lines.next() != Some(PLAYLIST_HEADER) {
+        return Err("not an Ultra Karaoke playlist".into());
+    }
+    Ok(lines
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() >= 9).then(|| Song {
+                kind: f[0].into(),
+                code: f[1].into(),
+                title: f[2].into(),
+                artist: f[3].into(),
+                key: f[4].into(),
+                path: f[5].into(),
+                transpose: f[6].parse().unwrap_or(0),
+                cut: f[7].parse().ok().zip(f[8].parse().ok()),
+            })
+        })
+        .collect())
 }
 
 pub fn load(song: &Song) -> Result<Loaded, String> {
@@ -376,6 +420,23 @@ mod tests {
         assert_eq!(search(&db, "00042", Mode::Code, 5)[0].kind, "NCN");
         assert!(root_soundfont(&root).unwrap().ends_with("Live.SF2"));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn playlist_roundtrip() {
+        let p = std::env::temp_dir().join(format!("uk-pl-{}.ukp", std::process::id()));
+        let songs = vec![
+            Song { kind: "EMK".into(), code: "1".into(), title: "ก\tข".into(), path: "/a/1.emk".into(), transpose: -2, cut: Some((4, 20)), ..Default::default() },
+            Song { kind: "NCN".into(), code: "2".into(), title: "ลม".into(), path: "/a/2.mid".into(), ..Default::default() },
+        ];
+        save_playlist(&p, &songs).unwrap();
+        let back = load_playlist(&p).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!((back[0].title.as_str(), back[0].transpose, back[0].cut), ("ก ข", -2, Some((4, 20))));
+        assert_eq!((back[1].cut, back[1].path.as_str()), (None, "/a/2.mid"));
+        std::fs::write(&p, "garbage").unwrap();
+        assert!(load_playlist(&p).is_err());
+        std::fs::remove_file(&p).unwrap();
     }
 
     /// Local fixtures (gitignored): scan + load every kind end to end.

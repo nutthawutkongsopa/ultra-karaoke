@@ -1,11 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
 mod dbf;
+mod i18n;
 mod emk;
 mod library;
 mod lyrics;
 mod ncn;
 mod player;
+mod prefs;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {

@@ -14,6 +14,28 @@ pub struct Rendered {
     pub char_x: Vec<f32>,
 }
 
+/// Lyric look: font family ("" = system sans) and RGB colors.
+#[derive(Clone, PartialEq)]
+pub struct Style {
+    pub family: String,
+    pub fill: [u8; 3],
+    pub outline: [u8; 3],
+    pub sung_fill: [u8; 3],
+    pub sung_outline: [u8; 3],
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            family: String::new(),
+            fill: [255, 255, 255],
+            outline: [10, 20, 90],
+            sung_fill: [40, 110, 255],
+            sung_outline: [255, 255, 255],
+        }
+    }
+}
+
 pub struct Renderer {
     pub fonts: FontSystem,
     cache: SwashCache,
@@ -24,10 +46,20 @@ impl Renderer {
         Renderer { fonts: FontSystem::new(), cache: SwashCache::new() }
     }
 
-    fn shape(&mut self, text: &str, px: f32) -> Buffer {
+    /// Font family names installed on the system (for the settings picker).
+    pub fn families(&mut self) -> Vec<String> {
+        let mut v: Vec<String> =
+            self.fonts.db_mut().faces().flat_map(|f| f.families.iter().map(|(n, _)| n.clone())).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    fn shape(&mut self, text: &str, px: f32, family: &str) -> Buffer {
         let mut b = Buffer::new(&mut self.fonts, Metrics::new(px, px * 1.5));
         b.set_size(None, None);
-        b.set_text(text, &Attrs::new().family(Family::SansSerif).weight(Weight::BOLD), Shaping::Advanced, None);
+        let fam = if family.is_empty() { Family::SansSerif } else { Family::Name(family) };
+        b.set_text(text, &Attrs::new().family(fam).weight(Weight::BOLD), Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
     }
@@ -37,12 +69,12 @@ impl Renderer {
     }
 
     /// Render `text` at `px`, shrunk so it fits `max_w`.
-    pub fn render(&mut self, text: &str, mut px: f32, max_w: f32) -> Rendered {
-        let mut b = self.shape(text, px);
+    pub fn render(&mut self, text: &str, mut px: f32, max_w: f32, st: &Style) -> Rendered {
+        let mut b = self.shape(text, px, &st.family);
         let w0 = Self::width(&b);
         if w0 > max_w - 2.0 * OUTLINE as f32 && w0 > 0.0 {
             px *= (max_w - 2.0 * OUTLINE as f32) / w0;
-            b = self.shape(text, px);
+            b = self.shape(text, px, &st.family);
         }
         let pad = OUTLINE + 1;
         let w = (Self::width(&b).ceil() as i32 + 2 * pad).max(1) as usize;
@@ -61,8 +93,8 @@ impl Renderer {
             }
         });
         let outline = dilate(&mask, w, h, OUTLINE);
-        let unsung = compose(&mask, &outline, [255, 255, 255], [10, 20, 90]);
-        let sung = compose(&mask, &outline, [40, 110, 255], [255, 255, 255]);
+        let unsung = compose(&mask, &outline, st.fill, st.outline);
+        let sung = compose(&mask, &outline, st.sung_fill, st.sung_outline);
 
         // char start x from glyph clusters (byte ranges); marks share their base's cluster
         let mut char_x = Vec::new();
@@ -145,7 +177,7 @@ mod tests {
     #[test]
     fn thai_marks_share_base_x() {
         let mut r = Renderer::new();
-        let out = r.render("กี่", 40.0, 2000.0);
+        let out = r.render("กี่", 40.0, 2000.0, &Style::default());
         assert_eq!(out.char_x.len(), 4);
         // สระอี and ไม้เอก are combining: no advance past ก
         assert!(out.char_x[1] - out.char_x[0] < 25.0);

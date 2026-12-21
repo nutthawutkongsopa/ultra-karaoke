@@ -1,24 +1,40 @@
-//! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke-style workflow):
+//! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke / HandyKaraoke workflow):
 //! type anywhere to search, overlays pop up and hide themselves.
 
+use crate::i18n::t;
 use crate::library::{self, Mode, Song};
-use crate::lyrics::{self, Renderer};
+use crate::lyrics::{self, Renderer, Style};
 use crate::ncn::Line;
 use crate::player::Player;
+use crate::prefs::Prefs;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Key, Modifiers, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
 use rusqlite::Connection;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-const OVERLAY_SECS: f64 = 5.0;
 const TOAST_SECS: f64 = 2.5;
 const PANEL: Color32 = Color32::from_rgba_premultiplied(6, 10, 32, 225);
 const ACCENT: Color32 = Color32::from_rgb(70, 140, 255);
 const GOLD: Color32 = Color32::from_rgb(255, 205, 70);
+/// Medley default length when a song has no cut yet.
+const MEDLEY_BARS: u32 = 16;
+
+/// Keyboard drum pads (Ctrl + key), GM drum notes on channel 10 — HandyKaraoke's layout.
+const DRUM_PADS: [(Key, u8); 9] = [
+    (Key::M, 36), // bass drum
+    (Key::K, 38), // snare
+    (Key::J, 42), // hi-hat closed
+    (Key::H, 46), // hi-hat open
+    (Key::L, 56), // cowbell
+    (Key::U, 54), // tambourine
+    (Key::I, 50), // tom 1
+    (Key::O, 48), // tom 2
+    (Key::P, 49), // crash
+];
 
 struct Tex {
     unsung: TextureHandle,
@@ -37,6 +53,8 @@ enum Overlay {
     None,
     Search,
     Playlist,
+    /// Editing the medley cut of `queue[pl_sel]`: (start bar, end bar, total bars).
+    Medley(u32, u32, u32),
 }
 
 struct Now {
@@ -45,16 +63,23 @@ struct Now {
     vocal_ch: u8,
 }
 
+/// Background image / slideshow state.
+#[derive(Default)]
+struct Bg {
+    source: String,
+    files: Vec<PathBuf>,
+    shown: Option<(PathBuf, TextureHandle)>,
+}
+
 pub struct App {
     db: Connection,
     db_path: PathBuf,
-    // search overlay
+    prefs: Prefs,
     query: String,
     mode: Mode,
     results: Vec<Song>,
     sel: usize,
     pre_key: i32,
-    // playlist
     queue: Vec<Song>,
     pl_sel: usize,
     history: Vec<Song>,
@@ -67,12 +92,16 @@ pub struct App {
     _stream: Option<cpal::Stream>,
     volume: f32,
     vocal_off: bool,
+    medley: bool,
     renderer: Renderer,
+    families: Vec<String>,
     tex: HashMap<String, Tex>,
+    bg: Bg,
     scan: Option<Scan>,
     show_settings: bool,
     sf_path: String,
     dirs: String,
+    on_top_applied: Option<bool>,
 }
 
 fn start_audio(sf_path: &str) -> Result<(Arc<Mutex<Player>>, cpal::Stream), String> {
@@ -146,12 +175,25 @@ fn key_label(key: &str, t: i32) -> String {
     }
 }
 
+fn is_image(p: &Path) -> bool {
+    let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(e.as_str(), "jpg" | "jpeg" | "png")
+}
+
+fn load_image(ctx: &egui::Context, p: &Path) -> Option<TextureHandle> {
+    let img = image::open(p).ok()?.thumbnail(1920, 1920).to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("bg", ci, TextureOptions::LINEAR))
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         let dir = library::data_dir();
         let _ = std::fs::create_dir_all(&dir);
         let db_path = dir.join("library.db");
         let db = library::open(&db_path).expect("open library db");
+        let prefs = Prefs::load(&db);
+        crate::i18n::set_english(prefs.english);
         let mut renderer = Renderer::new();
         install_thai_font(&cc.egui_ctx, &mut renderer);
         // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
@@ -162,13 +204,13 @@ impl App {
         }
         let mut sf_path = library::get_setting(&db, "soundfont");
         if sf_path.is_empty() {
-            let from_roots = dirs.lines().find_map(|d| library::root_soundfont(std::path::Path::new(d.trim())));
+            let from_roots = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim())));
             sf_path = from_roots
                 .map(|p| p.to_string_lossy().into_owned())
                 .or_else(|| {
                     ["/usr/share/sounds/sf2/default-GM.sf2", "/usr/share/soundfonts/default.sf2"]
                         .into_iter()
-                        .find(|p| std::path::Path::new(p).exists())
+                        .find(|p| Path::new(p).exists())
                         .map(str::to_string)
                 })
                 .unwrap_or_default();
@@ -177,6 +219,7 @@ impl App {
             show_settings: library::count(&db) == 0,
             db,
             db_path,
+            prefs,
             query: String::new(),
             mode: Mode::All,
             results: Vec::new(),
@@ -194,18 +237,27 @@ impl App {
             _stream: None,
             volume: 0.8,
             vocal_off: false,
+            medley: false,
             renderer,
+            families: Vec::new(),
             tex: HashMap::new(),
+            bg: Bg::default(),
             scan: None,
             sf_path,
             dirs,
+            on_top_applied: None,
         };
         app.restart_audio();
         // files given on the command line (or "open with") are queued straight away
         for a in std::env::args_os().skip(1) {
-            match library::song_of(std::path::Path::new(&a)) {
+            let p = Path::new(&a);
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ukp")) {
+                app.open_playlist(p, 0.0);
+                continue;
+            }
+            match library::song_of(p) {
                 Some(s) => app.enqueue(s),
-                None => app.toast(0.0, format!("เปิดไม่ได้: {}", a.to_string_lossy())),
+                None => app.toast(0.0, format!("{}: {}", t("เปิดไม่ได้"), a.to_string_lossy())),
             }
         }
         app
@@ -219,7 +271,7 @@ impl App {
         self._stream = None;
         self.player = None;
         if self.sf_path.is_empty() {
-            self.toast(0.0, "ยังไม่ได้เลือก SoundFont (.sf2) กด F12 เพื่อตั้งค่า");
+            self.toast(0.0, t("ยังไม่ได้เลือก SoundFont (.sf2) กด F12 เพื่อตั้งค่า"));
             return;
         }
         match start_audio(&self.sf_path) {
@@ -236,6 +288,10 @@ impl App {
         self.player.as_ref().map(|p| f(&mut p.lock().unwrap()))
     }
 
+    fn root(&self) -> PathBuf {
+        self.dirs.lines().map(str::trim).find(|d| !d.is_empty()).map_or_else(library::data_dir, PathBuf::from)
+    }
+
     fn play_next(&mut self) {
         if let Some(n) = self.now.take() {
             self.history.push(n.song);
@@ -246,13 +302,24 @@ impl App {
             match library::load(&song) {
                 Ok(l) => {
                     let (t, mute) = (song.transpose, self.vocal_off.then_some(l.vocal_ch));
+                    let cut = self.medley.then(|| {
+                        let bar = l.midi.bar_ticks().max(1);
+                        let (a, b) = song.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
+                        (a * bar, b * bar, (self.prefs.medley_bpm / l.midi.initial_bpm).clamp(0.5, 2.0))
+                    });
                     self.with_player(|p| {
                         p.load(l.midi);
                         p.set_transpose(t);
                         p.set_mute(mute);
+                        p.speed = 1.0;
+                        if let Some((start, end, speed)) = cut {
+                            p.seek(start);
+                            p.stop_at = Some(end);
+                            p.speed = speed;
+                        }
                     });
                     self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch });
-                    self.detail_until = f64::INFINITY; // title card until the first lyric
+                    self.detail_until = if self.medley { 0.0 } else { f64::INFINITY }; // title card until the first lyric
                     return;
                 }
                 Err(e) => self.toast(0.0, format!("{}: {e}", song.title)),
@@ -301,7 +368,7 @@ impl App {
         self.pre_key = 0;
     }
 
-    fn change_key(&mut self, d: i32, t: f64) {
+    fn change_key(&mut self, d: i32, t_now: f64) {
         match self.overlay {
             Overlay::Search => self.pre_key = (self.pre_key + d).clamp(-12, 12),
             Overlay::Playlist => {
@@ -309,35 +376,88 @@ impl App {
                     s.transpose = (s.transpose + d).clamp(-12, 12);
                 }
             }
-            Overlay::None => {
+            _ => {
                 if let Some(k) = self.with_player(|p| {
                     let k = p.transpose + d;
                     p.set_transpose(k);
                     p.transpose
                 }) {
-                    self.toast(t, format!("คีย์เพลง {k:+}"));
+                    self.toast(t_now, format!("{} {k:+}", t("คีย์เพลง")));
                 }
             }
         }
     }
 
+    fn save_playlist(&mut self, t_now: f64) {
+        let dir = self.root().join("PlayLists");
+        let Some(mut p) = rfd::FileDialog::new()
+            .set_directory(&dir)
+            .add_filter("Ultra Karaoke playlist", &["ukp"])
+            .set_file_name("playlist.ukp")
+            .save_file()
+        else {
+            return;
+        };
+        if p.extension().is_none() {
+            p.set_extension("ukp");
+        }
+        let msg = match library::save_playlist(&p, &self.queue) {
+            Ok(()) => format!("{}: {}", t("บันทึกรายการเล่นแล้ว"), p.display()),
+            Err(e) => format!("{}: {e}", t("บันทึกรายการเล่นล้มเหลว")),
+        };
+        self.toast(t_now, msg);
+    }
+
+    fn open_playlist(&mut self, p: &Path, t_now: f64) {
+        match library::load_playlist(p) {
+            Ok(songs) => {
+                let n = songs.len();
+                self.queue.extend(songs);
+                self.toast(t_now, format!("{} {n} {}", t("เพิ่มเข้าคิว"), t("เพลง")));
+                if self.now.is_none() {
+                    self.play_next();
+                }
+            }
+            Err(e) => self.toast(t_now, format!("{}: {e}", t("เปิดรายการเล่นล้มเหลว"))),
+        }
+    }
+
+    fn pick_playlist(&mut self, t_now: f64) {
+        let dir = self.root().join("PlayLists");
+        if let Some(p) = rfd::FileDialog::new().set_directory(&dir).add_filter("Ultra Karaoke playlist", &["ukp"]).pick_file() {
+            self.open_playlist(&p, t_now);
+        }
+    }
+
+    /// Start the medley cut editor for the selected queue entry.
+    fn edit_medley(&mut self) {
+        let Some(s) = self.queue.get(self.pl_sel) else { return };
+        let Ok(l) = library::load(s) else { return };
+        let bars = l.midi.end_tick / l.midi.bar_ticks().max(1) + 1;
+        let (a, b) = s.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
+        self.overlay = Overlay::Medley(a.min(bars - 1), b.min(bars), bars);
+    }
+
     /// Keyboard map (HandyKaraoke / eXtreme Karaoke style).
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let (events, t) = ctx.input(|i| (i.events.clone(), i.time));
+        let (events, now) = ctx.input(|i| (i.events.clone(), i.time));
         for ev in events {
             let before = self.overlay_until;
             match ev {
                 Event::Text(s) => {
+                    if matches!(self.overlay, Overlay::Medley(..)) {
+                        continue;
+                    }
                     if s == "*" && self.overlay != Overlay::Search {
                         self.vocal_off = !self.vocal_off;
                         let ch = self.now.as_ref().map(|n| n.vocal_ch);
                         let off = self.vocal_off;
                         self.with_player(|p| p.set_mute(if off { ch } else { None }));
-                        self.toast(t, if off { "เสียงร้องนำ: ปิด" } else { "เสียงร้องนำ: เปิด" });
+                        self.toast(now, if off { t("เสียงร้องนำ: ปิด") } else { t("เสียงร้องนำ: เปิด") });
                         continue;
                     }
                     if s.trim().is_empty() && self.overlay != Overlay::Search {
-                        continue; // Space = song detail (handled as key)
+                        continue; // Space = song detail / medley cut (handled as key)
                     }
                     if self.overlay != Overlay::Search {
                         self.query.clear();
@@ -345,23 +465,58 @@ impl App {
                     self.query.push_str(&s);
                     self.overlay = Overlay::Search;
                     self.research();
-                    self.overlay_until = t + OVERLAY_SECS;
+                    self.overlay_until = now + self.prefs.overlay_secs;
                 }
-                Event::Key { key, pressed: true, modifiers: m, .. } => self.on_key(key, m, t, ctx),
+                Event::Key { key, pressed, repeat, modifiers: m, .. } => {
+                    if m.command && let Some(&(_, note)) = DRUM_PADS.iter().find(|d| d.0 == key) {
+                        let playlist_cmd = self.overlay == Overlay::Playlist && matches!(key, Key::O);
+                        if !playlist_cmd {
+                            if !repeat {
+                                self.with_player(|p| p.note(9, note, pressed));
+                            }
+                            continue;
+                        }
+                    }
+                    if pressed {
+                        self.on_key(key, m, now, ctx);
+                    }
+                }
                 _ => {}
             }
             if self.overlay_until == before && self.overlay != Overlay::None {
                 // any other key while an overlay is open keeps it alive
-                self.overlay_until = self.overlay_until.max(t + OVERLAY_SECS);
+                self.overlay_until = self.overlay_until.max(now + self.prefs.overlay_secs);
             }
         }
-        if self.overlay != Overlay::None && t > self.overlay_until {
+        if matches!(self.overlay, Overlay::Search | Overlay::Playlist) && now > self.overlay_until {
             self.overlay = Overlay::None;
         }
     }
 
-    fn on_key(&mut self, key: Key, m: Modifiers, t: f64, ctx: &egui::Context) {
+    fn on_key(&mut self, key: Key, m: Modifiers, now: f64, ctx: &egui::Context) {
         let ctrl = m.command;
+        if let Overlay::Medley(a, b, bars) = self.overlay {
+            let (a, b) = match (key, ctrl) {
+                (Key::ArrowLeft, false) => (a.saturating_sub(1), b),
+                (Key::ArrowRight, false) => ((a + 1).min(b - 1), b),
+                (Key::ArrowLeft, true) => (a, (b - 1).max(a + 1)),
+                (Key::ArrowRight, true) => (a, (b + 1).min(bars)),
+                (Key::Enter, _) => {
+                    if let Some(s) = self.queue.get_mut(self.pl_sel) {
+                        s.cut = Some((a, b));
+                    }
+                    self.overlay = Overlay::Playlist;
+                    return;
+                }
+                (Key::Escape | Key::Space, _) => {
+                    self.overlay = Overlay::Playlist;
+                    return;
+                }
+                _ => (a, b),
+            };
+            self.overlay = Overlay::Medley(a, b, bars);
+            return;
+        }
         match (key, &self.overlay) {
             (Key::Escape, _) => self.overlay = Overlay::None,
             (Key::F11, _) => {
@@ -369,6 +524,15 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
             }
             (Key::F12, _) => self.show_settings = !self.show_settings,
+            (Key::F4, _) => {
+                self.medley = !self.medley;
+                let msg = if self.medley {
+                    format!("{}: {} (♩ {:.0})", t("เมดเลย์"), t("เปิด"), self.prefs.medley_bpm)
+                } else {
+                    format!("{}: {}", t("เมดเลย์"), t("ปิด"))
+                };
+                self.toast(now, msg);
+            }
             (Key::F5 | Key::Home, _) => {
                 if self.now.is_none() {
                     self.play_next();
@@ -382,24 +546,27 @@ impl App {
             (Key::F7 | Key::End, _) => self.stop(),
             (Key::F8, _) => self.play_previous(),
             (Key::F9, _) => self.play_next(),
-            (Key::Space, Overlay::None) => self.detail_until = t + 4.0,
-            (Key::ArrowUp | Key::ArrowDown, _) if ctrl => self.ctrl_updown(if key == Key::ArrowUp { 1 } else { -1 }, t),
+            (Key::Space, Overlay::None) => self.detail_until = now + 4.0,
+            (Key::Space, Overlay::Playlist) if self.medley => self.edit_medley(),
+            (Key::S, Overlay::Playlist) if ctrl => self.save_playlist(now),
+            (Key::O, Overlay::Playlist) if ctrl => self.pick_playlist(now),
+            (Key::ArrowUp | Key::ArrowDown, _) if ctrl => self.ctrl_updown(if key == Key::ArrowUp { 1 } else { -1 }, now),
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) if ctrl => {
                 let d = if key == Key::ArrowRight { 0.05 } else { -0.05 };
                 if let Some(s) = self.with_player(|p| {
                     p.speed = (p.speed + d).clamp(0.5, 1.5);
                     p.speed
                 }) {
-                    self.toast(t, format!("เทมโป {:.0}%", s * 100.0));
+                    self.toast(now, format!("{} {:.0}%", t("เทมโป"), s * 100.0));
                 }
             }
-            (Key::Insert, _) => self.change_key(1, t),
+            (Key::Insert, _) => self.change_key(1, now),
             // ←/→ with nothing open: browse the whole library
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) => {
                 self.query.clear();
                 self.overlay = Overlay::Search;
                 self.research();
-                self.overlay_until = t + OVERLAY_SECS;
+                self.overlay_until = now + self.prefs.overlay_secs;
             }
             // search
             (Key::ArrowRight, Overlay::Search) => {
@@ -410,7 +577,7 @@ impl App {
                 self.sel = self.sel.saturating_sub(1);
                 self.pre_key = 0;
             }
-            (Key::Delete, Overlay::Search | Overlay::None) => self.change_key(-1, t),
+            (Key::Delete, Overlay::Search | Overlay::None) => self.change_key(-1, now),
             (Key::Tab, Overlay::Search) => {
                 self.mode = self.mode.next();
                 self.research();
@@ -422,7 +589,7 @@ impl App {
             (Key::Enter, Overlay::Search) => {
                 if let Some(mut s) = self.results.get(self.sel).cloned() {
                     s.transpose = self.pre_key;
-                    self.toast(t, format!("เพิ่มเข้าคิว: {} {}", s.code, s.title));
+                    self.toast(now, format!("{}: {} {}", t("เพิ่มเข้าคิว"), s.code, s.title));
                     self.enqueue(s);
                 }
                 self.overlay = Overlay::None;
@@ -431,7 +598,7 @@ impl App {
             (Key::ArrowUp | Key::ArrowDown, Overlay::None | Overlay::Search) => {
                 self.overlay = Overlay::Playlist;
                 self.pl_sel = self.pl_sel.min(self.queue.len().saturating_sub(1));
-                self.overlay_until = t + OVERLAY_SECS;
+                self.overlay_until = now + self.prefs.overlay_secs;
             }
             (Key::ArrowUp, Overlay::Playlist) => self.pl_sel = self.pl_sel.saturating_sub(1),
             (Key::ArrowDown, Overlay::Playlist) => self.pl_sel = (self.pl_sel + 1).min(self.queue.len().saturating_sub(1)),
@@ -459,14 +626,14 @@ impl App {
         }
     }
 
-    fn ctrl_updown(&mut self, d: i32, t: f64) {
+    fn ctrl_updown(&mut self, d: i32, now: f64) {
         if self.overlay == Overlay::None {
             self.volume = (self.volume + d as f32 * 0.05).clamp(0.0, 1.5);
             let v = self.volume;
             self.with_player(|p| p.set_volume(v));
-            self.toast(t, format!("ระดับเสียง {:.0}", v * 100.0));
+            self.toast(now, format!("{} {:.0}", t("ระดับเสียง"), v * 100.0));
         } else {
-            self.change_key(d, t);
+            self.change_key(d, now);
         }
     }
 
@@ -476,7 +643,7 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let key = format!("{id}|{}|{}", (px * ppp) as u32, (max_w * ppp) as u32);
         self.tex.entry(key).or_insert_with(|| {
-            let r = self.renderer.render(text, px * ppp, max_w * ppp);
+            let r = self.renderer.render(text, px * ppp, max_w * ppp, &self.prefs.style);
             let img = |d: &[u8]| egui::ColorImage::from_rgba_unmultiplied([r.w, r.h], d);
             Tex {
                 unsung: ctx.load_texture(format!("{id}u"), img(&r.unsung), TextureOptions::LINEAR),
@@ -487,67 +654,133 @@ impl App {
         })
     }
 
+    /// Background picture (single file, or a slideshow over a folder), cover-fit and dimmed.
+    fn draw_background(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, now: f64) -> bool {
+        if self.bg.source != self.prefs.bg_path {
+            let p = Path::new(&self.prefs.bg_path);
+            let mut files: Vec<PathBuf> = if p.is_dir() {
+                std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).filter(|f| is_image(f)).collect()).unwrap_or_default()
+            } else if is_image(p) {
+                vec![p.to_path_buf()]
+            } else {
+                Vec::new()
+            };
+            files.sort();
+            self.bg = Bg { source: self.prefs.bg_path.clone(), files, shown: None };
+        }
+        if self.bg.files.is_empty() {
+            return false;
+        }
+        let want = &self.bg.files[(now / self.prefs.bg_secs) as usize % self.bg.files.len()];
+        if self.bg.shown.as_ref().is_none_or(|s| &s.0 != want) {
+            self.bg.shown = load_image(ctx, want).map(|t| (want.clone(), t));
+        }
+        let Some((_, tex)) = &self.bg.shown else { return false };
+        let s = tex.resolution_vec2();
+        let scale = (rect.width() / s.x).max(rect.height() / s.y);
+        let r = Rect::from_center_size(rect.center(), s * scale);
+        painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+        true
+    }
+
     fn draw_stage(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect);
-        let t = ctx.input(|i| i.time);
+        let now_t = ctx.input(|i| i.time);
         let ppp = ctx.pixels_per_point();
 
-        // background: vertical gradient
-        let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (Color32::from_rgb(10, 14, 48), Color32::from_rgb(40, 8, 60));
-        mesh.colored_vertex(rect.left_top(), top);
-        mesh.colored_vertex(rect.right_top(), top);
-        mesh.colored_vertex(rect.right_bottom(), bottom);
-        mesh.colored_vertex(rect.left_bottom(), bottom);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(mesh);
+        if !self.draw_background(&ctx, &painter, rect, now_t) {
+            let mut mesh = egui::Mesh::default();
+            let (top, bottom) = (Color32::from_rgb(10, 14, 48), Color32::from_rgb(40, 8, 60));
+            mesh.colored_vertex(rect.left_top(), top);
+            mesh.colored_vertex(rect.right_top(), top);
+            mesh.colored_vertex(rect.right_bottom(), bottom);
+            mesh.colored_vertex(rect.left_bottom(), bottom);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(mesh);
+        } else {
+            // keep header/status/progress readable over bright pictures
+            for (y0, y1, down) in [(rect.top(), rect.top() + 130.0, true), (rect.bottom() - 60.0, rect.bottom(), false)] {
+                let (a, b) = (Color32::from_black_alpha(170), Color32::TRANSPARENT);
+                let (ct, cb) = if down { (a, b) } else { (b, a) };
+                let mut m = egui::Mesh::default();
+                m.colored_vertex(Pos2::new(rect.left(), y0), ct);
+                m.colored_vertex(Pos2::new(rect.right(), y0), ct);
+                m.colored_vertex(Pos2::new(rect.right(), y1), cb);
+                m.colored_vertex(Pos2::new(rect.left(), y1), cb);
+                m.add_triangle(0, 1, 2);
+                m.add_triangle(0, 2, 3);
+                painter.add(m);
+            }
+        }
 
-        let (tick, playing, transpose, speed, elapsed, duration, ppq) = self
-            .with_player(|p| (p.tick(), p.playing, p.transpose, p.speed, p.elapsed, p.duration(), p.ppq()))
-            .unwrap_or((0, false, 0, 1.0, 0.0, 0.0, 96));
+        let (tick, playing, transpose, speed, elapsed, duration, ppq, bpm, sig, (bar, beat), stop_at) = self
+            .with_player(|p| {
+                (p.tick(), p.playing, p.transpose, p.speed, p.elapsed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat(), p.stop_at)
+            })
+            .unwrap_or((0, false, 0, 1.0, 0.0, 0.0, 96, 120.0, (4, 4), (0, 0), None));
 
-        // status strip (top-right): key / tempo / vocal / volume
-        let status = format!(
-            "คีย์ {transpose:+}   เทมโป {:.0}%   เสียงร้อง {}   ระดับเสียง {:.0}{}",
+        // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
+        let mut status = format!(
+            "{} {transpose:+}   {} {:.0}%   {} {}   {} {:.0}",
+            t("คีย์"),
+            t("เทมโป"),
             speed * 100.0,
-            if self.vocal_off { "ปิด" } else { "เปิด" },
+            t("เสียงร้อง"),
+            if self.vocal_off { t("ปิด") } else { t("เปิด") },
+            t("ระดับเสียง"),
             self.volume * 100.0,
-            if self.now.is_some() && !playing { "   ⏸ พัก" } else { "" }
         );
+        if self.medley {
+            status += &format!("   {} ♩{:.0}", t("เมดเลย์"), self.prefs.medley_bpm);
+        }
+        if self.now.is_some() && !playing {
+            status += &format!("   ⏸ {}", t("พัก"));
+        }
         painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190));
 
         let Some(now) = &self.now else {
             let n = library::count(&self.db);
             painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
             painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
-                "พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย", FontId::proportional(28.0), Color32::WHITE);
+                t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย"), FontId::proportional(28.0), Color32::WHITE);
             painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
-                format!("{n} เพลงในคลัง   ·   ←→ ดูรายชื่อเพลง   ·   ↑↓ คิวเพลง   ·   F11 เต็มจอ   ·   F12 ตั้งค่า"),
+                format!("{n} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}",
+                    t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า")),
                 FontId::proportional(18.0), Color32::from_gray(170));
-            self.draw_overlays(ui, rect, t);
+            self.draw_overlays(ui, rect, now_t);
             return;
         };
         let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(u32::MAX, Line::start));
 
-        // song header (top-left)
+        // song header (top-left) + rhythm (bpm, signature, bar, beat dots)
         painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
             FontId::proportional(26.0), Color32::WHITE);
         painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
-            format!("{}   ·   คีย์ {}", if song.artist.is_empty() { "-" } else { &song.artist }, key_label(&song.key, transpose)),
+            format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
             FontId::proportional(18.0), Color32::from_gray(190));
+        let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
+        let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
+        for i in 0..sig.0.min(12) {
+            let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
+            painter.circle_filled(Pos2::new(rg.right() + 18.0 + i as f32 * 16.0, rg.center().y), 5.0, c);
+        }
 
         // title card: before the first lyric, or on Space
-        if tick < first.saturating_sub(ppq) || t < self.detail_until && self.detail_until.is_finite() {
+        if tick < first.saturating_sub(ppq) || now_t < self.detail_until && self.detail_until.is_finite() {
             let w = rect.width() * 0.8;
             let c = rect.center() - Vec2::new(0.0, rect.height() * 0.15);
             let tt = self.text_tex(&ctx, "title".into(), &song.title, 72.0, w);
             let (id, size) = (tt.unsung.id(), tt.size / ppp);
             painter.image(id, Rect::from_center_size(c, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
-                format!("{}   ·   คีย์ {}", song.artist, key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
+                format!("{}   ·   {} {}", song.artist, t("คีย์"), key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
+            painter.text(c + Vec2::new(0.0, size.y * 0.5 + 62.0), Align2::CENTER_CENTER,
+                format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration)),
+                FontId::proportional(18.0), Color32::from_gray(200));
         }
         if tick >= first && self.detail_until.is_infinite() {
             self.detail_until = 0.0;
@@ -556,7 +789,7 @@ impl App {
         // lyrics: two alternating slots
         let cur = lines.iter().rposition(|l| l.start() <= tick);
         let base = cur.unwrap_or(0);
-        let px = (rect.height() * 0.1).clamp(28.0, 110.0);
+        let px = (rect.height() * 0.1 * self.prefs.lyric_scale).clamp(24.0, 160.0);
         let margin = 40.0;
         let max_w = rect.width() - 2.0 * margin;
         let mut slot_y = [0.0f32; 2];
@@ -597,26 +830,31 @@ impl App {
             }
         }
 
-        // progress (click to seek) + time
-        let bar = Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.bottom() - 26.0), Pos2::new(rect.right() - 140.0, rect.bottom() - 20.0));
+        // progress (click to seek) + time; in a medley the bar shows the cut
+        let bar_r = Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.bottom() - 26.0), Pos2::new(rect.right() - 140.0, rect.bottom() - 20.0));
         let frac = if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        painter.rect_filled(bar, CornerRadius::same(3), Color32::from_white_alpha(40));
-        painter.rect_filled(Rect::from_min_max(bar.min, Pos2::new(bar.left() + bar.width() * frac, bar.bottom())), CornerRadius::same(3), ACCENT);
-        painter.text(Pos2::new(rect.right() - 24.0, bar.center().y), Align2::RIGHT_CENTER,
+        painter.rect_filled(bar_r, CornerRadius::same(3), Color32::from_white_alpha(40));
+        painter.rect_filled(Rect::from_min_max(bar_r.min, Pos2::new(bar_r.left() + bar_r.width() * frac, bar_r.bottom())), CornerRadius::same(3), ACCENT);
+        if let Some(e) = stop_at {
+            let end = self.with_player(|p| p.end_tick()).unwrap_or(1).max(1);
+            let x = bar_r.left() + bar_r.width() * (e as f32 / end as f32).min(1.0);
+            painter.line_segment([Pos2::new(x, bar_r.top() - 4.0), Pos2::new(x, bar_r.bottom() + 4.0)], Stroke::new(2.0, GOLD));
+        }
+        painter.text(Pos2::new(rect.right() - 24.0, bar_r.center().y), Align2::RIGHT_CENTER,
             format!("{} / {}", mmss(elapsed), mmss(duration)), FontId::monospace(16.0), Color32::from_gray(200));
-        let resp = ui.interact(bar.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
+        let resp = ui.interact(bar_r.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
-            let f = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+            let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
             self.with_player(|p| {
                 let target = (p.end_tick() as f32 * f) as u32;
                 p.seek(target);
             });
         }
 
-        self.draw_overlays(ui, rect, t);
+        self.draw_overlays(ui, rect, now_t);
     }
 
-    fn draw_overlays(&mut self, ui: &mut egui::Ui, rect: Rect, t: f64) {
+    fn draw_overlays(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {
         let painter = ui.painter_at(rect);
         match self.overlay {
             Overlay::Search => {
@@ -624,29 +862,31 @@ impl App {
                 let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 190.0), Vec2::new(w, 200.0));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
-                painter.text(p, Align2::LEFT_TOP, format!("ค้นหา [{}]  {}_", self.mode.label(), self.query), FontId::proportional(24.0), GOLD);
+                painter.text(p, Align2::LEFT_TOP, format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
                 painter.text(r.right_top() + Vec2::new(-24.0, 22.0), Align2::RIGHT_TOP,
-                    if self.results.is_empty() { "ไม่พบเพลง".into() } else { format!("{} / {}", self.sel + 1, self.results.len()) },
+                    if self.results.is_empty() { t("ไม่พบเพลง").into() } else { format!("{} / {}", self.sel + 1, self.results.len()) },
                     FontId::proportional(18.0), Color32::from_gray(180));
                 if let Some(s) = self.results.get(self.sel) {
                     painter.text(p + Vec2::new(0.0, 46.0), Align2::LEFT_TOP, format!("{}   {}", s.code, s.title), FontId::proportional(34.0), Color32::WHITE);
                     painter.text(p + Vec2::new(0.0, 94.0), Align2::LEFT_TOP,
-                        format!("{}   ·   คีย์ {}   ·   {}", if s.artist.is_empty() { "-" } else { &s.artist }, key_label(&s.key, self.pre_key), s.kind),
+                        format!("{}   ·   {} {}   ·   {}", if s.artist.is_empty() { "-" } else { &s.artist }, t("คีย์"), key_label(&s.key, self.pre_key), s.kind),
                         FontId::proportional(20.0), Color32::from_gray(200));
                 }
                 painter.text(r.left_bottom() + Vec2::new(24.0, -14.0), Align2::LEFT_BOTTOM,
-                    "←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด", FontId::proportional(15.0), Color32::from_gray(150));
+                    t("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด"), FontId::proportional(15.0), Color32::from_gray(150));
             }
-            Overlay::Playlist => {
+            Overlay::Playlist | Overlay::Medley(..) => {
                 let row = 34.0;
-                let h = (90.0 + row * self.queue.len().max(1) as f32).min(rect.height() - 160.0);
-                let r = Rect::from_min_size(Pos2::new(rect.right() - 520.0, rect.top() + 90.0), Vec2::new(496.0, h));
+                let h = (100.0 + row * self.queue.len().max(1) as f32).min(rect.height() - 160.0);
+                let r = Rect::from_min_size(Pos2::new(rect.right() - 540.0, rect.top() + 110.0), Vec2::new(516.0, h));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
-                painter.text(r.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP, format!("คิวเพลง ({})", self.queue.len()), FontId::proportional(22.0), GOLD);
+                painter.text(r.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP,
+                    format!("{} ({}){}", t("คิวเพลง"), self.queue.len(), if self.medley { format!("  ·  {}", t("เมดเลย์")) } else { String::new() }),
+                    FontId::proportional(22.0), GOLD);
                 if self.queue.is_empty() {
-                    painter.text(r.left_top() + Vec2::new(20.0, 52.0), Align2::LEFT_TOP, "ยังไม่มีเพลงในคิว", FontId::proportional(18.0), Color32::from_gray(170));
+                    painter.text(r.left_top() + Vec2::new(20.0, 52.0), Align2::LEFT_TOP, t("ยังไม่มีเพลงในคิว"), FontId::proportional(18.0), Color32::from_gray(170));
                 }
-                let visible = ((h - 90.0) / row) as usize;
+                let visible = ((h - 100.0) / row).max(1.0) as usize;
                 let first = self.pl_sel.saturating_sub(visible.saturating_sub(1));
                 for (i, s) in self.queue.iter().enumerate().skip(first).take(visible) {
                     let y = r.top() + 50.0 + (i - first) as f32 * row;
@@ -656,25 +896,48 @@ impl App {
                     }
                     painter.text(rr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER,
                         format!("{}. {}  {}", i + 1, s.code, s.title), FontId::proportional(18.0), Color32::WHITE);
-                    painter.text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER,
-                        key_label(&s.key, s.transpose), FontId::proportional(16.0), GOLD);
+                    let mut right = key_label(&s.key, s.transpose);
+                    if let (true, Some((a, b))) = (self.medley, s.cut) {
+                        right = format!("{} {}-{}   {right}", t("ห้อง"), a + 1, b);
+                    }
+                    painter.text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(16.0), GOLD);
                 }
-                painter.text(r.left_bottom() + Vec2::new(20.0, -12.0), Align2::LEFT_BOTTOM,
-                    "Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Ctrl+↑↓ คีย์", FontId::proportional(14.0), Color32::from_gray(150));
+                let hint = if self.medley {
+                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Space ตัดช่วงเมดเลย์  Ctrl+S/O บันทึก/เปิด")
+                } else {
+                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Ctrl+↑↓ คีย์  Ctrl+S/O บันทึก/เปิด")
+                };
+                painter.text(r.left_bottom() + Vec2::new(20.0, -12.0), Align2::LEFT_BOTTOM, hint, FontId::proportional(14.0), Color32::from_gray(150));
+
+                if let Overlay::Medley(a, b, bars) = self.overlay {
+                    let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, 170.0));
+                    painter.rect(m, CornerRadius::same(14), PANEL, Stroke::new(2.0, GOLD), egui::StrokeKind::Inside);
+                    let title = self.queue.get(self.pl_sel).map_or(String::new(), |s| format!("{} {}", s.code, s.title));
+                    painter.text(m.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP, format!("{}: {title}", t("ตัดช่วงเมดเลย์")), FontId::proportional(20.0), GOLD);
+                    let track = Rect::from_min_size(m.left_top() + Vec2::new(20.0, 64.0), Vec2::new(m.width() - 40.0, 18.0));
+                    painter.rect_filled(track, CornerRadius::same(4), Color32::from_white_alpha(30));
+                    let x = |bar: u32| track.left() + track.width() * bar as f32 / bars.max(1) as f32;
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(x(a), track.top()), Pos2::new(x(b), track.bottom())), CornerRadius::same(4), ACCENT);
+                    painter.text(m.left_top() + Vec2::new(20.0, 96.0), Align2::LEFT_TOP,
+                        format!("{} {} – {}   ({} / {bars} {})", t("ห้อง"), a + 1, b, b - a, t("ห้อง")),
+                        FontId::proportional(18.0), Color32::WHITE);
+                    painter.text(m.left_bottom() + Vec2::new(20.0, -12.0), Align2::LEFT_BOTTOM,
+                        t("←/→ ห้องเริ่ม   Ctrl+←/→ ห้องจบ   Enter บันทึก   Esc ยกเลิก"), FontId::proportional(14.0), Color32::from_gray(160));
+                }
             }
             Overlay::None => {}
         }
         if let Some((msg, until)) = &self.toast {
-            if t < *until || *until <= TOAST_SECS {
+            if now < *until || *until <= TOAST_SECS {
                 let g = painter.layout_no_wrap(msg.clone(), FontId::proportional(24.0), Color32::WHITE);
-                let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 110.0), g.size() + Vec2::new(40.0, 20.0));
+                let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 120.0), g.size() + Vec2::new(40.0, 20.0));
                 painter.rect_filled(r, CornerRadius::same(20), PANEL);
                 painter.galley(r.min + Vec2::new(20.0, 10.0), g, Color32::WHITE);
             }
             if *until <= TOAST_SECS {
                 // queued before the first frame: start its clock now
-                self.toast = Some((msg.clone(), t + TOAST_SECS));
-            } else if t >= *until {
+                self.toast = Some((msg.clone(), now + TOAST_SECS));
+            } else if now >= *until {
                 self.toast = None;
             }
         }
@@ -682,54 +945,166 @@ impl App {
 
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = self.show_settings;
-        egui::Window::new("ตั้งค่า (F12)").open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.label("โฟลเดอร์เพลง บรรทัดละโฟลเดอร์");
-            ui.small("โฟลเดอร์หลักแบบ eXtreme (มี Data/SONG.DBF และ Songs/MIDI/NCN, Songs/MIDI/EMK) จะอ่านรายชื่อเพลงจาก SONG.DBF \
-                      ส่วนโฟลเดอร์อื่นจะสแกนหา EMK, NCN และ KAR ทีละไฟล์");
-            ui.add(egui::TextEdit::multiline(&mut self.dirs).desired_rows(4).desired_width(f32::INFINITY));
-            if let Some(s) = &self.scan {
-                ui.label(format!("กำลังสแกน... {} ไฟล์", s.progress.load(Ordering::Relaxed)));
-            } else if ui.button("สแกนเพลง").clicked() {
-                library::set_setting(&self.db, "song_dirs", &self.dirs);
-                self.start_scan();
-            }
-            ui.separator();
-            ui.label("SoundFont (.sf2)");
+        let before = self.prefs.clone();
+        egui::Window::new(t("ตั้งค่า (F12)")).open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| {
+            ui.heading(t("คลังเพลง"));
+            ui.small(t("โฟลเดอร์หลักแบบ eXtreme (มี Data/SONG.DBF) อ่านรายชื่อจาก SONG.DBF ส่วนโฟลเดอร์อื่นจะสแกนหา EMK, NCN และ KAR ทีละไฟล์"));
+            ui.add(egui::TextEdit::multiline(&mut self.dirs).desired_rows(3).desired_width(f32::INFINITY));
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.sf_path).desired_width(380.0));
-                if ui.button("ใช้").clicked() {
+                if ui.button(t("เพิ่มโฟลเดอร์…")).clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    if !self.dirs.trim().is_empty() {
+                        self.dirs.push('\n');
+                    }
+                    self.dirs.push_str(&d.to_string_lossy());
+                }
+                if let Some(s) = &self.scan {
+                    ui.label(format!("{} {} {}", t("กำลังสแกน..."), s.progress.load(Ordering::Relaxed), t("ไฟล์")));
+                } else if ui.button(t("สแกนเพลง")).clicked() {
+                    library::set_setting(&self.db, "song_dirs", &self.dirs);
+                    self.start_scan();
+                }
+            });
+
+            ui.separator();
+            ui.heading(t("เสียง"));
+            ui.horizontal(|ui| {
+                ui.label("SoundFont");
+                ui.add(egui::TextEdit::singleline(&mut self.sf_path).desired_width(300.0));
+                if ui.button(t("เลือก…")).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
+                {
+                    self.sf_path = f.to_string_lossy().into_owned();
+                }
+                if ui.button(t("ใช้")).clicked() {
                     library::set_setting(&self.db, "soundfont", &self.sf_path);
                     self.restart_audio();
                 }
             });
+
             ui.separator();
-            ui.label("ปุ่มลัด: พิมพ์เพื่อค้นหา · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-                      * เปิด/ปิดเสียงร้องนำ · Space รายละเอียดเพลง · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · F11 เต็มจอ");
+            ui.heading(t("เนื้อร้อง"));
+            ui.horizontal(|ui| {
+                ui.label(t("ฟอนต์"));
+                let shown = if self.prefs.style.family.is_empty() { t("ค่าเริ่มต้นของระบบ").to_string() } else { self.prefs.style.family.clone() };
+                egui::ComboBox::from_id_salt("font").selected_text(shown).height(400.0).show_ui(ui, |ui| {
+                    if self.families.is_empty() {
+                        self.families = self.renderer.families();
+                    }
+                    ui.selectable_value(&mut self.prefs.style.family, String::new(), t("ค่าเริ่มต้นของระบบ"));
+                    for f in &self.families {
+                        ui.selectable_value(&mut self.prefs.style.family, f.clone(), f);
+                    }
+                });
+            });
+            ui.add(egui::Slider::new(&mut self.prefs.lyric_scale, 0.5..=2.0).text(t("ขนาดตัวอักษร")));
+            ui.horizontal(|ui| {
+                ui.label(t("ยังไม่ร้อง"));
+                ui.color_edit_button_srgb(&mut self.prefs.style.fill);
+                ui.label(t("ขอบ"));
+                ui.color_edit_button_srgb(&mut self.prefs.style.outline);
+                ui.separator();
+                ui.label(t("ร้องแล้ว"));
+                ui.color_edit_button_srgb(&mut self.prefs.style.sung_fill);
+                ui.label(t("ขอบ"));
+                ui.color_edit_button_srgb(&mut self.prefs.style.sung_outline);
+                if ui.button(t("ค่าเริ่มต้น")).clicked() {
+                    self.prefs.style = Style { family: self.prefs.style.family.clone(), ..Style::default() };
+                }
+            });
+
+            ui.separator();
+            ui.heading(t("หน้าจอ"));
+            ui.horizontal(|ui| {
+                ui.label(t("ภาพพื้นหลัง"));
+                ui.add(egui::TextEdit::singleline(&mut self.prefs.bg_path).desired_width(260.0).hint_text(t("ไม่มี")));
+                if ui.button(t("รูป…")).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["jpg", "jpeg", "png", "JPG", "PNG"]).pick_file()
+                {
+                    self.prefs.bg_path = f.to_string_lossy().into_owned();
+                }
+                if ui.button(t("โฟลเดอร์ (สไลด์)…")).clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.prefs.bg_path = d.to_string_lossy().into_owned();
+                }
+                if ui.button(t("ล้าง")).clicked() {
+                    self.prefs.bg_path.clear();
+                }
+            });
+            ui.add(egui::Slider::new(&mut self.prefs.bg_secs, 3.0..=120.0).text(t("เปลี่ยนภาพทุก (วินาที)")));
+            ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
+            ui.horizontal(|ui| {
+                ui.label(t("ภาษา"));
+                ui.radio_value(&mut self.prefs.english, false, "ไทย");
+                ui.radio_value(&mut self.prefs.english, true, "English");
+            });
+
+            ui.separator();
+            ui.heading(t("การเล่น"));
+            ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
+            ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).text(t("ซ่อนช่องค้นหา/คิวหลัง (วินาที)")));
+            ui.add(egui::Slider::new(&mut self.prefs.medley_bpm, 60.0..=200.0).text(t("BPM ของเมดเลย์")));
+
+            ui.separator();
+            ui.label(t("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
+                      * เสียงร้องนำ · Space รายละเอียดเพลง · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+                      F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง"));
         });
         self.show_settings = open;
+        if self.prefs != before {
+            if self.prefs.style != before.style || self.prefs.lyric_scale != before.lyric_scale {
+                self.tex.clear();
+            }
+            crate::i18n::set_english(self.prefs.english);
+            self.prefs.save(&self.db);
+        }
     }
+}
+
+/// Medley default: from the bar of the first lyric, `MEDLEY_BARS` long.
+fn default_cut(lines: &[Line], midi: &crate::player::Midi) -> (u32, u32) {
+    let bar = midi.bar_ticks().max(1);
+    let total = midi.end_tick / bar + 1;
+    let first = lines.iter().map(Line::start).find(|&s| s != u32::MAX).unwrap_or(0) / bar;
+    let a = first.min(total.saturating_sub(1));
+    (a, (a + MEDLEY_BARS).min(total))
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let t = ctx.input(|i| i.time);
+        let now = ctx.input(|i| i.time);
+        if self.on_top_applied != Some(self.prefs.on_top) {
+            let level = if self.prefs.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            self.on_top_applied = Some(self.prefs.on_top);
+        }
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {
                 Ok(Ok(n)) => format!(
-                    "สแกนเสร็จ: ได้ {n} เพลง จาก {} ไฟล์{}",
+                    "{} {n} {} ({} {} {}){}",
+                    t("สแกนเสร็จ: ได้"),
+                    t("เพลง"),
+                    t("ตรวจ"),
                     s.progress.load(Ordering::Relaxed),
-                    if n == 0 { " (ไม่มีไฟล์ไหนเป็นเพลงที่สมบูรณ์)" } else { "" }
+                    t("รายการ"),
+                    if n == 0 { format!(" {}", t("ไม่มีไฟล์ไหนเป็นเพลงที่สมบูรณ์")) } else { String::new() }
                 ),
-                Ok(Err(e)) => format!("สแกนไม่สำเร็จ: {e}"),
-                Err(_) => "สแกนไม่สำเร็จ".into(),
+                Ok(Err(e)) => format!("{}: {e}", t("สแกนไม่สำเร็จ")),
+                Err(_) => t("สแกนไม่สำเร็จ").into(),
             };
-            self.toast(t, msg);
+            self.toast(now, msg);
         }
-        let done = self.with_player(|p| p.finished() && p.tick() > p.end_tick() + p.ppq() * 2).unwrap_or(false);
+        let done = self.with_player(|p| p.done()).unwrap_or(false);
         if done && self.now.is_some() {
-            self.play_next();
+            if self.prefs.auto_next || self.medley {
+                self.play_next();
+            } else {
+                self.stop();
+            }
         }
         if !self.show_settings {
             self.handle_input(&ctx);
@@ -742,7 +1117,7 @@ impl eframe::App for App {
         if self.now.is_some() || self.scan.is_some() {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast timeouts
+            ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast/slideshow timers
         }
     }
 }

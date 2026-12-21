@@ -21,9 +21,17 @@ pub struct Midi {
     pub end_tick: u32,
     /// Seconds at normal speed.
     pub duration: f64,
+    /// First time signature (numerator, denominator), 4/4 when absent.
+    pub time_sig: (u32, u32),
+    /// Tempo at the start of the song.
+    pub initial_bpm: f64,
 }
 
 impl Midi {
+    pub fn bar_ticks(&self) -> u32 {
+        self.ppq * 4 * self.time_sig.0 / self.time_sig.1.max(1)
+    }
+
     /// Song-time seconds at `tick` (tempo map, normal speed).
     pub fn secs_at(&self, tick: u32) -> f64 {
         let (mut secs, mut last, mut us) = (0.0, 0u32, 500_000.0);
@@ -45,6 +53,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     let Timing::Metrical(ppq) = smf.header.timing else { return Err("MIDI: SMPTE timing not supported".into()) };
     let mut events = Vec::new();
     let (mut text, mut lyric) = (Vec::new(), Vec::new());
+    let mut time_sig = None;
     for track in &smf.tracks {
         let mut t = 0u32;
         for e in track {
@@ -67,6 +76,9 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
                     events.push((t, Ev::Msg { ch, cmd, d1, d2 }));
                 }
                 TrackEventKind::Meta(MetaMessage::Tempo(us)) => events.push((t, Ev::Tempo(us.as_int()))),
+                TrackEventKind::Meta(MetaMessage::TimeSignature(n, d, ..)) if time_sig.is_none() && n > 0 => {
+                    time_sig = Some((n as u32, 1u32 << d.min(6)));
+                }
                 TrackEventKind::Meta(MetaMessage::Text(b)) => text.push((t, b.to_vec())),
                 TrackEventKind::Meta(MetaMessage::Lyric(b)) => lyric.push((t, b.to_vec())),
                 _ => {}
@@ -77,7 +89,13 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     let end_tick = events.last().map_or(0, |e| e.0);
     let mut syllables = if lyric.len() > text.len() { lyric } else { text };
     syllables.sort_by_key(|s| s.0);
-    let mut m = Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick, duration: 0.0 };
+    let initial_bpm = events
+        .iter()
+        .take_while(|e| e.0 == 0)
+        .find_map(|e| if let Ev::Tempo(us) = e.1 { Some(60e6 / us as f64) } else { None })
+        .unwrap_or(120.0);
+    let time_sig = time_sig.unwrap_or((4, 4));
+    let mut m = Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick, duration: 0.0, time_sig, initial_bpm };
     m.duration = m.secs_at(end_tick);
     Ok(m)
 }
@@ -94,6 +112,8 @@ pub struct Player {
     pub speed: f64,
     /// Song-time seconds played (follows seek; scaled by speed).
     pub elapsed: f64,
+    /// Medley cut: treat the song as finished at this tick.
+    pub stop_at: Option<u32>,
     muted: Option<u8>,
     left: [f32; BLOCK],
     right: [f32; BLOCK],
@@ -114,6 +134,7 @@ impl Player {
             transpose: 0,
             speed: 1.0,
             elapsed: 0.0,
+            stop_at: None,
             muted: None,
             left: [0.0; BLOCK],
             right: [0.0; BLOCK],
@@ -122,6 +143,7 @@ impl Player {
     }
 
     pub fn load(&mut self, midi: Midi) {
+        self.stop_at = None;
         self.midi = Some(midi);
         self.seek(0);
         self.playing = true;
@@ -155,6 +177,40 @@ impl Player {
             self.synth.note_off_all_channel(c as i32, false);
         }
         self.muted = ch;
+    }
+
+    /// Current tempo including the speed factor.
+    pub fn bpm(&self) -> f64 {
+        60e6 / self.us_per_qn * self.speed
+    }
+
+    pub fn time_sig(&self) -> (u32, u32) {
+        self.midi.as_ref().map_or((4, 4), |m| m.time_sig)
+    }
+
+    /// (bar, beat) at the current tick, both 0-based.
+    pub fn bar_beat(&self) -> (u32, u32) {
+        let Some(m) = &self.midi else { return (0, 0) };
+        let beat = (m.ppq * 4 / m.time_sig.1.max(1)).max(1);
+        let bar = m.bar_ticks().max(1);
+        (self.tick() / bar, self.tick() % bar / beat)
+    }
+
+    /// Live note from the keyboard drum pads.
+    pub fn note(&mut self, ch: u8, key: u8, on: bool) {
+        if on {
+            self.synth.note_on(ch as i32, key as i32, 100);
+        } else {
+            self.synth.note_off(ch as i32, key as i32);
+        }
+    }
+
+    /// Past the end (or the medley cut) and the tail has rung out.
+    pub fn done(&self) -> bool {
+        match self.stop_at {
+            Some(e) => self.midi.is_some() && self.tick() >= e,
+            None => self.finished() && self.tick() > self.end_tick() + self.ppq() * 2,
+        }
     }
 
     pub fn finished(&self) -> bool {
@@ -288,5 +344,7 @@ mod tests {
         assert_eq!(m.events.len(), 4);
         assert!((m.duration - 0.5).abs() < 1e-9); // 96 ticks @ 120 BPM
         assert!((m.secs_at(48) - 0.25).abs() < 1e-9);
+        assert_eq!((m.time_sig, m.bar_ticks()), ((4, 4), 384));
+        assert!((m.initial_bpm - 120.0).abs() < 1e-9);
     }
 }

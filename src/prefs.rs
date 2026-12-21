@@ -1,0 +1,117 @@
+//! User preferences, persisted in the library's `settings` table.
+
+use crate::library::{get_setting, set_setting};
+use crate::lyrics::Style;
+use rusqlite::Connection;
+
+#[derive(Clone, PartialEq)]
+pub struct Prefs {
+    pub english: bool,
+    /// Seconds before the search/playlist overlays hide themselves.
+    pub overlay_secs: f64,
+    pub auto_next: bool,
+    pub on_top: bool,
+    /// Background image file, or a folder for a slideshow ("" = gradient).
+    pub bg_path: String,
+    pub bg_secs: f64,
+    pub medley_bpm: f64,
+    /// Multiplier on the automatic lyric size.
+    pub lyric_scale: f32,
+    pub style: Style,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            english: false,
+            overlay_secs: 5.0,
+            auto_next: true,
+            on_top: false,
+            bg_path: String::new(),
+            bg_secs: 15.0,
+            medley_bpm: 120.0,
+            lyric_scale: 1.0,
+            style: Style::default(),
+        }
+    }
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+fn unhex(s: &str) -> Option<[u8; 3]> {
+    let s = s.strip_prefix('#')?;
+    let v = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6)?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+impl Prefs {
+    pub fn load(db: &Connection) -> Self {
+        let d = Prefs::default();
+        let g = |k: &str| get_setting(db, k);
+        let num = |k: &str, def: f64| g(k).parse().unwrap_or(def);
+        let flag = |k: &str, def: bool| match g(k).as_str() {
+            "1" => true,
+            "0" => false,
+            _ => def,
+        };
+        let col = |k: &str, def: [u8; 3]| unhex(&g(k)).unwrap_or(def);
+        Prefs {
+            english: flag("lang_en", d.english),
+            overlay_secs: num("overlay_secs", d.overlay_secs).clamp(2.0, 30.0),
+            auto_next: flag("auto_next", d.auto_next),
+            on_top: flag("on_top", d.on_top),
+            bg_path: g("bg_path"),
+            bg_secs: num("bg_secs", d.bg_secs).clamp(3.0, 600.0),
+            medley_bpm: num("medley_bpm", d.medley_bpm).clamp(40.0, 240.0),
+            lyric_scale: num("lyric_scale", d.lyric_scale as f64).clamp(0.5, 2.0) as f32,
+            style: Style {
+                family: g("lyric_font"),
+                fill: col("lyric_fill", d.style.fill),
+                outline: col("lyric_outline", d.style.outline),
+                sung_fill: col("lyric_sung_fill", d.style.sung_fill),
+                sung_outline: col("lyric_sung_outline", d.style.sung_outline),
+            },
+        }
+    }
+
+    pub fn save(&self, db: &Connection) {
+        let b = |v: bool| if v { "1" } else { "0" };
+        for (k, v) in [
+            ("lang_en", b(self.english).to_string()),
+            ("overlay_secs", self.overlay_secs.to_string()),
+            ("auto_next", b(self.auto_next).to_string()),
+            ("on_top", b(self.on_top).to_string()),
+            ("bg_path", self.bg_path.clone()),
+            ("bg_secs", self.bg_secs.to_string()),
+            ("medley_bpm", self.medley_bpm.to_string()),
+            ("lyric_scale", self.lyric_scale.to_string()),
+            ("lyric_font", self.style.family.clone()),
+            ("lyric_fill", hex(self.style.fill)),
+            ("lyric_outline", hex(self.style.outline)),
+            ("lyric_sung_fill", hex(self.style.sung_fill)),
+            ("lyric_sung_outline", hex(self.style.sung_outline)),
+        ] {
+            set_setting(db, k, &v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let db = crate::library::open(std::path::Path::new(":memory:")).unwrap();
+        assert!(Prefs::load(&db) == Prefs::default());
+        let mut p = Prefs { english: true, overlay_secs: 8.0, bg_path: "/pics".into(), medley_bpm: 132.0, ..Default::default() };
+        p.style.fill = [1, 2, 255];
+        p.style.family = "Noto Sans Thai".into();
+        p.save(&db);
+        assert!(Prefs::load(&db) == p);
+        set_setting(&db, "lyric_fill", "nonsense");
+        assert_eq!(Prefs::load(&db).style.fill, Style::default().fill);
+    }
+}
