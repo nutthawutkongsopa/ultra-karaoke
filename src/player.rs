@@ -102,21 +102,16 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
 }
 
 /// One mixer channel strip (HandyKaraoke channel mixer). `None` = follow the song.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Strip {
-    pub vol: f32,
+    /// Channel volume (CC7 0-127) that replaces the song's; `None` = the song's own level.
+    pub vol: Option<u8>,
     pub pan: Option<u8>,
     pub mute: bool,
     pub solo: bool,
     pub program: Option<u8>,
     pub reverb: Option<u8>,
     pub chorus: Option<u8>,
-}
-
-impl Default for Strip {
-    fn default() -> Self {
-        Strip { vol: 1.0, pan: None, mute: false, solo: false, program: None, reverb: None, chorus: None }
-    }
 }
 
 /// Patch locks (eXtreme "BassPatchLocked" etc.): force a patch whatever the song asks for.
@@ -549,7 +544,7 @@ impl Player {
         }
         // melodic synth-mixer strips scale the channel; drum pieces are scaled per note in `send`
         let g = if ch == DRUMS { 1.0 } else { self.cfg.inst_gain(self.group(ch, 0)) };
-        (self.song[ch as usize].vol as f32 * self.strips[ch as usize].vol * g).round().clamp(0.0, 127.0) as u8
+        (self.strips[ch as usize].vol.unwrap_or(self.song[ch as usize].vol) as f32 * g).round().clamp(0.0, 127.0) as u8
     }
 
     /// Push the mixer state of one channel to the synth.
@@ -569,9 +564,10 @@ impl Player {
     }
 
     /// The song's own (pan, reverb, chorus) on `ch`, for the mixer display.
-    pub fn song_fx(&self, ch: u8) -> [u8; 3] {
+    /// What the song set on a channel: volume, pan, reverb, chorus.
+    pub fn song_fx(&self, ch: u8) -> [u8; 4] {
         let s = self.song[ch as usize];
-        [s.pan, s.reverb, s.chorus]
+        [s.vol, s.pan, s.reverb, s.chorus]
     }
 
 
@@ -790,7 +786,8 @@ mod tests {
         let last = |p: &Player, ch: u8, cmd: u8, d1: u8| p.sent.iter().rev().find(|m| m[0] == ch && m[1] == cmd && (cmd == 0xC0 || m[2] == d1)).copied();
         assert_eq!(last(&p, 0, 0xC0, 0).unwrap()[2], 5);
 
-        p.strips[0].vol = 0.5;
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 100); // follows the song
+        p.strips[0].vol = Some(50);
         p.apply(0);
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 50);
 
@@ -834,10 +831,13 @@ mod tests {
         p.live(&[0x93, 64, 90]);
         assert!(last(&p, 3, 0x90, 64).is_some());
 
-        // the song's own CC7 is scaled, not replaced
+        // a fader set in the mixer holds against the song's CC7; untouched it follows the song
         p.dispatch(Ev::Msg { ch: 0, cmd: 0xB0, d1: 7, d2: 80 });
-        // 80 × strip 0.5; ch0 now plays strings (program 40), so the piano-family gain no longer applies
-        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 40);
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 50);
+        p.strips[0].vol = None;
+        p.dispatch(Ev::Msg { ch: 0, cmd: 0xB0, d1: 7, d2: 80 });
+        // ch0 now plays strings (program 40), so the piano-family gain no longer applies
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 80);
     }
 
     #[test]

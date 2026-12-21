@@ -161,18 +161,25 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                             led(ui.painter(), r, levels[c], None, true);
                             ui.spacing_mut().slider_width = 120.0;
-                            ui.add(egui::Slider::new(&mut s.vol, 0.0..=1.5).vertical().show_value(false)).on_hover_text(t("ระดับเสียงของช่อง"));
+                            // the fader shows the song's own CC7 until it is moved
+                            let mut v = s.vol.unwrap_or(fx[c][0]);
+                            if ui.add(egui::Slider::new(&mut v, 0..=127).vertical().show_value(false)).on_hover_text(t("ระดับเสียงของช่อง")).changed() {
+                                s.vol = Some(v);
+                            }
                         });
-                        ui.label(format!("{:.0}%", s.vol * 100.0));
+                        let v = s.vol.unwrap_or(fx[c][0]);
+                        // gold = set here; plain = the song's own level
+                        ui.label(RichText::new(format!("{v}")).color(if s.vol.is_some() { theme::GOLD } else { theme::TEXT }))
+                            .on_hover_text(if s.vol.is_some() { t("ตั้งเองในมิกเซอร์ กด คืนค่า เพื่อกลับไปใช้ระดับเสียงของเพลง") } else { t("ระดับเสียงตามเพลง") });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().button_padding.x = 6.0;
                             ui.toggle_value(&mut s.mute, t("ปิด")).on_hover_text(t("ปิดเสียงช่องนี้"));
                             ui.toggle_value(&mut s.solo, t("เดี่ยว")).on_hover_text(t("ฟังเฉพาะช่องนี้"));
                         });
                         let f = fx[c];
-                        knob(ui, t("ซ้าย-ขวา"), &mut s.pan, f[0], "Pan");
-                        knob(ui, t("ก้อง"), &mut s.reverb, f[1], "Reverb");
-                        knob(ui, t("ประสาน"), &mut s.chorus, f[2], "Chorus");
+                        knob(ui, t("ซ้าย-ขวา"), &mut s.pan, f[1], "Pan");
+                        knob(ui, t("ก้อง"), &mut s.reverb, f[2], "Reverb");
+                        knob(ui, t("ประสาน"), &mut s.chorus, f[3], "Chorus");
                         if ui.small_button(t("คืนค่า")).on_hover_text(t("คืนค่าตามเพลง")).clicked() {
                             *s = Strip::default();
                         }

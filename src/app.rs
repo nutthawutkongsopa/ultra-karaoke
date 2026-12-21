@@ -778,11 +778,14 @@ impl App {
                 }
             }
             (Key::Insert, _) => self.change_key(1, now),
-            // ←/→ with nothing open: browse the whole library
+            // ←/→ with nothing open: back to the last search where it was left, else browse the whole library
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) => {
-                self.query.clear();
                 self.overlay = Overlay::Search;
-                self.research();
+                if self.query.is_empty() || self.results.is_empty() {
+                    self.query.clear();
+                    self.research();
+                }
+                self.pre_key = 0;
                 self.overlay_until = now + self.prefs.overlay_secs;
             }
             // search
@@ -1237,25 +1240,43 @@ impl App {
             self.detail_until = 0.0;
         }
 
-        // lyrics: two alternating slots
+        // lyrics: two alternating slots, or one line (Settings › lyrics)
         let cur = lines.iter().rposition(|l| l.start() <= tick);
         let base = cur.unwrap_or(0);
         let px = (rect.height() * 0.1 * self.prefs.lyric_scale).clamp(24.0, 160.0);
         let margin = 40.0;
         let max_w = rect.width() - 2.0 * margin;
-        let mut slot_y = [0.0f32; 2];
-        for idx in [base, base + 1] {
+        let one = self.prefs.lyric_lines == 1;
+        // alternate left/right only makes sense with two lines; one line alone is centered
+        let align = match self.prefs.lyric_align {
+            0 if one => 2,
+            a => a,
+        };
+        let slot_y = |idx: usize| {
+            rect.bottom() - if one { rect.height() * 0.30 } else if idx.is_multiple_of(2) { rect.height() * 0.40 } else { rect.height() * 0.22 }
+        };
+        let slot_x = |idx: usize, w: f32| match align {
+            1 => rect.left() + margin,
+            2 => rect.center().x - w / 2.0,
+            3 => rect.right() - margin - w,
+            _ if idx.is_multiple_of(2) => rect.left() + margin,
+            _ => rect.right() - margin - w,
+        };
+        let shown: Vec<usize> = if one {
+            // move on to the next line once this one is fully sung
+            let done = cur.is_some_and(|c| lines[c].ticks.iter().filter(|&&x| x != u32::MAX).all(|&x| x <= tick));
+            vec![if done && base + 1 < lines.len() { base + 1 } else { base }]
+        } else {
+            vec![base, base + 1]
+        };
+        for idx in shown {
             let Some(line) = lines.get(idx) else { continue };
             if line.text.trim().is_empty() {
                 continue;
             }
             let tx = self.text_tex(&ctx, format!("l{idx}"), &line.text, px, max_w);
             let size = tx.size / ppp;
-            let top = idx % 2 == 0;
-            let y = rect.bottom() - if top { rect.height() * 0.40 } else { rect.height() * 0.22 };
-            slot_y[idx % 2] = y;
-            let x = if top { rect.left() + margin } else { rect.right() - margin - size.x };
-            let r = Rect::from_min_size(Pos2::new(x, y), size);
+            let r = Rect::from_min_size(Pos2::new(slot_x(idx, size.x), slot_y(idx)), size);
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(tx.unsung.id(), r, uv, Color32::WHITE);
             let wx = lyrics::wipe_x(&line.ticks, &tx.char_x, tick) / ppp;
@@ -1273,8 +1294,8 @@ impl App {
             let left = nl.start().saturating_sub(tick);
             if nl.start() != u32::MAX && (cur.is_none() || gap > 8 * ppq) && left <= 4 * ppq && left > 0 {
                 let dots = left.div_ceil(ppq).min(4);
-                let x0 = if next % 2 == 0 { rect.left() + margin } else { rect.right() - margin - 4.0 * 34.0 };
-                let y = slot_y[next % 2].max(rect.bottom() - rect.height() * 0.40) - 22.0;
+                let x0 = slot_x(next, 4.0 * 34.0);
+                let y = slot_y(next) - 22.0;
                 for d in 0..dots {
                     painter.circle_filled(Pos2::new(x0 + 14.0 + d as f32 * 34.0, y), 11.0, GOLD);
                 }

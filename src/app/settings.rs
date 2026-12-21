@@ -10,7 +10,7 @@ pub(super) const TABS: [&str; 8] = ["คลังเพลง", "ซาวด์
 
 const SHORTCUTS: [(&str, &str); 23] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
-    ("← →", "ดูรายชื่อเพลงทั้งหมด หรือเลื่อนผลค้นหา"),
+    ("← →", "เปิดผลการค้นหาล่าสุด (หรือรายชื่อเพลงทั้งหมด) และเลื่อนผลค้นหา"),
     ("Tab", "เปลี่ยนโหมดค้นหา"),
     ("Enter", "เพิ่มเพลงเข้าคิว"),
     ("↑ ↓", "เปิดคิวเพลง"),
@@ -342,43 +342,43 @@ impl App {
                     }
                 });
                 ui.horizontal(|ui| {
+                    // the current picture is the button that opens the built-in gallery
                     let icon = cfg.groups[gi].icon.clone();
-                    match self.icons.get(ui.ctx(), &icon) {
-                        Some(tex) => {
-                            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(64.0, 64.0)));
-                        }
-                        None => {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
-                            ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
-                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t("ไม่มีรูป"), egui::FontId::proportional(12.0), theme::MUTED);
+                    let button = match self.icons.get(ui.ctx(), &icon) {
+                        Some(tex) => egui::Button::image_and_text(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(48.0, 48.0)), t("เลือกรูป…")),
+                        None => egui::Button::new(t("เลือกรูป…")).min_size(egui::vec2(0.0, 56.0)),
+                    };
+                    let config = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    egui::containers::menu::MenuButton::from_button(button).config(config).ui(ui, |ui| {
+                        ui.set_width(560.0);
+                        ui.label(RichText::new(t("รูปเครื่องดนตรี")).strong());
+                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                for (name, _) in crate::icons::BUILTIN {
+                                    let key = format!("{}{name}", crate::icons::PREFIX);
+                                    if let Some(tex) = self.icons.get(ui.ctx(), &key) {
+                                        let sel = cfg.groups[gi].icon == key;
+                                        let b = egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(40.0, 40.0))).selected(sel);
+                                        if ui.add(b).on_hover_text(name.replace('_', " ")).clicked() {
+                                            cfg.groups[gi].icon = key;
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    });
+                    if ui.button(t("เลือกรูปจากไฟล์…")).clicked()
+                        && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "PNG", "JPG"]).pick_file()
+                    {
+                        match Self::import_icon(&f, gi) {
+                            Ok(p) => cfg.groups[gi].icon = p,
+                            Err(e) => self.toast(0.0, e),
                         }
                     }
-                    ui.vertical(|ui| {
-                        if ui.button(t("เลือกรูปจากไฟล์…")).clicked()
-                            && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "PNG", "JPG"]).pick_file()
-                        {
-                            match Self::import_icon(&f, gi) {
-                                Ok(p) => cfg.groups[gi].icon = p,
-                                Err(e) => self.toast(0.0, e),
-                            }
-                        }
-                        if !cfg.groups[gi].icon.is_empty() && ui.button(t("เอารูปออก")).clicked() {
-                            cfg.groups[gi].icon.clear();
-                        }
-                    });
-                });
-                // built-in pictures, one click to use
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for (name, _) in crate::icons::BUILTIN {
-                        let key = format!("{}{name}", crate::icons::PREFIX);
-                        if let Some(tex) = self.icons.get(ui.ctx(), &key) {
-                            let sel = cfg.groups[gi].icon == key;
-                            let b = egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(30.0, 30.0))).selected(sel);
-                            if ui.add(b).on_hover_text(name.replace('_', " ")).clicked() {
-                                cfg.groups[gi].icon = key;
-                            }
-                        }
+                    if !cfg.groups[gi].icon.is_empty() && ui.button(t("เอารูปออก")).clicked() {
+                        cfg.groups[gi].icon.clear();
                     }
                 });
                 ui.add_space(4.0);
@@ -444,9 +444,16 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 96.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 10.0, theme::NAVY_2);
         let ppp = ctx.pixels_per_point();
+        let align = self.prefs.lyric_align;
         let tx = self.text_tex(&ctx, "preview".into(), t("ตัวอย่างการแสดงเนื้อร้อง"), 44.0, w - 40.0);
         let size = tx.size / ppp;
-        let r = Rect::from_center_size(rect.center(), size);
+        // place the sample like the stage would: left, center or right
+        let x = match align {
+            1 => rect.left() + 20.0,
+            3 => rect.right() - 20.0 - size.x,
+            _ => rect.center().x - size.x / 2.0,
+        };
+        let r = Rect::from_min_size(Pos2::new(x, rect.center().y - size.y / 2.0), size);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(tx.unsung.id(), r, uv, Color32::WHITE);
         // the wipe moves like it does on stage; a frozen half-glyph looked like a rendering bug
@@ -471,6 +478,26 @@ impl App {
             });
             row(ui, t("ขนาดตัวอักษร"), |ui| {
                 ui.add(egui::Slider::new(&mut self.prefs.lyric_scale, 0.5..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            });
+            row(ui, t("จำนวนบรรทัด"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.prefs.lyric_lines, 2, t("2 บรรทัด"));
+                    ui.radio_value(&mut self.prefs.lyric_lines, 1, t("1 บรรทัด"));
+                });
+            });
+            row(ui, t("การจัดวาง"), |ui| {
+                ui.horizontal(|ui| {
+                    let two = self.prefs.lyric_lines == 2;
+                    ui.add_enabled_ui(two, |ui| ui.selectable_value(&mut self.prefs.lyric_align, 0, t("สลับซ้าย-ขวา")))
+                        .response
+                        .on_disabled_hover_text(t("ใช้ได้เฉพาะแบบ 2 บรรทัด"));
+                    if !two && self.prefs.lyric_align == 0 {
+                        self.prefs.lyric_align = 2; // one line alone is centered
+                    }
+                    ui.selectable_value(&mut self.prefs.lyric_align, 1, t("ชิดซ้าย"));
+                    ui.selectable_value(&mut self.prefs.lyric_align, 2, t("กึ่งกลาง"));
+                    ui.selectable_value(&mut self.prefs.lyric_align, 3, t("ชิดขวา"));
+                });
             });
             // one grid cell per row: a Grid makes every widget its own column
             row(ui, t("ตัวอักษรตอนยังไม่ร้อง"), |ui| {

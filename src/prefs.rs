@@ -19,6 +19,10 @@ pub struct Prefs {
     pub medley_bpm: f64,
     /// Multiplier on the automatic lyric size.
     pub lyric_scale: f32,
+    /// Lyric lines on stage: 1 or 2.
+    pub lyric_lines: u8,
+    /// Lyric alignment: 0 alternate left/right (2 lines), 1 left, 2 center, 3 right.
+    pub lyric_align: u8,
     pub style: Style,
     pub locks: Locks,
     pub show_vu: bool,
@@ -56,6 +60,8 @@ impl Default for Prefs {
             bg_secs: 15.0,
             medley_bpm: 120.0,
             lyric_scale: 1.0,
+            lyric_lines: 2,
+            lyric_align: 0,
             style: Style::default(),
             locks: Locks::default(),
             show_vu: true,
@@ -105,6 +111,8 @@ impl Prefs {
             bg_secs: num("bg_secs", d.bg_secs).clamp(3.0, 600.0),
             medley_bpm: num("medley_bpm", d.medley_bpm).clamp(40.0, 240.0),
             lyric_scale: num("lyric_scale", d.lyric_scale as f64).clamp(0.5, 2.0) as f32,
+            lyric_lines: num("lyric_lines", d.lyric_lines as f64).clamp(1.0, 2.0) as u8,
+            lyric_align: num("lyric_align", d.lyric_align as f64).clamp(0.0, 3.0) as u8,
             style: Style {
                 family: g("lyric_font"),
                 fill: col("lyric_fill", d.style.fill),
@@ -139,6 +147,8 @@ impl Prefs {
             ("bg_secs", self.bg_secs.to_string()),
             ("medley_bpm", self.medley_bpm.to_string()),
             ("lyric_scale", self.lyric_scale.to_string()),
+            ("lyric_lines", self.lyric_lines.to_string()),
+            ("lyric_align", self.lyric_align.to_string()),
             ("lyric_font", self.style.family.clone()),
             ("lyric_fill", hex(self.style.fill)),
             ("lyric_outline", hex(self.style.outline)),
@@ -186,6 +196,8 @@ mod tests {
         p.midi_in = "USB MIDI".into();
         p.latency_ms = 40;
         p.keep_played = true;
+        p.lyric_lines = 1;
+        p.lyric_align = 2;
         p.update_hours = 24;
         p.show_vu = false;
         p.synth_separate = false;
