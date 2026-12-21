@@ -92,14 +92,27 @@ const EN: &[(&str, &str)] = &[
     ("ห้อง", "Bar"),
     ("อยู่บนสุดตลอดเวลา", "Always on top"),
     ("ทั้งหมด", "All"),
+    ("ตามเพลง", "From song"),
+    ("กลอง", "Drums"),
+    ("คืนค่าตามเพลง", "Back to the song's settings"),
+    ("มิกเซอร์ช่องสัญญาณ (F2)", "Channel mixer (F2)"),
+    ("มิกเซอร์กลุ่มเครื่องดนตรี (F2)", "Instrument mixer (F2)"),
+    ("รีเซ็ต", "Reset"),
+    ("มิกเซอร์", "Mixer"),
+    ("ล็อกเสียงเบส", "Lock bass patch"),
+    ("ล็อกชุดกลอง", "Lock drum kit"),
+    ("ล็อกเสียงทำนอง", "Lock melody patch"),
+    ("แสดง VU meter บนจอ", "Show VU meter on screen"),
+    ("ค้างค่าสูงสุด (วินาที)", "Peak hold (s)"),
+    ("เปิดมิกเซอร์ (F2)", "Open mixer (F2)"),
     ("รหัสเพลง", "Code"),
     ("ชื่อเพลง", "Title"),
     ("ศิลปิน", "Artist"),
     ("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-      * เสียงร้องนำ · Space รายละเอียดเพลง · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
       F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง",
      "Shortcuts: type to search · ←→ browse · ↑↓ queue · Ins/Del key · Ctrl+↑↓ volume · Ctrl+←→ tempo · \
-      * guide vocal · Space song info · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
+      * guide vocal · Space song info · F2 mixer · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
       F11 fullscreen · Ctrl+M K J H L U I O P drums"),
 ];
 
@@ -113,7 +126,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = include_str!("app.rs");
+        let src = [include_str!("app.rs"), include_str!("mixer_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

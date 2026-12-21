@@ -100,8 +100,59 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     Ok(m)
 }
 
+/// One mixer channel strip (HandyKaraoke channel mixer). `None` = follow the song.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Strip {
+    pub vol: f32,
+    pub pan: Option<u8>,
+    pub mute: bool,
+    pub solo: bool,
+    pub program: Option<u8>,
+    pub reverb: Option<u8>,
+    pub chorus: Option<u8>,
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Strip { vol: 1.0, pan: None, mute: false, solo: false, program: None, reverb: None, chorus: None }
+    }
+}
+
+/// Patch locks (eXtreme "BassPatchLocked" etc.): force a patch whatever the song asks for.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Locks {
+    pub bass: Option<u8>,
+    pub drums: Option<u8>,
+    pub melody: Option<u8>,
+}
+
+/// What the song itself set on a channel, before the mixer.
+#[derive(Clone, Copy)]
+struct SongCh {
+    vol: u8,
+    pan: u8,
+    reverb: u8,
+    chorus: u8,
+    program: u8,
+}
+
+const SONG_CH: SongCh = SongCh { vol: 100, pan: 64, reverb: 40, chorus: 0, program: 0 };
+
 pub struct Player {
     synth: Synthesizer,
+    pub strips: [Strip; 16],
+    /// Per instrument-family gain (`gm::GROUPS`).
+    pub groups: [f32; 17],
+    pub locks: Locks,
+    /// Channel the melody lock applies to (the song's vocal/guide channel).
+    pub melody_ch: u8,
+    song: [SongCh; 16],
+    /// Note activity per channel, 0..1, decaying (channel VU).
+    pub levels: [f32; 16],
+    /// Output peak, 0..1, decaying (master VU).
+    pub peak: f32,
+    #[cfg(test)]
+    sent: Vec<[u8; 4]>,
     sample_rate: f64,
     midi: Option<Midi>,
     idx: usize,
@@ -125,6 +176,15 @@ impl Player {
         let synth = Synthesizer::new(sf, &SynthesizerSettings::new(sample_rate as i32)).map_err(|e| e.to_string())?;
         Ok(Player {
             synth,
+            strips: [Strip::default(); 16],
+            groups: [1.0; 17],
+            locks: Locks::default(),
+            melody_ch: 8,
+            song: [SONG_CH; 16],
+            levels: [0.0; 16],
+            peak: 0.0,
+            #[cfg(test)]
+            sent: Vec::new(),
             sample_rate: sample_rate as f64,
             midi: None,
             idx: 0,
@@ -226,9 +286,71 @@ impl Player {
         self.synth.note_off_all(true); // held notes were started at the old pitch
     }
 
+    fn send(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
+        #[cfg(test)]
+        self.sent.push([ch, cmd, d1, d2]);
+        self.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+    }
+
+    fn audible(&self, ch: usize) -> bool {
+        let s = &self.strips[ch];
+        !s.mute && (s.solo || !self.strips.iter().any(|x| x.solo))
+    }
+
+    /// Patch actually used on `ch`: mixer override, then locks, then the song's own.
+    pub fn program(&self, ch: u8) -> u8 {
+        let song = self.song[ch as usize].program;
+        let lock = if ch == DRUMS {
+            self.locks.drums
+        } else if ch == self.melody_ch {
+            self.locks.melody
+        } else if crate::gm::is_bass(song) {
+            self.locks.bass
+        } else {
+            None
+        };
+        self.strips[ch as usize].program.or(lock).unwrap_or(song)
+    }
+
+    fn eff_vol(&self, ch: u8) -> u8 {
+        if !self.audible(ch as usize) {
+            return 0;
+        }
+        let g = self.groups[crate::gm::group_of(ch, self.program(ch))];
+        (self.song[ch as usize].vol as f32 * self.strips[ch as usize].vol * g).round().clamp(0.0, 127.0) as u8
+    }
+
+    /// Push the mixer state of one channel to the synth.
+    pub fn apply(&mut self, ch: u8) {
+        let (s, st) = (self.song[ch as usize], self.strips[ch as usize]);
+        self.send(ch, 0xC0, self.program(ch), 0);
+        self.send(ch, 0xB0, 7, self.eff_vol(ch));
+        self.send(ch, 0xB0, 10, st.pan.unwrap_or(s.pan));
+        self.send(ch, 0xB0, 91, st.reverb.unwrap_or(s.reverb));
+        self.send(ch, 0xB0, 93, st.chorus.unwrap_or(s.chorus));
+    }
+
+    pub fn apply_all(&mut self) {
+        for ch in 0..16 {
+            self.apply(ch);
+        }
+    }
+
+    /// The song's own (pan, reverb, chorus) on `ch`, for the mixer display.
+    pub fn song_fx(&self, ch: u8) -> [u8; 3] {
+        let s = self.song[ch as usize];
+        [s.pan, s.reverb, s.chorus]
+    }
+
+    /// The song's own patch on `ch` (before overrides), for the mixer display.
+    pub fn song_program(&self, ch: u8) -> u8 {
+        self.song[ch as usize].program
+    }
+
     /// Jump to `target`: replay every non-note event before it so programs/CCs/tempo match.
     pub fn seek(&mut self, target: u32) {
         self.synth.reset();
+        self.song = [SONG_CH; 16];
         self.us_per_qn = 500_000.0;
         self.idx = 0;
         let Some(m) = self.midi.take() else { return };
@@ -246,6 +368,7 @@ impl Player {
         self.elapsed = m.secs_at(target);
         self.midi = Some(m);
         self.tick = target as f64;
+        self.apply_all();
     }
 
     fn dispatch(&mut self, ev: Ev) {
@@ -253,12 +376,39 @@ impl Player {
             Ev::Tempo(us) => self.us_per_qn = us as f64,
             Ev::Msg { ch, cmd: 0x90, .. } if self.muted == Some(ch) => {}
             Ev::Msg { ch, cmd, d1, d2 } => {
-                let d1 = if (cmd == 0x80 || cmd == 0x90) && ch != DRUMS {
-                    (d1 as i32 + self.transpose).clamp(0, 127)
-                } else {
-                    d1 as i32
-                };
-                self.synth.process_midi_message(ch as i32, cmd as i32, d1, d2 as i32);
+                let (c, st) = (ch as usize, self.strips[ch as usize]);
+                match (cmd, d1) {
+                    (0xB0, 7) => {
+                        self.song[c].vol = d2;
+                        self.send(ch, 0xB0, 7, self.eff_vol(ch));
+                    }
+                    (0xB0, 10) => {
+                        self.song[c].pan = d2;
+                        self.send(ch, 0xB0, 10, st.pan.unwrap_or(d2));
+                    }
+                    (0xB0, 91) => {
+                        self.song[c].reverb = d2;
+                        self.send(ch, 0xB0, 91, st.reverb.unwrap_or(d2));
+                    }
+                    (0xB0, 93) => {
+                        self.song[c].chorus = d2;
+                        self.send(ch, 0xB0, 93, st.chorus.unwrap_or(d2));
+                    }
+                    (0xC0, _) => {
+                        self.song[c].program = d1;
+                        self.send(ch, 0xC0, self.program(ch), 0);
+                        self.send(ch, 0xB0, 7, self.eff_vol(ch)); // the family gain may differ
+                    }
+                    (0x80 | 0x90, _) => {
+                        if cmd == 0x90 && d2 > 0 {
+                            let lv = d2 as f32 / 127.0 * self.eff_vol(ch) as f32 / 127.0;
+                            self.levels[c] = self.levels[c].max(lv);
+                        }
+                        let k = if ch != DRUMS { (d1 as i32 + self.transpose).clamp(0, 127) as u8 } else { d1 };
+                        self.send(ch, cmd, k, d2);
+                    }
+                    _ => self.send(ch, cmd, d1, d2),
+                }
             }
         }
     }
@@ -279,6 +429,13 @@ impl Player {
         }
         self.synth.render(&mut self.left, &mut self.right);
         self.pos = 0;
+        // meters fall 20 dB per second, like a VU ballistic
+        let decay = (-(BLOCK as f64) / self.sample_rate * std::f64::consts::LN_10).exp() as f32;
+        for l in &mut self.levels {
+            *l *= decay;
+        }
+        let blk = self.left.iter().chain(&self.right).fold(0f32, |m, s| m.max(s.abs()));
+        self.peak = (self.peak * decay).max(blk);
     }
 
     /// Fill an interleaved output buffer.
@@ -333,6 +490,46 @@ mod tests {
         assert!(energy(None) > 1.0);
         assert_eq!(energy(Some(0)), 0.0);
         assert!(energy(Some(8)) > 1.0);
+    }
+
+    #[test]
+    fn mixer_overrides() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let mut p = Player::new(&sf, 44100).unwrap();
+        p.load(parse_midi(&smf()).unwrap()); // ch0 program 5, no CC7 (song volume defaults to 100)
+        p.fill(&mut [0f32; 2 * BLOCK], 2); // play the tick-0 events
+        let last = |p: &Player, ch: u8, cmd: u8, d1: u8| p.sent.iter().rev().find(|m| m[0] == ch && m[1] == cmd && (cmd == 0xC0 || m[2] == d1)).copied();
+        assert_eq!(last(&p, 0, 0xC0, 0).unwrap()[2], 5);
+
+        p.strips[0].vol = 0.5;
+        p.apply(0);
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 50);
+
+        p.groups[crate::gm::group_of(0, 5)] = 0.5; // piano family
+        p.apply(0);
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 25);
+
+        p.strips[1].solo = true; // soloing another channel silences ch0
+        p.apply(0);
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 0);
+        p.strips[1].solo = false;
+
+        p.strips[0].program = Some(40);
+        p.apply(0);
+        assert_eq!((p.program(0), last(&p, 0, 0xC0, 0).unwrap()[2]), (40, 40));
+
+        // bass lock replaces a bass patch the song selects, live
+        p.locks.bass = Some(38);
+        p.dispatch(Ev::Msg { ch: 2, cmd: 0xC0, d1: 33, d2: 0 });
+        assert_eq!(last(&p, 2, 0xC0, 0).unwrap()[2], 38);
+        p.dispatch(Ev::Msg { ch: 3, cmd: 0xC0, d1: 0, d2: 0 }); // not a bass: untouched
+        assert_eq!(last(&p, 3, 0xC0, 0).unwrap()[2], 0);
+
+        // the song's own CC7 is scaled, not replaced
+        p.dispatch(Ev::Msg { ch: 0, cmd: 0xB0, d1: 7, d2: 80 });
+        // 80 × strip 0.5; ch0 now plays strings (program 40), so the piano-family gain no longer applies
+        assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 40);
     }
 
     #[test]

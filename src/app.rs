@@ -102,6 +102,10 @@ pub struct App {
     sf_path: String,
     dirs: String,
     on_top_applied: Option<bool>,
+    /// 0 = hidden, 1 = channel mixer, 2 = instrument-family mixer (F2 cycles).
+    mixer_view: u8,
+    /// Master VU peak-hold: (level, time it was set).
+    vu_hold: (f32, f64),
 }
 
 fn start_audio(sf_path: &str) -> Result<(Arc<Mutex<Player>>, cpal::Stream), String> {
@@ -246,6 +250,8 @@ impl App {
             sf_path,
             dirs,
             on_top_applied: None,
+            mixer_view: 0,
+            vu_hold: (0.0, 0.0),
         };
         app.restart_audio();
         // files given on the command line (or "open with") are queued straight away
@@ -276,7 +282,13 @@ impl App {
         }
         match start_audio(&self.sf_path) {
             Ok((p, s)) => {
-                p.lock().unwrap().set_volume(self.volume);
+                {
+                    let mut pl = p.lock().unwrap();
+                    pl.set_volume(self.volume);
+                    pl.groups = self.prefs.groups;
+                    pl.locks = self.prefs.locks;
+                    pl.apply_all();
+                }
                 self.player = Some(p);
                 self._stream = Some(s);
             }
@@ -307,7 +319,9 @@ impl App {
                         let (a, b) = song.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
                         (a * bar, b * bar, (self.prefs.medley_bpm / l.midi.initial_bpm).clamp(0.5, 2.0))
                     });
+                    let vocal_ch = l.vocal_ch;
                     self.with_player(|p| {
+                        p.melody_ch = vocal_ch;
                         p.load(l.midi);
                         p.set_transpose(t);
                         p.set_mute(mute);
@@ -524,6 +538,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
             }
             (Key::F12, _) => self.show_settings = !self.show_settings,
+            (Key::F2, _) => self.mixer_view = (self.mixer_view + 1) % 3,
             (Key::F4, _) => {
                 self.medley = !self.medley;
                 let msg = if self.medley {
@@ -741,6 +756,14 @@ impl App {
             status += &format!("   ⏸ {}", t("พัก"));
         }
         painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190));
+        if self.prefs.show_vu {
+            let peak = self.with_player(|p| p.peak).unwrap_or(0.0);
+            if peak >= self.vu_hold.0 || now_t - self.vu_hold.1 > self.prefs.vu_hold {
+                self.vu_hold = (peak, now_t);
+            }
+            let r = Rect::from_min_size(rect.right_top() + Vec2::new(-280.0, 46.0), Vec2::new(260.0, 8.0));
+            crate::mixer_ui::led(&painter, r, peak, (self.prefs.vu_hold > 0.0).then_some(self.vu_hold.0), false);
+        }
 
         let Some(now) = &self.now else {
             let n = library::count(&self.db);
@@ -1042,6 +1065,26 @@ impl App {
             });
 
             ui.separator();
+            ui.heading(t("มิกเซอร์"));
+            let melody_shown = self.now.as_ref().map_or(0, |n| self.with_player(|p| p.song_program(n.vocal_ch)).unwrap_or(0));
+            for (label, ch, lock) in [
+                (t("ล็อกเสียงเบส"), 1u8, &mut self.prefs.locks.bass),
+                (t("ล็อกชุดกลอง"), 9u8, &mut self.prefs.locks.drums),
+                (t("ล็อกเสียงทำนอง"), 0u8, &mut self.prefs.locks.melody),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let shown = lock.unwrap_or(if ch == 1 { 33 } else if ch == 0 { melody_shown } else { 0 });
+                    crate::mixer_ui::patch_combo(ui, ("lock", ch), ch, lock, shown, 200.0);
+                });
+            }
+            ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
+            ui.add(egui::Slider::new(&mut self.prefs.vu_hold, 0.0..=5.0).text(t("ค้างค่าสูงสุด (วินาที)")));
+            if ui.button(t("เปิดมิกเซอร์ (F2)")).clicked() {
+                self.mixer_view = 1;
+            }
+
+            ui.separator();
             ui.heading(t("การเล่น"));
             ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
             ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).text(t("ซ่อนช่องค้นหา/คิวหลัง (วินาที)")));
@@ -1049,10 +1092,17 @@ impl App {
 
             ui.separator();
             ui.label(t("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-                      * เสียงร้องนำ · Space รายละเอียดเพลง · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+                      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
                       F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง"));
         });
         self.show_settings = open;
+        if self.prefs.locks != before.locks {
+            let locks = self.prefs.locks;
+            self.with_player(|p| {
+                p.locks = locks;
+                p.apply_all();
+            });
+        }
         if self.prefs != before {
             if self.prefs.style != before.style || self.prefs.lyric_scale != before.lyric_scale {
                 self.tex.clear();
@@ -1114,6 +1164,17 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_stage(ui));
         self.settings_ui(&ctx);
+        if let Some(p) = self.player.clone() {
+            let mut open = self.mixer_view != 0;
+            match self.mixer_view {
+                1 => crate::mixer_ui::channel_window(&ctx, &p, &mut open),
+                2 if crate::mixer_ui::group_window(&ctx, &p, &mut self.prefs.groups, &mut open) => self.prefs.save(&self.db),
+                _ => {}
+            }
+            if !open {
+                self.mixer_view = 0;
+            }
+        }
         if self.now.is_some() || self.scan.is_some() {
             ctx.request_repaint();
         } else {
