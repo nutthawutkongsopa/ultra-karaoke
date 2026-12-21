@@ -1622,25 +1622,23 @@ impl eframe::App for App {
         {
             let mut cfg = self.prefs.engine.clone();
             let mut close = false;
-            let mut separate = self.prefs.synth_separate;
+            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top };
             let icons = &mut self.icons;
             let mut song = self.now.as_ref().map(|n| n.profile.clone());
             let song_before = song.clone();
-            let mut body = |ui: &mut egui::Ui, separate: &mut bool| {
-                ui.horizontal(|ui| {
-                    let label = if *separate { t("รวมเข้าหน้าต่างหลัก") } else { t("แยกเป็นหน้าต่างใหม่") };
-                    if ui.button(label).clicked() {
-                        *separate = !*separate;
-                    }
-                });
-                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut());
+            let mut body = |ui: &mut egui::Ui, win: &mut crate::mixer_ui::SynthWin| {
+                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut(), win);
             };
-            if separate {
+            if win.separate {
+                let level = if win.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
                 ctx.show_viewport_immediate(
                     egui::ViewportId::from_hash_of("synth-mixer"),
-                    egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 640.0]),
+                    egui::ViewportBuilder::default()
+                        .with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke"))
+                        .with_inner_size([1400.0, 640.0])
+                        .with_window_level(level),
                     |ui, _| {
-                        egui::CentralPanel::default().show(ui, |ui| body(ui, &mut separate));
+                        egui::CentralPanel::default().show(ui, |ui| body(ui, &mut win));
                         close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
                     },
                 );
@@ -1650,7 +1648,7 @@ impl eframe::App for App {
                     .open(&mut open)
                     .default_size([1200.0, 640.0])
                     .resizable(true)
-                    .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut separate)));
+                    .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut win)));
                 close = !open;
             }
             if song != song_before
@@ -1659,8 +1657,8 @@ impl eframe::App for App {
                 library::set_song_profile(&self.db, &n.song.path, &sp);
                 n.profile = sp;
             }
-            if separate != self.prefs.synth_separate {
-                self.prefs.synth_separate = separate;
+            if (win.separate, win.on_top) != (self.prefs.synth_separate, self.prefs.synth_on_top) {
+                (self.prefs.synth_separate, self.prefs.synth_on_top) = (win.separate, win.on_top);
                 self.prefs.save(&self.db);
             }
             if close {

@@ -183,12 +183,12 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
 /// Synth mixer (F10, HandyKaraoke's "Handy Synth Mixer"): one strip per instrument group with
 /// mute/solo, VU, fader and bus routing, bus strips last. `song_profile`: profile name tied to the playing song ("" = none),
 /// None when nothing plays. Profiles are edited in Settings; here they are only switched.
-pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>) {
+pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>, win: &mut SynthWin) {
     let (levels, bus_peaks) = {
         let p = player.lock().unwrap();
         (p.inst_levels.clone(), p.bus_peaks.clone())
     };
-    profile_switch(ui, cfg, song_profile);
+    profile_switch(ui, cfg, song_profile, win);
     let bus_names: Vec<String> = cfg.buses.iter().map(|b| b.name.clone()).collect();
     // keep strips the same height: reserve the picture slot on all of them once any has one
     let any_icon = cfg.groups.iter().any(|g| !g.icon.is_empty());
@@ -286,14 +286,30 @@ fn profile_name(cfg: &EngineCfg, i: usize) -> String {
 }
 
 /// Mixer: switch profile, tie the playing song to one.
-fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&mut String>) {
-    ui.horizontal_wrapped(|ui| {
+/// How the synth mixer window is shown (its options menu).
+pub struct SynthWin {
+    /// Own OS window, else a window inside the stage.
+    pub separate: bool,
+    /// Keep the own window above other windows.
+    pub on_top: bool,
+}
+
+/// Mixer: switch profile (options menu on the right), tie the playing song to one.
+fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&mut String>, win: &mut SynthWin) {
+    ui.horizontal(|ui| {
         ui.label(t("โปรไฟล์"));
         for i in 0..cfg.profiles.len() {
             if ui.selectable_label(cfg.profile == i, profile_name(cfg, i)).clicked() {
                 cfg.set_profile(i);
             }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button(t("ตัวเลือก"), |ui| {
+                ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
+                ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
+                    .on_disabled_hover_text(t("ใช้ได้เมื่อเปิดเป็นหน้าต่างแยก"));
+            });
+        });
     });
     if let Some(sp) = song_profile {
         ui.horizontal(|ui| {
