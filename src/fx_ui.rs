@@ -84,7 +84,7 @@ fn chain(ui: &mut egui::Ui, fx: &mut Vec<FxSlot>, bus: usize, can_edit_shape: bo
     }
 }
 
-fn speaker_label(s: Speaker) -> &'static str {
+pub fn speaker_label(s: Speaker) -> &'static str {
     match s {
         Speaker::Stereo => t("สเตอริโอ"),
         Speaker::Mono => t("โมโน"),

@@ -255,38 +255,54 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                 });
             });
     };
-    egui::ScrollArea::horizontal().show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            for (i, g) in cfg.groups.iter_mut().enumerate() {
-                let lv = levels.get(i).copied().unwrap_or(0.0);
-                strip(ui, i, g, lv);
-            }
-            ui.add_space(12.0); // a separator here would stretch to the full available height
-            for (bi, bus) in cfg.buses.iter_mut().enumerate() {
-                egui::Frame::new().fill(theme::NAVY_3).corner_radius(8).inner_margin(6).show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(70.0);
-                        ui.label(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT));
-                        ui.add_space(if any_icon { 94.0 } else { 30.0 });
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
-                            led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
-                            ui.spacing_mut().slider_width = 120.0;
-                            ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0).vertical().show_value(false));
-                        });
-                        ui.label(format!("{:.0}%", bus.gain * 100.0));
-                    });
-                });
-            }
+    // instrument strips scroll; bus strips stay pinned at the right edge
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let bus_w = cfg.buses.len() as f32 * (74.0 + 14.0 + 5.0) + 12.0;
+        let (groups, buses) = (&mut cfg.groups, &mut cfg.buses);
+        egui::ScrollArea::horizontal().max_width((ui.available_width() - bus_w).max(100.0)).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for (i, g) in groups.iter_mut().enumerate() {
+                    let lv = levels.get(i).copied().unwrap_or(0.0);
+                    strip(ui, i, g, lv);
+                }
+            });
         });
-    });
-    ui.horizontal(|ui| {
-        if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
-            for g in &mut cfg.groups {
-                g.strip = crate::engine::InstStrip { bus: g.strip.bus, ..Default::default() };
+        ui.add_space(7.0); // a separator here would stretch to the full available height
+        {
+            for (bi, bus) in buses.iter_mut().enumerate() {
+                // same rows as an instrument strip so the faders line up and match in length
+                egui::Frame::new()
+                    .fill(theme::NAVY_2) // NAVY_3 would hide the fader rail
+                    .stroke(egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.45)))
+                    .corner_radius(8)
+                    .inner_margin(6)
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(74.0);
+                            ui.label(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT));
+                            if any_icon {
+                                ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                            }
+                            ui.label(RichText::new(t("บัส")).size(12.0).color(theme::MUTED));
+                            ui.allocate_exact_size(Vec2::new(74.0, ui.spacing().interact_size.y), Sense::hover()); // M/S row
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
+                                led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
+                                ui.spacing_mut().slider_width = 120.0;
+                                ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0).vertical().show_value(false))
+                                    .on_hover_text(format!("{:.0}%", bus.gain * 100.0));
+                            });
+                            ui.label(format!("{:.0}%", bus.gain * 100.0));
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(70.0, ui.spacing().interact_size.y), Sense::hover()); // bus-picker row
+                            ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, crate::fx_ui::speaker_label(bus.speaker), egui::FontId::proportional(12.5), theme::MUTED);
+                        });
+                    });
             }
         }
+    });
+    ui.horizontal(|ui| {
         theme::help(ui, t("เพิ่มบัสและเอฟเฟกต์ได้ที่หน้าต่างเอฟเฟกต์ (F3) ส่วนกลุ่มเครื่องดนตรี รูป และโปรไฟล์ แก้ไขได้ที่ตั้งค่า (F12)"));
     });
 }
@@ -323,6 +339,13 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
                 ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
                     .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
+                ui.separator();
+                if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
+                    for g in &mut cfg.groups {
+                        g.strip = crate::engine::InstStrip { bus: g.strip.bus, ..Default::default() };
+                    }
+                    ui.close();
+                }
             });
         });
     });
@@ -344,7 +367,7 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
 }
 
 /// Settings: profile tabs plus add / rename / delete. Returns (old, new) on a rename (new "" = deleted).
-pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg) -> Option<(String, String)> {
+pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg, main_sf: &str) -> Option<(String, String)> {
     let mut renamed = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(t("โปรไฟล์"));
@@ -359,6 +382,23 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg) -> Option<(String
         }
     });
     let active = cfg.profile;
+    // the profile's SoundFont: every group without its own sound plays from it
+    ui.horizontal(|ui| {
+        ui.label(t("ซาวด์ฟ้อนท์ของโปรไฟล์"));
+        let default = format!("{}  ({})", theme::file_name(main_sf), t("ค่าเริ่มต้น"));
+        let sf = &mut cfg.profiles[active].sf;
+        if !sf.is_empty() && !cfg.extra_soundfonts.contains(sf) {
+            sf.clear(); // a removed file: back to the default
+        }
+        let shown = if sf.is_empty() { default.clone() } else { theme::file_name(sf) };
+        egui::ComboBox::from_id_salt("profile-sf").width(320.0).selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(sf, String::new(), default);
+            for p in &cfg.extra_soundfonts {
+                ui.selectable_value(sf, p.clone(), theme::file_name(p)).on_hover_text(p);
+            }
+        });
+        theme::help(ui, t("กลุ่มที่ตั้งเสียงเป็น ค่าเริ่มต้น จะเล่นจากซาวด์ฟ้อนท์นี้"));
+    });
     if active > 0 {
         ui.horizontal(|ui| {
             ui.label(t("ชื่อโปรไฟล์"));
@@ -384,7 +424,7 @@ pub fn patch_menu(ui: &mut egui::Ui, player: Option<&Arc<Mutex<Player>>>, sf_pat
     let label = current.map_or_else(|| t("ค่าเริ่มต้น").to_string(), |p| p.name.clone());
     let mut pick = None;
     ui.menu_button(RichText::new(&label).color(if current.is_some() { theme::ACCENT } else { theme::MUTED }), |ui| {
-        if ui.selectable_label(current.is_none(), t("ค่าเริ่มต้น (ซาวด์ฟ้อนท์ค่าเริ่มต้น เสียงตามเพลง)")).clicked() {
+        if ui.selectable_label(current.is_none(), t("ค่าเริ่มต้น (ซาวด์ฟ้อนท์ของโปรไฟล์ เสียงตามเพลง)")).clicked() {
             pick = Some(None);
         }
         ui.separator();

@@ -168,6 +168,8 @@ pub struct OldPatch {
 pub struct Profile {
     pub name: String,
     pub groups: Vec<InstGroup>,
+    /// SoundFont file the profile's groups play from unless a group picks its own ("" = the default).
+    pub sf: String,
 }
 
 /// The first profiles version stored only names.
@@ -179,14 +181,16 @@ enum ProfileIn {
         name: String,
         #[serde(default)]
         groups: Vec<InstGroup>,
+        #[serde(default)]
+        sf: String,
     },
 }
 
 impl From<ProfileIn> for Profile {
     fn from(p: ProfileIn) -> Self {
         match p {
-            ProfileIn::Name(name) => Profile { name, groups: Vec::new() },
-            ProfileIn::Full { name, groups } => Profile { name, groups },
+            ProfileIn::Name(name) => Profile { name, groups: Vec::new(), sf: String::new() },
+            ProfileIn::Full { name, groups, sf } => Profile { name, groups, sf },
         }
     }
 }
@@ -251,7 +255,7 @@ impl Default for EngineCfg {
             buses: vec![BusCfg { name: "Main".into(), channels: 0xFFFF, gain: 1.0, speaker: Speaker::Stereo, fx: Vec::new() }],
             master,
             extra_soundfonts: Vec::new(),
-            profiles: vec![Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new() }],
+            profiles: vec![Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new() }],
             profile: 0,
             groups: default_groups(),
             inst: Vec::new(),
@@ -326,7 +330,8 @@ impl EngineCfg {
 
     /// New profile starting as a copy of the active one, and switch to it.
     pub fn add_profile(&mut self, name: String) {
-        self.profiles.push(Profile { name, groups: self.groups.clone() });
+        let sf = self.profiles[self.profile].sf.clone();
+        self.profiles.push(Profile { name, groups: self.groups.clone(), sf });
         self.set_profile(self.profiles.len() - 1);
     }
 
@@ -352,6 +357,9 @@ impl EngineCfg {
     /// Forget extra SoundFont `i` (0-based in `extra_soundfonts`); groups on it go back to the default.
     pub fn remove_soundfont(&mut self, i: usize) {
         let path = self.extra_soundfonts.remove(i);
+        for p in self.profiles.iter_mut().filter(|p| p.sf == path) {
+            p.sf.clear();
+        }
         for g in self.all_groups() {
             if g.patch.as_ref().is_some_and(|p| p.sf == path) {
                 g.patch = None;
@@ -364,9 +372,10 @@ impl EngineCfg {
         self.extra_soundfonts.iter().position(|p| p == path).map_or(0, |i| i + 1)
     }
 
-    /// SoundFont a group plays from in the active profile.
+    /// SoundFont a group plays from in the active profile: its own pick, else the profile's.
     pub fn sf_for(&self, group: Option<usize>, n_soundfonts: usize) -> usize {
-        self.patch(group).map_or(0, |p| self.sf_index(&p.sf)).min(n_soundfonts.saturating_sub(1))
+        let profile_sf = self.profiles.get(self.profile).map_or(0, |p| self.sf_index(&p.sf));
+        self.patch(group).map_or(profile_sf, |p| self.sf_index(&p.sf)).min(n_soundfonts.saturating_sub(1))
     }
 
     /// SoundFonts the active profile plays from (always includes the main one), sorted.
@@ -415,7 +424,7 @@ impl EngineCfg {
             self.buses = EngineCfg::default().buses;
         }
         if self.profiles.is_empty() {
-            self.profiles.push(Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new() });
+            self.profiles.push(Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new() });
         }
         self.profiles[0].name = DEFAULT_PROFILE.into();
         self.profile = self.profile.min(self.profiles.len() - 1);
@@ -557,6 +566,13 @@ mod tests {
 
         // SoundFonts by file: unknown files and "no sound" play from the default one
         assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3), c.sf_for(Some(5), 1)), (1, 0, 0, 0));
+        // a profile SoundFont applies to groups without their own pick (and to ungrouped notes)
+        c.profiles[0].sf = "/sf/b.sf2".into();
+        assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3)), (1, 2, 2));
+        assert_eq!(c.used_soundfonts(3), vec![0, 1, 2]);
+        c.remove_soundfont(1);
+        assert_eq!((c.profiles[0].sf.as_str(), c.sf_for(Some(0), 3)), ("", 0));
+        c.extra_soundfonts.push("/sf/b.sf2".into());
         c.groups[0].patch = pat("/gone.sf2", Some((0, 3)));
         assert_eq!(c.sf_for(Some(0), 3), 0);
         // profiles: a new one copies the active groups; each keeps its own groups, sounds and faders

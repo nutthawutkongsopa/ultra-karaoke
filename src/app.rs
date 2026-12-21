@@ -134,8 +134,10 @@ pub struct App {
     in_ports: Vec<String>,
     /// The pending update check was started automatically: stay quiet unless there is news.
     update_silent: bool,
-    /// Latency slider moved; restart audio once it is released.
-    latency_dirty: bool,
+    /// Settings as they were last saved (the window edits a draft): (prefs, main SoundFont).
+    settings_saved: Option<(Prefs, String)>,
+    /// Asking whether to save before closing the settings window.
+    settings_ask: bool,
     icons: crate::mixer_ui::Icons,
     /// Group selected in Settings › instrument groups.
     group_sel: usize,
@@ -391,7 +393,8 @@ impl App {
             midi_in_conn: None,
             in_ports: Vec::new(),
             update_silent: false,
-            latency_dirty: false,
+            settings_saved: None,
+            settings_ask: false,
             icons: Default::default(),
             group_sel: 0,
         };
@@ -736,7 +739,7 @@ impl App {
                 let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
             }
-            (Key::F12, _) => self.show_settings = !self.show_settings,
+            (Key::F12, _) => self.show_settings = true,
             (Key::F2, _) => self.mixer_open = !self.mixer_open,
             (Key::F10, _) => self.synth_open = !self.synth_open,
             (Key::F3, _) => self.fx_open = !self.fx_open,
@@ -1579,8 +1582,8 @@ impl eframe::App for App {
         if modal {
             // dialogs own the keyboard
         } else if self.show_settings {
-            if ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
-                self.show_settings = false;
+            if !self.settings_ask && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+                self.close_settings();
             }
         } else if self.overlay == Overlay::None
             && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))

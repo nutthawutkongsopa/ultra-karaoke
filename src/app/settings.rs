@@ -145,7 +145,7 @@ impl App {
 
     /// Settings › SoundFonts: the files groups can play from; the first is the default.
     fn page_soundfonts(&mut self, ui: &mut egui::Ui) {
-        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่โปรไฟล์มิกเซอร์เลือกใช้ได้ กลุ่มที่ตั้งเสียงเป็น \"ค่าเริ่มต้น\" จะใช้ไฟล์ที่ตั้งเป็นค่าเริ่มต้น"));
+        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่โปรไฟล์มิกเซอร์เลือกใช้ได้ แต่ละโปรไฟล์เลือกซาวด์ฟ้อนท์ของตัวเองได้ที่หน้าโปรไฟล์มิกเซอร์ ถ้าไม่ได้เลือกจะใช้ไฟล์ที่ตั้งเป็นค่าเริ่มต้น"));
         let mut cfg = self.prefs.engine.clone();
         let mut main = self.sf_path.clone();
         let row = |ui: &mut egui::Ui, path: &str| {
@@ -196,19 +196,9 @@ impl App {
                 cfg.extra_soundfonts.push(f);
             }
         }
-        if main != self.sf_path || cfg != self.prefs.engine {
-            self.sf_path = main;
-            library::set_setting(&self.db, "soundfont", &self.sf_path);
-            if self.player.is_some() {
-                let now = ui.ctx().input(|i| i.time);
-                let dev = self.prefs.audio_device.clone();
-                self.apply_sound(Action::ReloadSoundFonts, cfg, dev, now);
-            } else {
-                self.prefs.engine = cfg;
-                self.prefs.save(&self.db);
-                self.restart_audio();
-            }
-        }
+        // kept in the settings draft; loaded when the settings are saved
+        self.sf_path = main;
+        self.prefs.engine = cfg;
     }
 
     fn page_sound(&mut self, ui: &mut egui::Ui) -> (Action, EngineCfg, String) {
@@ -219,7 +209,6 @@ impl App {
         }
         theme::section(ui, t("รับเสียงจากคีย์บอร์ด (MIDI in)"));
         theme::help(ui, t("เล่นคีย์บอร์ดหรือกลองไฟฟ้าผ่านเสียงและเอฟเฟกต์ของโปรแกรม"));
-        let before_in = self.prefs.midi_in.clone();
         ui.horizontal(|ui| {
             let shown = if self.prefs.midi_in.is_empty() { t("ไม่ใช้").to_string() } else { self.prefs.midi_in.clone() };
             egui::ComboBox::from_id_salt("midiin").width(360.0).selected_text(shown).show_ui(ui, |ui| {
@@ -232,25 +221,9 @@ impl App {
                 theme::help(ui, t("ไม่พบอุปกรณ์"));
             }
         });
-        if self.prefs.midi_in != before_in {
-            self.prefs.save(&self.db);
-            self.reconnect_midi_in();
-        }
         theme::section(ui, t("ค่าความหน่วงเสียง"));
         theme::help(ui, t("ค่าต่ำตอบสนองได้เร็วกว่า เหมาะกับการเล่นคีย์บอร์ด หากเสียงกระตุกให้เพิ่มค่า"));
-        let before_lat = self.prefs.latency_ms;
         ui.add(egui::Slider::new(&mut self.prefs.latency_ms, 0..=200).custom_formatter(|v, _| if v == 0.0 { t("อัตโนมัติ").to_string() } else { format!("{v:.0} ms") }));
-        if self.prefs.latency_ms != before_lat && !ui.ctx().input(|i| i.pointer.any_down()) {
-            self.prefs.save(&self.db);
-            self.restart_audio();
-        } else if self.prefs.latency_ms != before_lat {
-            self.latency_dirty = true;
-        }
-        if self.latency_dirty && !ui.ctx().input(|i| i.pointer.any_down()) {
-            self.latency_dirty = false;
-            self.prefs.save(&self.db);
-            self.restart_audio(); // apply once the slider is released
-        }
         let mut cfg = self.prefs.engine.clone();
         let mut dev = self.prefs.audio_device.clone();
         let a = crate::fx_ui::sound_section(ui, &mut cfg, &mut dev, &self.devices, &self.ports);
@@ -281,8 +254,8 @@ impl App {
                 cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, ..Default::default() });
                 self.group_sel = cfg.groups.len() - 1;
             }
-            let reset = ui.button(t("ใช้ 42 กลุ่มมาตรฐาน")).on_hover_text(t("ดับเบิลคลิกเพื่อใช้ 42 กลุ่มมาตรฐาน กลุ่ม รูป และเสียงที่กำหนดเองในโปรไฟล์นี้จะถูกลบ"));
-            if reset.double_clicked() {
+            let reset = ui.button(t("ใช้ 42 กลุ่มมาตรฐาน")).on_hover_text(t("แทนกลุ่ม รูป และเสียงที่กำหนดเองในโปรไฟล์นี้ด้วย 42 กลุ่มมาตรฐาน กด ยกเลิก เพื่อย้อนกลับก่อนบันทึก"));
+            if reset.clicked() {
                 cfg.groups = crate::engine::default_groups();
                 self.group_sel = 0;
             }
@@ -315,7 +288,7 @@ impl App {
                         cfg.groups.swap(i, i + 1);
                         self.group_sel += 1;
                     }
-                    if ui.button(t("ลบ")).on_hover_text(t("ดับเบิลคลิกเพื่อลบกลุ่มนี้")).double_clicked() {
+                    if ui.button(t("ลบ")).on_hover_text(t("ลบกลุ่มนี้ กด ยกเลิก เพื่อย้อนกลับก่อนบันทึก")).clicked() {
                         cfg.groups.remove(i);
                         self.group_sel = i.saturating_sub(1);
                     }
@@ -426,7 +399,7 @@ impl App {
         let mut cfg = self.prefs.engine.clone();
         let before = cfg.clone();
         theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์แยกกัน สลับโปรไฟล์หรือกำหนดโปรไฟล์ให้เพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้กำหนดจะใช้โปรไฟล์ทั่วไป"));
-        if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg) {
+        if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg, &self.sf_path.clone()) {
             library::rename_song_profile(&self.db, &from, &to);
             if let Some(n) = self.now.as_mut().filter(|n| n.profile == from) {
                 n.profile = to;
@@ -624,11 +597,75 @@ impl App {
         });
     }
 
+    /// Close the settings window; with unsaved changes ask first.
+    pub(super) fn close_settings(&mut self) {
+        if self.settings_dirty() {
+            self.settings_ask = true;
+        } else {
+            self.show_settings = false;
+            self.settings_saved = None;
+        }
+    }
+
+    fn settings_dirty(&self) -> bool {
+        self.settings_saved.as_ref().is_some_and(|(p, sf)| *p != self.prefs || *sf != self.sf_path)
+    }
+
+    /// Write the draft to the database and apply it to the audio engine, once.
+    fn save_settings(&mut self, now: f64) {
+        let Some((old, old_sf)) = self.settings_saved.take() else { return };
+        let p = self.prefs.clone();
+        library::set_setting(&self.db, "soundfont", &self.sf_path);
+        self.prefs.save(&self.db);
+        if p.audio_device != old.audio_device || p.latency_ms != old.latency_ms || self.player.is_none() {
+            self.restart_audio(); // rebuilds everything from the saved prefs
+        } else {
+            let dev = p.audio_device.clone();
+            if self.sf_path != old_sf || p.engine.extra_soundfonts != old.engine.extra_soundfonts {
+                self.apply_sound(Action::ReloadSoundFonts, p.engine.clone(), dev, now);
+            } else if p.engine.midi_out != old.engine.midi_out {
+                self.apply_sound(Action::MidiOuts, p.engine.clone(), dev, now);
+            } else if p.engine != old.engine {
+                self.apply_sound(Action::Tweak, p.engine.clone(), dev, now);
+            }
+            if p.midi_in != old.midi_in {
+                self.reconnect_midi_in();
+            }
+        }
+        if let Some(pl) = &self.player {
+            pl.lock().unwrap().locks = self.prefs.locks;
+        }
+        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+        self.toast(now, t("บันทึกการตั้งค่าแล้ว"));
+    }
+
+    /// Throw the draft away: back to the last saved settings.
+    fn discard_settings(&mut self) {
+        if let Some((p, sf)) = self.settings_saved.clone() {
+            if p.style != self.prefs.style || p.lyric_scale != self.prefs.lyric_scale {
+                self.tex.clear();
+            }
+            self.prefs = p;
+            self.sf_path = sf;
+            crate::i18n::set_english(self.prefs.english);
+        }
+    }
+
     pub(super) fn settings_ui(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_settings;
+        if !self.show_settings {
+            return;
+        }
+        // the window edits a draft; nothing is written or applied to the engine until "บันทึก"
+        if self.settings_saved.is_none() {
+            self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+        }
+        let now = ctx.input(|i| i.time);
+        let mut open = true;
         let before = self.prefs.clone();
         let mut sound = None;
         let mut groups = None;
+        let dirty = self.settings_dirty();
+        let (mut save, mut cancel) = (false, false);
         egui::Window::new(t("ตั้งค่า (F12)"))
             .open(&mut open)
             .collapsible(false)
@@ -641,6 +678,21 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
+                // save bar at the bottom, the pages fill the rest
+                egui::Panel::bottom("settings-save").frame(egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() })).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if dirty {
+                            theme::badge(ui, t("มีการเปลี่ยนแปลงที่ยังไม่บันทึก"), theme::GOLD);
+                        } else {
+                            theme::help(ui, t("บันทึกแล้วทั้งหมด"));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let b = egui::Button::new(RichText::new(t("บันทึก")).color(Color32::WHITE).strong()).fill(if dirty { theme::ACCENT } else { theme::NAVY_3 });
+                            save = ui.add_enabled(dirty, b).clicked();
+                            cancel = ui.add_enabled(dirty, egui::Button::new(t("ยกเลิก"))).on_hover_text(t("กลับไปใช้ค่าที่บันทึกไว้ล่าสุด")).clicked();
+                        });
+                    });
+                });
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(180.0);
@@ -669,22 +721,63 @@ impl App {
                     });
                 });
             });
-        self.show_settings = open;
         if let Some(cfg) = groups {
-            let now = ctx.input(|i| i.time);
-            let dev = self.prefs.audio_device.clone();
-            self.apply_sound(Action::Tweak, cfg, dev, now);
+            self.prefs.engine = cfg;
         }
         if let Some((action, cfg, dev)) = sound {
-            let now = ctx.input(|i| i.time);
-            self.apply_sound(action, cfg, dev, now);
+            if action == Action::Rescan {
+                self.apply_sound(action, cfg, dev, now); // only refreshes the device lists
+            } else {
+                self.prefs.engine = cfg;
+                self.prefs.audio_device = dev;
+            }
         }
         if self.prefs != before {
             if self.prefs.style != before.style || self.prefs.lyric_scale != before.lyric_scale {
                 self.tex.clear();
             }
             crate::i18n::set_english(self.prefs.english);
-            self.prefs.save(&self.db);
+        }
+        if save {
+            self.save_settings(now);
+        }
+        if cancel {
+            self.discard_settings();
+        }
+        if !open {
+            self.close_settings();
+        }
+        if self.settings_ask {
+            let mut choice = None;
+            egui::Modal::new(egui::Id::unique("settings-unsaved")).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new(t("บันทึกการเปลี่ยนแปลงหรือไม่")).size(18.0).strong());
+                theme::help(ui, t("การตั้งค่าที่แก้ไขไว้ยังไม่ได้บันทึก"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("บันทึก")).color(Color32::WHITE).strong()).fill(theme::ACCENT)).clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button(t("ไม่บันทึก")).clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        choice = Some(2);
+                    }
+                });
+            });
+            match choice {
+                Some(0) => self.save_settings(now),
+                Some(1) => self.discard_settings(),
+                _ => {}
+            }
+            if let Some(c) = choice {
+                self.settings_ask = false;
+                if c < 2 {
+                    self.show_settings = false;
+                    self.settings_saved = None;
+                }
+            }
         }
     }
 }
