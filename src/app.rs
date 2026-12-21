@@ -1,6 +1,8 @@
 //! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke / HandyKaraoke workflow):
 //! type anywhere to search, overlays pop up and hide themselves.
 
+mod settings;
+
 use crate::i18n::t;
 use crate::library::{self, Mode, Song};
 use crate::lyrics::{self, Renderer, Style};
@@ -103,8 +105,14 @@ pub struct App {
     sf_path: String,
     dirs: String,
     on_top_applied: Option<bool>,
-    /// 0 = hidden, 1 = channel mixer, 2 = instrument-family mixer (F2 cycles).
-    mixer_view: u8,
+    mixer_open: bool,
+    /// Mixer tab: 0 channels, 1 instrument families, 2 patch locks.
+    mixer_tab: u8,
+    /// Effects tab: 0 master, 1 buses.
+    fx_tab: u8,
+    settings_tab: usize,
+    /// Song folders as of the last scan (to flag an out-of-date library).
+    scanned_dirs: String,
     /// Master VU peak-hold: (level, time it was set).
     vu_hold: (f32, f64),
     fx_open: bool,
@@ -274,6 +282,7 @@ impl App {
         crate::i18n::set_english(prefs.english);
         let mut renderer = Renderer::new();
         install_thai_font(&cc.egui_ctx, &mut renderer);
+        crate::theme::apply(&cc.egui_ctx);
         // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
         library::make_layout(&dir);
         let mut dirs = library::get_setting(&db, "song_dirs");
@@ -324,7 +333,11 @@ impl App {
             sf_path,
             dirs,
             on_top_applied: None,
-            mixer_view: 0,
+            mixer_open: false,
+            mixer_tab: 0,
+            fx_tab: 0,
+            settings_tab: 0,
+            scanned_dirs: String::new(),
             vu_hold: (0.0, 0.0),
             fx_open: false,
             devices: Vec::new(),
@@ -337,6 +350,10 @@ impl App {
             update_offer: None,
             second_raised: false,
         };
+        app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
+        if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
+            app.scanned_dirs = app.dirs.clone(); // libraries scanned before this setting existed
+        }
         app.restart_audio();
         // files given on the command line (or "open with") are queued straight away
         for a in std::env::args_os().skip(1) {
@@ -453,6 +470,9 @@ impl App {
     }
 
     fn start_scan(&mut self) {
+        library::set_setting(&self.db, "song_dirs", &self.dirs);
+        library::set_setting(&self.db, "scanned_dirs", &self.dirs);
+        self.scanned_dirs = self.dirs.clone();
         let dirs: Vec<PathBuf> = self.dirs.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect();
         let progress = Arc::new(AtomicUsize::new(0));
         let (pr, path) = (progress.clone(), self.db_path.clone());
@@ -625,14 +645,8 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
             }
             (Key::F12, _) => self.show_settings = !self.show_settings,
-            (Key::F2, _) => self.mixer_view = (self.mixer_view + 1) % 3,
-            (Key::F3, _) => {
-                self.fx_open = !self.fx_open;
-                if self.fx_open {
-                    self.devices = output_devices();
-                    self.ports = midi_ports();
-                }
-            }
+            (Key::F2, _) => self.mixer_open = !self.mixer_open,
+            (Key::F3, _) => self.fx_open = !self.fx_open,
             (Key::F4, _) => {
                 self.medley = !self.medley;
                 let msg = if self.medley {
@@ -761,13 +775,11 @@ impl App {
             ui.close();
         }
         if ui.button(format!("{}  F2", t("มิกเซอร์…"))).clicked() {
-            self.mixer_view = 1;
+            self.mixer_open = true;
             ui.close();
         }
-        if ui.button(format!("{}  F3", t("เอฟเฟกต์และการต่อเสียง…"))).clicked() {
+        if ui.button(format!("{}  F3", t("เอฟเฟกต์…"))).clicked() {
             self.fx_open = true;
-            self.devices = output_devices();
-            self.ports = midi_ports();
             ui.close();
         }
         ui.separator();
@@ -887,6 +899,53 @@ impl App {
                     }
                 });
             });
+        }
+    }
+
+    /// Apply an edited routing/sound config from the settings or effects window.
+    fn apply_sound(&mut self, action: crate::fx_ui::Action, cfg: EngineCfg, dev: String, now: f64) {
+        use crate::fx_ui::Action;
+        match action {
+            Action::None => {}
+            Action::Rescan => {
+                self.devices = output_devices();
+                self.ports = midi_ports();
+            }
+            Action::Device => {
+                self.prefs.audio_device = dev;
+                self.prefs.save(&self.db);
+                self.restart_audio();
+            }
+            Action::ReloadSoundFonts => {
+                self.prefs.engine = cfg.clone();
+                self.prefs.save(&self.db);
+                match load_soundfonts(&self.sf_path, &cfg) {
+                    Ok((sfs, warn)) => {
+                        if let Some(Err(e)) = self.with_player(|p| p.configure(cfg, Some(sfs))) {
+                            self.toast(now, e);
+                        }
+                        if let Some(w) = warn {
+                            self.toast(now, w);
+                        }
+                    }
+                    Err(e) => self.toast(now, e),
+                }
+            }
+            Action::MidiOuts | Action::Tweak => {
+                let reconnect = action == Action::MidiOuts;
+                self.prefs.engine = cfg.clone();
+                self.prefs.save(&self.db);
+                let (outs, err) = if reconnect { connect_midi(&cfg) } else { (Vec::new(), None) };
+                let r = self.with_player(|p| {
+                    if reconnect {
+                        p.set_midi_outs(outs);
+                    }
+                    p.tweak(cfg)
+                });
+                if let Some(e) = err.or(r.and_then(Result::err)) {
+                    self.toast(now, e);
+                }
+            }
         }
     }
 
@@ -1226,153 +1285,6 @@ impl App {
             }
         }
     }
-
-    fn settings_ui(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_settings;
-        let before = self.prefs.clone();
-        egui::Window::new(t("ตั้งค่า (F12)")).open(&mut open).default_width(560.0).vscroll(true).show(ctx, |ui| {
-            ui.heading(t("คลังเพลง"));
-            ui.small(t("โฟลเดอร์หลักแบบ eXtreme (มี Data/SONG.DBF) อ่านรายชื่อจาก SONG.DBF ส่วนโฟลเดอร์อื่นจะสแกนหา EMK, NCN และ KAR ทีละไฟล์"));
-            ui.add(egui::TextEdit::multiline(&mut self.dirs).desired_rows(3).desired_width(f32::INFINITY));
-            ui.horizontal(|ui| {
-                if ui.button(t("เพิ่มโฟลเดอร์…")).clicked()
-                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                {
-                    if !self.dirs.trim().is_empty() {
-                        self.dirs.push('\n');
-                    }
-                    self.dirs.push_str(&d.to_string_lossy());
-                }
-                if let Some(s) = &self.scan {
-                    ui.label(format!("{} {} {}", t("กำลังสแกน..."), s.progress.load(Ordering::Relaxed), t("ไฟล์")));
-                } else if ui.button(t("สแกนเพลง")).clicked() {
-                    library::set_setting(&self.db, "song_dirs", &self.dirs);
-                    self.start_scan();
-                }
-            });
-
-            ui.separator();
-            ui.heading(t("เสียง"));
-            ui.horizontal(|ui| {
-                ui.label("SoundFont");
-                ui.add(egui::TextEdit::singleline(&mut self.sf_path).desired_width(300.0));
-                if ui.button(t("เลือก…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
-                {
-                    self.sf_path = f.to_string_lossy().into_owned();
-                }
-                if ui.button(t("ใช้")).clicked() {
-                    library::set_setting(&self.db, "soundfont", &self.sf_path);
-                    self.restart_audio();
-                }
-            });
-
-            ui.separator();
-            ui.heading(t("เนื้อร้อง"));
-            ui.horizontal(|ui| {
-                ui.label(t("ฟอนต์"));
-                let shown = if self.prefs.style.family.is_empty() { t("ค่าเริ่มต้นของระบบ").to_string() } else { self.prefs.style.family.clone() };
-                egui::ComboBox::from_id_salt("font").selected_text(shown).height(400.0).show_ui(ui, |ui| {
-                    if self.families.is_empty() {
-                        self.families = self.renderer.families();
-                    }
-                    ui.selectable_value(&mut self.prefs.style.family, String::new(), t("ค่าเริ่มต้นของระบบ"));
-                    for f in &self.families {
-                        ui.selectable_value(&mut self.prefs.style.family, f.clone(), f);
-                    }
-                });
-            });
-            ui.add(egui::Slider::new(&mut self.prefs.lyric_scale, 0.5..=2.0).text(t("ขนาดตัวอักษร")));
-            ui.horizontal(|ui| {
-                ui.label(t("ยังไม่ร้อง"));
-                ui.color_edit_button_srgb(&mut self.prefs.style.fill);
-                ui.label(t("ขอบ"));
-                ui.color_edit_button_srgb(&mut self.prefs.style.outline);
-                ui.separator();
-                ui.label(t("ร้องแล้ว"));
-                ui.color_edit_button_srgb(&mut self.prefs.style.sung_fill);
-                ui.label(t("ขอบ"));
-                ui.color_edit_button_srgb(&mut self.prefs.style.sung_outline);
-                if ui.button(t("ค่าเริ่มต้น")).clicked() {
-                    self.prefs.style = Style { family: self.prefs.style.family.clone(), ..Style::default() };
-                }
-            });
-
-            ui.separator();
-            ui.heading(t("หน้าจอ"));
-            ui.horizontal(|ui| {
-                ui.label(t("ภาพพื้นหลัง"));
-                ui.add(egui::TextEdit::singleline(&mut self.prefs.bg_path).desired_width(260.0).hint_text(t("ไม่มี")));
-                if ui.button(t("รูป…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["jpg", "jpeg", "png", "JPG", "PNG"]).pick_file()
-                {
-                    self.prefs.bg_path = f.to_string_lossy().into_owned();
-                }
-                if ui.button(t("โฟลเดอร์ (สไลด์)…")).clicked()
-                    && let Some(d) = rfd::FileDialog::new().pick_folder()
-                {
-                    self.prefs.bg_path = d.to_string_lossy().into_owned();
-                }
-                if ui.button(t("ล้าง")).clicked() {
-                    self.prefs.bg_path.clear();
-                }
-            });
-            ui.add(egui::Slider::new(&mut self.prefs.bg_secs, 3.0..=120.0).text(t("เปลี่ยนภาพทุก (วินาที)")));
-            ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
-            ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ (ลากหน้าต่างที่สองไปจอที่ต้องการ แล้วดับเบิลคลิกเพื่อเต็มจอ)"));
-            ui.horizontal(|ui| {
-                ui.label(t("ภาษา"));
-                ui.radio_value(&mut self.prefs.english, false, "ไทย");
-                ui.radio_value(&mut self.prefs.english, true, "English");
-            });
-
-            ui.separator();
-            ui.heading(t("มิกเซอร์"));
-            let melody_shown = self.now.as_ref().map_or(0, |n| self.with_player(|p| p.song_program(n.vocal_ch)).unwrap_or(0));
-            for (label, ch, lock) in [
-                (t("ล็อกเสียงเบส"), 1u8, &mut self.prefs.locks.bass),
-                (t("ล็อกชุดกลอง"), 9u8, &mut self.prefs.locks.drums),
-                (t("ล็อกเสียงทำนอง"), 0u8, &mut self.prefs.locks.melody),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.label(label);
-                    let shown = lock.unwrap_or(if ch == 1 { 33 } else if ch == 0 { melody_shown } else { 0 });
-                    crate::mixer_ui::patch_combo(ui, ("lock", ch), ch, lock, shown, 200.0);
-                });
-            }
-            ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
-            ui.add(egui::Slider::new(&mut self.prefs.vu_hold, 0.0..=5.0).text(t("ค้างค่าสูงสุด (วินาที)")));
-            if ui.button(t("เปิดมิกเซอร์ (F2)")).clicked() {
-                self.mixer_view = 1;
-            }
-
-            ui.separator();
-            ui.heading(t("การเล่น"));
-            ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
-            ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).text(t("ซ่อนช่องค้นหา/คิวหลัง (วินาที)")));
-            ui.add(egui::Slider::new(&mut self.prefs.medley_bpm, 60.0..=200.0).text(t("BPM ของเมดเลย์")));
-
-            ui.separator();
-            ui.label(t("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-                      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F3 เอฟเฟกต์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
-                      F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง"));
-        });
-        self.show_settings = open;
-        if self.prefs.locks != before.locks {
-            let locks = self.prefs.locks;
-            self.with_player(|p| {
-                p.locks = locks;
-                p.apply_all();
-            });
-        }
-        if self.prefs != before {
-            if self.prefs.style != before.style || self.prefs.lyric_scale != before.lyric_scale {
-                self.tex.clear();
-            }
-            crate::i18n::set_english(self.prefs.english);
-            self.prefs.save(&self.db);
-        }
-    }
 }
 
 /// Medley default: from the bar of the first lyric, `MEDLEY_BARS` long.
@@ -1425,10 +1337,19 @@ impl eframe::App for App {
         }
         if modal {
             // dialogs own the keyboard
-        } else if !self.show_settings {
+        } else if self.show_settings {
+            if ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+                self.show_settings = false;
+            }
+        } else if self.overlay == Overlay::None && (self.fx_open || self.mixer_open) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // Esc closes the floating windows before it reaches the stage
+            if self.fx_open {
+                self.fx_open = false;
+            } else {
+                self.mixer_open = false;
+            }
+        } else {
             self.handle_input(&ctx);
-        } else if ctx.input(|i| i.key_pressed(Key::F12)) {
-            self.show_settings = false;
         }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_stage(ui, true));
@@ -1463,65 +1384,24 @@ impl eframe::App for App {
             }
         }
         self.settings_ui(&ctx);
-        if let Some(p) = self.player.clone() {
-            let mut open = self.mixer_view != 0;
-            match self.mixer_view {
-                1 => crate::mixer_ui::channel_window(&ctx, &p, &mut open),
-                2 if crate::mixer_ui::group_window(&ctx, &p, &mut self.prefs.groups, &mut open) => self.prefs.save(&self.db),
-                _ => {}
-            }
-            if !open {
-                self.mixer_view = 0;
+        if self.mixer_open
+            && let Some(p) = self.player.clone()
+        {
+            let mut open = true;
+            let (gc, lc) = crate::mixer_ui::window(&ctx, &p, &mut self.prefs.groups, &mut self.prefs.locks, &mut self.mixer_tab, &mut open);
+            self.mixer_open = open;
+            if gc || lc {
+                self.prefs.save(&self.db);
             }
         }
         if self.fx_open {
             let mut open = true;
             let mut cfg = self.prefs.engine.clone();
-            let mut dev = self.prefs.audio_device.clone();
-            let action = crate::fx_ui::window(&ctx, &mut cfg, &mut dev, &self.devices, &self.ports, &self.sf_path, &mut open);
+            let changed = crate::fx_ui::effects_window(&ctx, &mut cfg, &mut self.fx_tab, &mut open);
             self.fx_open = open;
-            let now = ctx.input(|i| i.time);
-            match action {
-                crate::fx_ui::Action::None => {}
-                crate::fx_ui::Action::Rescan => {
-                    self.devices = output_devices();
-                    self.ports = midi_ports();
-                }
-                crate::fx_ui::Action::Device => {
-                    self.prefs.audio_device = dev;
-                    self.prefs.save(&self.db);
-                    self.restart_audio();
-                }
-                crate::fx_ui::Action::ReloadSoundFonts => {
-                    self.prefs.engine = cfg.clone();
-                    self.prefs.save(&self.db);
-                    match load_soundfonts(&self.sf_path, &cfg) {
-                        Ok((sfs, warn)) => {
-                            if let Some(Err(e)) = self.with_player(|p| p.configure(cfg, Some(sfs))) {
-                                self.toast(now, e);
-                            }
-                            if let Some(w) = warn {
-                                self.toast(now, w);
-                            }
-                        }
-                        Err(e) => self.toast(now, e),
-                    }
-                }
-                crate::fx_ui::Action::MidiOuts | crate::fx_ui::Action::Tweak => {
-                    let reconnect = action == crate::fx_ui::Action::MidiOuts;
-                    self.prefs.engine = cfg.clone();
-                    self.prefs.save(&self.db);
-                    let (outs, err) = if reconnect { connect_midi(&cfg) } else { (Vec::new(), None) };
-                    let r = self.with_player(|p| {
-                        if reconnect {
-                            p.set_midi_outs(outs);
-                        }
-                        p.tweak(cfg)
-                    });
-                    if let Some(e) = err.or(r.and_then(Result::err)) {
-                        self.toast(now, e);
-                    }
-                }
+            if changed {
+                let dev = self.prefs.audio_device.clone();
+                self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }
         }
         if self.now.is_some() || self.scan.is_some() {

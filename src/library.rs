@@ -215,6 +215,11 @@ pub const EXTREME_DIRS: [&str; 7] = [
     "SoundFont",
 ];
 
+/// True for an eXtreme Karaoke root (indexed from its SONG.DBF instead of a file scan).
+pub fn has_dbf(root: &Path) -> bool {
+    find_dbf(root).is_some()
+}
+
 fn find_dbf(root: &Path) -> Option<PathBuf> {
     ["SONG.DBF", "song.dbf", "Song.dbf"].iter().map(|f| root.join("Data").join(f)).find(|p| p.is_file())
 }

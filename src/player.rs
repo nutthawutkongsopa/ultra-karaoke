@@ -175,6 +175,8 @@ pub struct Player {
     pub levels: [f32; 16],
     /// Output peak, 0..1, decaying (master VU).
     pub peak: f32,
+    /// Bit per channel that has played a note in the current song.
+    pub used: u16,
     #[cfg(test)]
     sent: Vec<[u8; 4]>,
     sample_rate: f64,
@@ -217,6 +219,7 @@ impl Player {
             song: [SONG_CH; 16],
             levels: [0.0; 16],
             peak: 0.0,
+            used: 0,
             #[cfg(test)]
             sent: Vec::new(),
             sample_rate: sample_rate as f64,
@@ -319,6 +322,7 @@ impl Player {
 
     pub fn load(&mut self, midi: Midi) {
         self.stop_at = None;
+        self.used = 0;
         self.midi = Some(midi);
         self.seek(0);
         self.playing = true;
@@ -488,10 +492,6 @@ impl Player {
         [s.pan, s.reverb, s.chorus]
     }
 
-    /// The song's own patch on `ch` (before overrides), for the mixer display.
-    pub fn song_program(&self, ch: u8) -> u8 {
-        self.song[ch as usize].program
-    }
 
     /// Jump to `target`: replay every non-note event before it so programs/CCs/tempo match.
     pub fn seek(&mut self, target: u32) {
@@ -547,6 +547,7 @@ impl Player {
                     }
                     (0x80 | 0x90, _) => {
                         if cmd == 0x90 && d2 > 0 {
+                            self.used |= 1 << ch;
                             let lv = d2 as f32 / 127.0 * self.eff_vol(ch) as f32 / 127.0;
                             self.levels[c] = self.levels[c].max(lv);
                         }

@@ -25,14 +25,14 @@ pub type Param = (&'static str, f32, f32, f32);
 impl FxKind {
     pub fn name(self) -> &'static str {
         match self {
-            FxKind::Eq15 => "EQ 15 band",
-            FxKind::Eq31 => "EQ 31 band",
-            FxKind::Reverb => "Reverb",
-            FxKind::Chorus => "Chorus",
-            FxKind::Echo => "Echo",
-            FxKind::Compressor => "Compressor",
-            FxKind::Distortion => "Distortion",
-            FxKind::AutoWah => "Auto-wah",
+            FxKind::Eq15 => "อีควอไลเซอร์ 15 ช่วง",
+            FxKind::Eq31 => "อีควอไลเซอร์ 31 ช่วง",
+            FxKind::Reverb => "เสียงก้อง",
+            FxKind::Chorus => "เสียงประสาน",
+            FxKind::Echo => "เสียงสะท้อน",
+            FxKind::Compressor => "คอมเพรสเซอร์",
+            FxKind::Distortion => "เสียงแตก",
+            FxKind::AutoWah => "ออโต้วาว",
         }
     }
 
@@ -40,18 +40,18 @@ impl FxKind {
         match self {
             FxKind::Eq15 => fx::eq15_freqs().iter().map(|&f| (band_label(f), -12.0, 12.0, 0.0)).collect(),
             FxKind::Eq31 => fx::EQ31_FREQS.iter().map(|&f| (band_label(f), -12.0, 12.0, 0.0)).collect(),
-            FxKind::Reverb => vec![("Room", 0.0, 1.0, 0.6), ("Damp", 0.0, 1.0, 0.4), ("Wet", 0.0, 1.0, 0.25), ("Width", 0.0, 1.0, 1.0)],
-            FxKind::Chorus => vec![("Rate Hz", 0.05, 5.0, 0.8), ("Depth ms", 0.5, 10.0, 3.0), ("Mix", 0.0, 1.0, 0.35)],
-            FxKind::Echo => vec![("Time ms", 20.0, 2000.0, 350.0), ("Feedback", 0.0, 0.9, 0.35), ("Mix", 0.0, 1.0, 0.3)],
+            FxKind::Reverb => vec![("ขนาดห้อง", 0.0, 1.0, 0.6), ("ความทึบ", 0.0, 1.0, 0.4), ("ปริมาณก้อง", 0.0, 1.0, 0.25), ("ความกว้าง", 0.0, 1.0, 1.0)],
+            FxKind::Chorus => vec![("ความเร็ว (Hz)", 0.05, 5.0, 0.8), ("ความลึก (ms)", 0.5, 10.0, 3.0), ("ผสม", 0.0, 1.0, 0.35)],
+            FxKind::Echo => vec![("ระยะเวลา (ms)", 20.0, 2000.0, 350.0), ("ป้อนกลับ", 0.0, 0.9, 0.35), ("ผสม", 0.0, 1.0, 0.3)],
             FxKind::Compressor => vec![
-                ("Threshold dB", -60.0, 0.0, -18.0),
-                ("Ratio", 1.0, 20.0, 4.0),
-                ("Attack ms", 0.1, 200.0, 10.0),
-                ("Release ms", 5.0, 1000.0, 120.0),
-                ("Makeup dB", 0.0, 24.0, 4.0),
+                ("เริ่มกดที่ (dB)", -60.0, 0.0, -18.0),
+                ("อัตราส่วน", 1.0, 20.0, 4.0),
+                ("เข้า (ms)", 0.1, 200.0, 10.0),
+                ("ปล่อย (ms)", 5.0, 1000.0, 120.0),
+                ("ชดเชย (dB)", 0.0, 24.0, 4.0),
             ],
-            FxKind::Distortion => vec![("Drive dB", 0.0, 40.0, 18.0), ("Tone Hz", 500.0, 12000.0, 5000.0), ("Mix", 0.0, 1.0, 0.6)],
-            FxKind::AutoWah => vec![("Sensitivity", 0.5, 20.0, 4.0), ("Min Hz", 100.0, 1000.0, 300.0), ("Max Hz", 800.0, 5000.0, 2500.0), ("Mix", 0.0, 1.0, 0.7)],
+            FxKind::Distortion => vec![("ความแตก (dB)", 0.0, 40.0, 18.0), ("โทน (Hz)", 500.0, 12000.0, 5000.0), ("ผสม", 0.0, 1.0, 0.6)],
+            FxKind::AutoWah => vec![("ความไว", 0.5, 20.0, 4.0), ("ต่ำสุด (Hz)", 100.0, 1000.0, 300.0), ("สูงสุด (Hz)", 800.0, 5000.0, 2500.0), ("ผสม", 0.0, 1.0, 0.7)],
         }
     }
 

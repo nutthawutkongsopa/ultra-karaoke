@@ -13,6 +13,7 @@ mod lyrics;
 mod ncn;
 mod player;
 mod prefs;
+mod theme;
 mod update;
 
 fn main() -> eframe::Result {

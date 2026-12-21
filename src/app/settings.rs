@@ -1,0 +1,356 @@
+//! Settings window (F12): one centered window with a sidebar of task-based pages.
+//! Everything saves as soon as it changes; the only explicit action is rescanning the library.
+
+use super::*;
+use crate::fx_ui::Action;
+use crate::theme;
+use egui::RichText;
+
+pub(super) const TABS: [&str; 6] = ["คลังเพลง", "เสียงและอุปกรณ์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
+
+const SHORTCUTS: [(&str, &str); 22] = [
+    ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
+    ("← →", "ดูรายชื่อเพลงทั้งหมด หรือเลื่อนผลค้นหา"),
+    ("Tab", "เปลี่ยนโหมดค้นหา"),
+    ("Enter", "เพิ่มเพลงเข้าคิว"),
+    ("↑ ↓", "เปิดคิวเพลง"),
+    ("Delete ตอนค้นหา", "ลบเพลงออกจากคลัง"),
+    ("Insert / Delete", "ขึ้นคีย์ / ลงคีย์"),
+    ("Ctrl + ↑ ↓", "ระดับเสียง"),
+    ("Ctrl + ← →", "เทมโป"),
+    ("*", "เปิด/ปิดเสียงร้องนำ"),
+    ("Space", "รายละเอียดเพลง (ในคิวตอนเมดเลย์ = ตัดช่วง)"),
+    ("F2", "มิกเซอร์"),
+    ("F3", "เอฟเฟกต์"),
+    ("F4", "โหมดเมดเลย์"),
+    ("F5 / F6 / F7", "เล่น / พัก / หยุด"),
+    ("F8 / F9", "เพลงก่อนหน้า / เพลงถัดไป"),
+    ("F11", "เต็มจอ"),
+    ("F12", "ตั้งค่า"),
+    ("Esc", "ปิดหน้าต่างที่เปิดอยู่"),
+    ("Ctrl + S / O ในคิว", "บันทึก / เปิดรายการเล่น"),
+    ("Ctrl + M K J H L U I O P", "กลอง: กระเดื่อง สแนร์ ไฮแฮต… แครช"),
+    ("คลิกขวา", "เมนูหลัก"),
+];
+
+/// 217762 → "217,762".
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.label(label);
+    add(ui);
+    ui.end_row();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn thousands() {
+        assert_eq!((super::thousands(0), super::thousands(999), super::thousands(1000), super::thousands(217762)), ("0".into(), "999".into(), "1,000".into(), "217,762".into()));
+    }
+}
+
+impl App {
+    fn dirs_vec(&self) -> Vec<String> {
+        self.dirs.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    }
+
+    fn set_dirs(&mut self, v: Vec<String>) {
+        self.dirs = v.join("\n");
+        library::set_setting(&self.db, "song_dirs", &self.dirs);
+    }
+
+    fn page_library(&mut self, ui: &mut egui::Ui) {
+        let count = library::count(&self.db);
+        ui.label(RichText::new(format!("{} {} {}", t("ในคลังมี"), thousands(count), t("เพลง"))).size(18.0));
+        if self.scan.is_none() && self.dirs.trim() != self.scanned_dirs.trim() {
+            egui::Frame::new()
+                .fill(theme::GOLD.gamma_multiply(0.12))
+                .stroke(egui::Stroke::new(1.0, theme::GOLD.gamma_multiply(0.6)))
+                .corner_radius(8)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต")).color(theme::GOLD));
+                        if ui.button(t("สแกนเพลงตอนนี้")).clicked() {
+                            self.start_scan();
+                        }
+                    });
+                });
+        }
+
+        theme::section(ui, t("โฟลเดอร์เพลง"));
+        let dirs = self.dirs_vec();
+        let mut remove = None;
+        for (i, d) in dirs.iter().enumerate() {
+            let p = Path::new(d);
+            egui::Frame::new().fill(theme::NAVY_2).corner_radius(8).inner_margin(10).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(theme::file_name(d)).strong());
+                    if !p.is_dir() {
+                        theme::badge(ui, t("ไม่พบโฟลเดอร์"), theme::DANGER);
+                    } else if library::has_dbf(p) {
+                        theme::badge(ui, t("แบบ eXtreme · อ่านจาก SONG.DBF"), theme::OK);
+                    } else {
+                        theme::badge(ui, t("สแกนทีละไฟล์"), theme::ACCENT);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(t("เอาออก")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                });
+                ui.add(egui::Label::new(RichText::new(d).size(13.0).color(theme::MUTED)).truncate()).on_hover_text(d);
+            });
+        }
+        if dirs.is_empty() {
+            theme::help(ui, t("ยังไม่มีโฟลเดอร์เพลง กด \"เพิ่มโฟลเดอร์\" แล้วเลือกโฟลเดอร์ที่เก็บเพลงไว้"));
+        }
+        if let Some(i) = remove {
+            let mut v = dirs.clone();
+            v.remove(i);
+            self.set_dirs(v);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(t("+ เพิ่มโฟลเดอร์…")).clicked()
+                && let Some(d) = rfd::FileDialog::new().pick_folder()
+            {
+                let mut v = self.dirs_vec();
+                v.push(d.to_string_lossy().into_owned());
+                self.set_dirs(v);
+            }
+            if let Some(s) = &self.scan {
+                ui.spinner();
+                ui.label(format!("{} {} {}", t("กำลังสแกน..."), s.progress.load(Ordering::Relaxed), t("รายการ")));
+            } else if ui.button(t("สแกนเพลง")).clicked() {
+                self.start_scan();
+            }
+        });
+        theme::help(ui, t("ใส่โฟลเดอร์หลักของ eXtreme Karaoke ได้เลย (ที่มี Data/SONG.DBF) จะอ่านรายชื่อเพลงทั้งหมดในไม่กี่วินาที"));
+        theme::help(ui, t("โฟลเดอร์อื่นจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor) และ KAR ทีละไฟล์"));
+    }
+
+    fn page_sound(&mut self, ui: &mut egui::Ui) -> (Action, EngineCfg, String) {
+        theme::section(ui, t("ซาวด์ฟ้อนท์หลัก"));
+        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่ใช้เล่นเพลง เลือกแล้วใช้ได้ทันที"));
+        ui.horizontal(|ui| {
+            let missing = !Path::new(&self.sf_path).is_file();
+            let name = if self.sf_path.is_empty() { t("ยังไม่ได้เลือก").to_string() } else { theme::file_name(&self.sf_path) };
+            ui.label(RichText::new(name).strong()).on_hover_text(&self.sf_path);
+            if missing {
+                theme::badge(ui, t("ไม่พบไฟล์"), theme::DANGER);
+            }
+            if ui.button(t("เลือกไฟล์…")).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
+            {
+                self.sf_path = f.to_string_lossy().into_owned();
+                library::set_setting(&self.db, "soundfont", &self.sf_path);
+                self.restart_audio();
+            }
+        });
+        if self.devices.is_empty() && self.ports.is_empty() {
+            self.devices = output_devices();
+            self.ports = midi_ports();
+        }
+        let mut cfg = self.prefs.engine.clone();
+        let mut dev = self.prefs.audio_device.clone();
+        let a = crate::fx_ui::sound_section(ui, &mut cfg, &mut dev, &self.devices, &self.ports);
+        (a, cfg, dev)
+    }
+
+    fn page_lyrics(&mut self, ui: &mut egui::Ui) {
+        // live sample, drawn the way the stage draws a half-sung line
+        let ctx = ui.ctx().clone();
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 96.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 10.0, theme::NAVY_2);
+        let ppp = ctx.pixels_per_point();
+        let tx = self.text_tex(&ctx, "preview".into(), t("ตัวอย่างเนื้อร้อง ร้องตามได้เลย"), 44.0, w - 40.0);
+        let size = tx.size / ppp;
+        let r = Rect::from_center_size(rect.center(), size);
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(tx.unsung.id(), r, uv, Color32::WHITE);
+        let clip = Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * 0.55, r.bottom()));
+        ui.painter().with_clip_rect(clip).image(tx.sung.id(), r, uv, Color32::WHITE);
+        ui.add_space(8.0);
+
+        if self.families.is_empty() {
+            self.families = self.renderer.families();
+        }
+        egui::Grid::new("lyrics").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
+            row(ui, t("ฟอนต์"), |ui| {
+                let shown = if self.prefs.style.family.is_empty() { t("ค่าเริ่มต้นของระบบ").to_string() } else { self.prefs.style.family.clone() };
+                egui::ComboBox::from_id_salt("font").width(280.0).selected_text(shown).height(400.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.prefs.style.family, String::new(), t("ค่าเริ่มต้นของระบบ"));
+                    for f in &self.families {
+                        ui.selectable_value(&mut self.prefs.style.family, f.clone(), f);
+                    }
+                });
+            });
+            row(ui, t("ขนาดตัวอักษร"), |ui| {
+                ui.add(egui::Slider::new(&mut self.prefs.lyric_scale, 0.5..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            });
+            // one grid cell per row: a Grid makes every widget its own column
+            row(ui, t("ตัวอักษรตอนยังไม่ร้อง"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgb(&mut self.prefs.style.fill);
+                    ui.label(t("ขอบ"));
+                    ui.color_edit_button_srgb(&mut self.prefs.style.outline);
+                });
+            });
+            row(ui, t("ตัวอักษรตอนร้องแล้ว"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgb(&mut self.prefs.style.sung_fill);
+                    ui.label(t("ขอบ"));
+                    ui.color_edit_button_srgb(&mut self.prefs.style.sung_outline);
+                });
+            });
+        });
+        if ui.button(t("กลับเป็นสีเริ่มต้น")).clicked() {
+            self.prefs.style = Style { family: self.prefs.style.family.clone(), ..Style::default() };
+        }
+    }
+
+    fn page_display(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, t("ภาพพื้นหลัง"));
+        ui.horizontal(|ui| {
+            let p = &self.prefs.bg_path;
+            let shown = if p.is_empty() {
+                t("ไม่มี (ใช้สีไล่ระดับ)").to_string()
+            } else if Path::new(p).is_dir() {
+                format!("{} {}", t("สไลด์จากโฟลเดอร์"), theme::file_name(p))
+            } else {
+                theme::file_name(p)
+            };
+            ui.label(RichText::new(shown).strong()).on_hover_text(p.as_str());
+        });
+        ui.horizontal(|ui| {
+            if ui.button(t("เลือกรูป…")).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["jpg", "jpeg", "png", "JPG", "PNG"]).pick_file()
+            {
+                self.prefs.bg_path = f.to_string_lossy().into_owned();
+            }
+            if ui.button(t("เลือกโฟลเดอร์ (สไลด์)…")).clicked()
+                && let Some(d) = rfd::FileDialog::new().pick_folder()
+            {
+                self.prefs.bg_path = d.to_string_lossy().into_owned();
+            }
+            if !self.prefs.bg_path.is_empty() && ui.button(t("เอาออก")).clicked() {
+                self.prefs.bg_path.clear();
+            }
+        });
+        if Path::new(&self.prefs.bg_path).is_dir() {
+            ui.horizontal(|ui| {
+                ui.label(t("เปลี่ยนภาพทุก"));
+                ui.add(egui::Slider::new(&mut self.prefs.bg_secs, 3.0..=120.0).suffix(t(" วินาที")));
+            });
+        }
+
+        theme::section(ui, t("หน้าต่าง"));
+        ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
+        ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
+        theme::help(ui, t("เปิดหน้าต่างเนื้อร้องอีกหน้าต่าง ลากไปจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อเต็มจอ"));
+        ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
+        if self.prefs.show_vu {
+            ui.horizontal(|ui| {
+                ui.label(t("ค้างค่าสูงสุด"));
+                ui.add(egui::Slider::new(&mut self.prefs.vu_hold, 0.0..=5.0).suffix(t(" วินาที")));
+            });
+        }
+
+        theme::section(ui, t("ภาษา"));
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.prefs.english, false, "ไทย");
+            ui.radio_value(&mut self.prefs.english, true, "English");
+        });
+    }
+
+    fn page_playback(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
+        theme::help(ui, t("ถ้าปิด เพลงจบแล้วจะหยุดรอ กด F5 เพื่อเล่นเพลงถัดไป"));
+        ui.add_space(6.0);
+        egui::Grid::new("playback").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
+            row(ui, t("ซ่อนช่องค้นหาและคิวหลัง"), |ui| {
+                ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).suffix(t(" วินาที")));
+            });
+            row(ui, t("ความเร็วของเมดเลย์"), |ui| {
+                ui.add(egui::Slider::new(&mut self.prefs.medley_bpm, 60.0..=200.0).suffix(" BPM"));
+            });
+        });
+        theme::help(ui, t("โหมดเมดเลย์ (F4) เล่นทุกเพลงที่ความเร็วนี้ ต่อกันเฉพาะช่วงที่ตัดไว้"));
+    }
+
+    fn page_shortcuts(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 8.0]).show(ui, |ui| {
+            for (k, what) in SHORTCUTS {
+                ui.label(RichText::new(t(k)).strong().color(theme::GOLD));
+                ui.label(t(what));
+                ui.end_row();
+            }
+        });
+    }
+
+    pub(super) fn settings_ui(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        let before = self.prefs.clone();
+        let mut sound = None;
+        egui::Window::new(t("ตั้งค่า (F12)"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size([860.0, 560.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(180.0);
+                        for (i, name) in TABS.iter().enumerate() {
+                            let sel = self.settings_tab == i;
+                            let text = RichText::new(t(name)).size(17.0).color(if sel { Color32::WHITE } else { theme::MUTED });
+                            if ui.add_sized([180.0, 38.0], egui::Button::selectable(sel, text)).clicked() {
+                                self.settings_tab = i;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(t(TABS[self.settings_tab])).size(24.0).strong());
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
+                            0 => self.page_library(ui),
+                            1 => sound = Some(self.page_sound(ui)),
+                            2 => self.page_lyrics(ui),
+                            3 => self.page_display(ui),
+                            4 => self.page_playback(ui),
+                            _ => self.page_shortcuts(ui),
+                        });
+                    });
+                });
+            });
+        self.show_settings = open;
+        if let Some((action, cfg, dev)) = sound {
+            let now = ctx.input(|i| i.time);
+            self.apply_sound(action, cfg, dev, now);
+        }
+        if self.prefs != before {
+            if self.prefs.style != before.style || self.prefs.lyric_scale != before.lyric_scale {
+                self.tex.clear();
+            }
+            crate::i18n::set_english(self.prefs.english);
+            self.prefs.save(&self.db);
+        }
+    }
+}
