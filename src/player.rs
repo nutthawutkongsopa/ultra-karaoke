@@ -101,6 +101,10 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     Ok(m)
 }
 
+/// Synth output gain. The vendored rustysynth lets loud presets reach +4 dB (as BASSMIDI does);
+/// this pulls the whole mix back to HandyKaraoke's overall level (measured on the same song).
+const SYNTH_GAIN: f32 = 0.37;
+
 /// One mixer channel strip (HandyKaraoke channel mixer). `None` = follow the song.
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct Strip {
@@ -260,7 +264,7 @@ impl Player {
         for bus in 0..cfg.buses.len() {
             for &sf in &used {
                 let mut synth = Synthesizer::new(&self.soundfonts[sf], &SynthesizerSettings::new(sr as i32)).map_err(|e| e.to_string())?;
-                synth.set_master_volume(1.0); // overall level is applied once, after the mix
+                synth.set_master_volume(SYNTH_GAIN); // overall level is applied once, after the mix
                 slots.push(Slot { bus, sf, synth });
             }
         }
@@ -315,7 +319,7 @@ impl Player {
     fn reset_synths(&mut self) {
         for s in &mut self.slots {
             s.synth.reset();
-            s.synth.set_master_volume(1.0);
+            s.synth.set_master_volume(SYNTH_GAIN);
         }
         self.route = [[NO_SLOT; 128]; 16];
         self.all_notes_off_hw();
@@ -880,4 +884,50 @@ mod tests {
         assert_eq!((m.time_sig, m.bar_ticks()), ((4, 4), 384));
         assert!((m.initial_bpm - 120.0).abs() < 1e-9);
     }
+
+    /// Loudness reference for tuning against HandyKaraoke (BASSMIDI); run by hand:
+    /// `UK_REF_DIR=dir UK_REF_SF=file.sf2 [UK_REF_SONG=song.emk] cargo test --release reference_render -- --ignored --nocapture`.
+    /// Exports the song's SMF to `dir/song.mid` (EMK), then renders every `dir/*.mid` and prints
+    /// `name<TAB>rms_db` (60 s) and writes `dir/<name>.rust.wav`.
+    #[test]
+    #[ignore]
+    fn reference_render() {
+        let (Ok(dir), Ok(sf)) = (std::env::var("UK_REF_DIR"), std::env::var("UK_REF_SF")) else { return };
+        let dir = std::path::PathBuf::from(dir);
+        if let Ok(song) = std::env::var("UK_REF_SONG") {
+            let e = crate::emk::decode(&std::fs::read(&song).unwrap()).unwrap();
+            std::fs::write(dir.join("song.mid"), &e.midi).unwrap();
+        }
+        let sf = Arc::new(SoundFont::new(&mut std::fs::File::open(sf).unwrap()).unwrap());
+        let secs: f32 = std::env::var("UK_REF_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "mid")).collect();
+        names.sort();
+        for path in names {
+            let mut p = Player::new(vec![sf.clone()], 44100, EngineCfg::default()).unwrap();
+            p.load(parse_midi(&std::fs::read(&path).unwrap()).unwrap());
+            p.playing = true;
+            let mut buf = vec![0f32; (44100.0 * secs) as usize * 2];
+            p.fill(&mut buf, 2);
+            let rms = (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt();
+            println!("{}\t{:.2}", path.file_stem().unwrap().to_string_lossy(), 20.0 * rms.max(1e-9).log10());
+            let mut wav = Vec::new();
+            for (tag, v) in [(&b"RIFF"[..], 36 + buf.len() as u32 * 4)] {
+                wav.extend(tag);
+                wav.extend(v.to_le_bytes());
+            }
+            wav.extend(b"WAVEfmt ");
+            wav.extend(16u32.to_le_bytes());
+            wav.extend(3u16.to_le_bytes()); // float
+            wav.extend(2u16.to_le_bytes());
+            wav.extend(44100u32.to_le_bytes());
+            wav.extend((44100u32 * 8).to_le_bytes());
+            wav.extend(8u16.to_le_bytes());
+            wav.extend(32u16.to_le_bytes());
+            wav.extend(b"data");
+            wav.extend((buf.len() as u32 * 4).to_le_bytes());
+            wav.extend(buf.iter().flat_map(|x| x.to_le_bytes()));
+            std::fs::write(path.with_extension("rust.wav"), wav).unwrap();
+        }
+    }
+
 }
