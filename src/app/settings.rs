@@ -425,7 +425,7 @@ impl App {
     fn page_profiles(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
         let mut cfg = self.prefs.engine.clone();
         let before = cfg.clone();
-        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์ของตัวเอง  ·  สลับโปรไฟล์และผูกกับเพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้ผูกจะเล่นด้วยค่าเริ่มต้น"));
+        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์ของตัวเอง  ·  สลับโปรไฟล์และผูกกับเพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้ผูกจะเล่นด้วยโปรไฟล์ทั่วไป"));
         if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg) {
             library::rename_song_profile(&self.db, &from, &to);
             if let Some(n) = self.now.as_mut().filter(|n| n.profile == from) {

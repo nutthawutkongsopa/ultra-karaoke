@@ -321,7 +321,7 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 if ui.checkbox(&mut tied, t("ใช้โปรไฟล์นี้กับเพลงนี้ทุกครั้ง")).changed() {
                     *sp = if tied { active } else { String::new() };
                 }
-            } else if !sp.is_empty() && ui.button(t("กลับไปใช้ค่าเริ่มต้น")).clicked() {
+            } else if !sp.is_empty() && ui.button(t("กลับไปใช้โปรไฟล์ทั่วไป")).clicked() {
                 sp.clear();
             }
         });

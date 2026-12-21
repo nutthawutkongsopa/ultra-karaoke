@@ -192,7 +192,7 @@ impl From<ProfileIn> for Profile {
 }
 
 /// Name of the fixed first mixer profile.
-pub const DEFAULT_PROFILE: &str = "ค่าเริ่มต้น";
+pub const DEFAULT_PROFILE: &str = "ทั่วไป";
 
 /// HandyKaraoke's grouping: 26 melodic types + 16 drum pieces (`gm::INST`).
 pub fn default_groups() -> Vec<InstGroup> {
