@@ -120,6 +120,60 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
     };
 }
 
+/// Settings that only make sense on this machine's current state, never exported.
+const LOCAL_KEYS: [&str; 3] = ["last_update_check", "scanned_dirs", "settings_rev"];
+
+/// Settings + song→profile links as one JSON file (paths are kept as-is).
+pub fn export_settings(db: &Connection) -> rusqlite::Result<String> {
+    let pairs = |sql: &str| -> rusqlite::Result<serde_json::Map<String, serde_json::Value>> {
+        let mut st = db.prepare(sql)?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| r.map(|(k, v)| (k, v.into()))).collect()
+    };
+    let mut settings = pairs("SELECT k, v FROM settings ORDER BY k")?;
+    for k in LOCAL_KEYS {
+        settings.remove(k);
+    }
+    // engine as a JSON object, not an escaped string, so people and AI can read and edit it
+    if let Some(e) = settings.get("engine").and_then(|v| v.as_str()).and_then(|s| serde_json::from_str(s).ok()) {
+        settings.insert("engine".into(), e);
+    }
+    let out = serde_json::json!({
+        "app": "ultra-karaoke",
+        "version": 1,
+        "settings": settings,
+        "song_profiles": pairs("SELECT path, profile FROM song_profiles ORDER BY path")?,
+    });
+    Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
+}
+
+/// Write an exported file back. Values are stored as text; `Prefs::load` clamps them when read.
+/// Song→profile links are merged, links not in the file are kept.
+pub fn import_settings(db: &mut Connection, json: &str) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if v["app"] != "ultra-karaoke" {
+        return Err("not an Ultra Karaoke settings file".into());
+    }
+    let map = |key: &str| v[key].as_object().cloned().unwrap_or_default();
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    for (k, val) in map("settings") {
+        let s = match val {
+            serde_json::Value::String(s) => s,
+            serde_json::Value::Object(_) => val.to_string(), // engine
+            _ => continue,
+        };
+        if !LOCAL_KEYS.contains(&k.as_str()) {
+            tx.execute("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", [&k, &s]).map_err(|e| e.to_string())?;
+        }
+    }
+    for (path, val) in map("song_profiles") {
+        if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+            tx.execute("INSERT OR REPLACE INTO song_profiles (path, profile) VALUES (?, ?)", [&path, s]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub fn count(db: &Connection) -> usize {
     db.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
 }
@@ -404,6 +458,23 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_roundtrip() {
+        let db = open(Path::new(":memory:")).unwrap();
+        set_setting(&db, "lyric_lines", "1");
+        set_setting(&db, "scanned_dirs", "/x");
+        set_song_profile(&db, "/a.emk", "ลูกทุ่ง");
+        let json = export_settings(&db).unwrap();
+        assert!(!json.contains("scanned_dirs"));
+        let mut other = open(Path::new(":memory:")).unwrap();
+        set_song_profile(&other, "/b.emk", "สากล");
+        import_settings(&mut other, &json).unwrap();
+        assert_eq!(get_setting(&other, "lyric_lines"), "1");
+        assert_eq!((song_profile(&other, "/a.emk").as_str(), song_profile(&other, "/b.emk").as_str()), ("ลูกทุ่ง", "สากล"));
+        assert!(import_settings(&mut other, "{\"settings\":{}}").is_err());
+        assert!(import_settings(&mut other, "not json").is_err());
+    }
 
     #[test]
     fn song_profiles() {

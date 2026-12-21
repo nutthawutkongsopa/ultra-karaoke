@@ -114,6 +114,9 @@ pub struct App {
     /// Effects tab: 0 master, 1 buses.
     fx_tab: u8,
     settings_tab: usize,
+    /// last `settings_rev` seen; the CLI bumps it, and the app then reloads its settings
+    settings_rev: String,
+    settings_rev_checked: f64,
     /// Song folders as of the last scan (to flag an out-of-date library).
     scanned_dirs: String,
     /// Master VU peak-hold: (level, time it was set).
@@ -378,6 +381,8 @@ impl App {
             mixer_tab: 0,
             fx_tab: 0,
             settings_tab: 0,
+            settings_rev: String::new(),
+            settings_rev_checked: 0.0,
             scanned_dirs: String::new(),
             vu_hold: (0.0, 0.0),
             fx_open: false,
@@ -398,6 +403,7 @@ impl App {
             icons: Default::default(),
             group_sel: 0,
         };
+        app.settings_rev = library::get_setting(&app.db, "settings_rev");
         app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
         if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
             app.scanned_dirs = app.dirs.clone(); // libraries scanned before this setting existed
@@ -1549,6 +1555,14 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
             self.on_top_applied = Some(self.prefs.on_top);
         }
+        if now - self.settings_rev_checked >= 1.0 {
+            self.settings_rev_checked = now;
+            if library::get_setting(&self.db, "settings_rev") != self.settings_rev {
+                self.reload_settings();
+                self.toast(now, t("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง"));
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {

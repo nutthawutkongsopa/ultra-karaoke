@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod cli;
 mod dbf;
 mod i18n;
 mod icons;
@@ -18,6 +19,9 @@ mod theme;
 mod update;
 
 fn main() -> eframe::Result {
+    if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ultra Karaoke")

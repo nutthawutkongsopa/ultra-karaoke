@@ -85,7 +85,7 @@ fn hex(c: [u8; 3]) -> String {
 }
 
 fn unhex(s: &str) -> Option<[u8; 3]> {
-    let s = s.strip_prefix('#')?;
+    let s = s.strip_prefix('#').unwrap_or(s);
     let v = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6)?;
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }

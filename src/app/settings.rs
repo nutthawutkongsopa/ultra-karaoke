@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 8] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 9] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 23] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -587,6 +587,56 @@ impl App {
         theme::help(ui, format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION).as_str());
     }
 
+    fn page_backup(&mut self, ui: &mut egui::Ui) {
+        let now = ui.ctx().input(|i| i.time);
+        theme::help(ui, t("ไฟล์ตั้งค่ามีโปรไฟล์มิกเซอร์ การตั้งค่าทุกหน้า และโปรไฟล์ที่ผูกกับเพลง ใช้สำรองไว้หรือย้ายไปเครื่องอื่น"));
+        theme::help(ui, t("ตำแหน่งไฟล์ (โฟลเดอร์เพลง ซาวด์ฟ้อนท์ รูปพื้นหลัง) ใช้ตามเดิม ถ้าเครื่องใหม่เก็บไว้ที่อื่นต้องเลือกใหม่"));
+        ui.add_space(8.0);
+        theme::section(ui, t("ส่งออก"));
+        if self.settings_dirty() {
+            theme::badge(ui, t("จะส่งออกเฉพาะค่าที่บันทึกแล้ว"), theme::GOLD);
+        }
+        if ui.button(t("ส่งออกการตั้งค่า…")).clicked()
+            && let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name("ultra-karaoke-settings.json").save_file()
+        {
+            let res = library::export_settings(&self.db).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&f, j).map_err(|e| e.to_string()));
+            match res {
+                Ok(()) => self.toast(now, t("ส่งออกการตั้งค่าแล้ว")),
+                Err(e) => self.toast(now, format!("{}: {e}", t("ส่งออกไม่สำเร็จ"))),
+            }
+        }
+        theme::section(ui, t("นำเข้า"));
+        theme::help(ui, t("ค่าในไฟล์จะแทนที่การตั้งค่าปัจจุบันทันที รวมถึงค่าที่ยังไม่บันทึก"));
+        if ui.button(t("นำเข้าการตั้งค่า…")).clicked()
+            && let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
+        {
+            let res = std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|j| library::import_settings(&mut self.db, &j));
+            match res {
+                Ok(()) => {
+                    self.reload_settings();
+                    self.toast(now, t("นำเข้าการตั้งค่าแล้ว"));
+                }
+                Err(e) => self.toast(now, format!("{}: {e}", t("นำเข้าไม่สำเร็จ"))),
+            }
+        }
+    }
+
+    /// Re-read everything from the database (after an import); restarting audio also reconnects MIDI in.
+    pub(super) fn reload_settings(&mut self) {
+        self.prefs = Prefs::load(&self.db);
+        crate::i18n::set_english(self.prefs.english);
+        self.tex.clear();
+        for (k, field) in [("song_dirs", &mut self.dirs), ("soundfont", &mut self.sf_path)] {
+            let v = library::get_setting(&self.db, k);
+            if !v.is_empty() {
+                *field = v;
+            }
+        }
+        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+        self.settings_rev = library::get_setting(&self.db, "settings_rev");
+        self.restart_audio();
+    }
+
     fn page_shortcuts(&mut self, ui: &mut egui::Ui) {
         egui::Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 8.0]).show(ui, |ui| {
             for (k, what) in SHORTCUTS {
@@ -716,6 +766,7 @@ impl App {
                             4 => self.page_lyrics(ui),
                             5 => self.page_display(ui),
                             6 => self.page_playback(ui),
+                            7 => self.page_backup(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });
