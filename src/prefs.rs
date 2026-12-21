@@ -30,6 +30,8 @@ pub struct Prefs {
     pub engine: EngineCfg,
     /// Output device name ("" = system default).
     pub audio_device: String,
+    /// Mirror the stage in a second window (for a second monitor / projector).
+    pub second_screen: bool,
 }
 
 impl Default for Prefs {
@@ -50,6 +52,7 @@ impl Default for Prefs {
             vu_hold: 1.5,
             engine: EngineCfg::default(),
             audio_device: String::new(),
+            second_screen: false,
         }
     }
 }
@@ -102,6 +105,7 @@ impl Prefs {
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
             engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
             audio_device: g("audio_device"),
+            second_screen: flag("second_screen", d.second_screen),
         }
     }
 
@@ -129,6 +133,7 @@ impl Prefs {
             ("vu_hold", self.vu_hold.to_string()),
             ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
+            ("second_screen", b(self.second_screen).to_string()),
         ] {
             set_setting(db, k, &v);
         }

@@ -1,6 +1,6 @@
 [package]
 name = "ultra-karaoke"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
 description = "MIDI karaoke player (EMK, NCN, KAR) with Thai lyrics"
 edition = "2024"
@@ -20,3 +20,4 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustysynth = "1.3.8"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+ureq = "3.6.0"

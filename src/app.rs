@@ -110,6 +110,15 @@ pub struct App {
     fx_open: bool,
     devices: Vec<String>,
     ports: Vec<String>,
+    /// Delete-song dialog: (song, also delete its files).
+    delete_confirm: Option<(Song, bool)>,
+    confirm_exit: bool,
+    allow_close: bool,
+    about_open: bool,
+    update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Check, String>>>,
+    update_offer: Option<(String, String)>,
+    /// The second-screen window was raised once since it opened.
+    second_raised: bool,
 }
 
 fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
@@ -320,6 +329,13 @@ impl App {
             fx_open: false,
             devices: Vec::new(),
             ports: Vec::new(),
+            delete_confirm: None,
+            confirm_exit: false,
+            allow_close: false,
+            about_open: false,
+            update_rx: None,
+            update_offer: None,
+            second_raised: false,
         };
         app.restart_audio();
         // files given on the command line (or "open with") are queued straight away
@@ -670,7 +686,12 @@ impl App {
                 self.sel = self.sel.saturating_sub(1);
                 self.pre_key = 0;
             }
-            (Key::Delete, Overlay::Search | Overlay::None) => self.change_key(-1, now),
+            (Key::Delete, Overlay::Search) => {
+                if let Some(s) = self.results.get(self.sel).cloned() {
+                    self.delete_confirm = Some((s, false));
+                }
+            }
+            (Key::Delete, Overlay::None) => self.change_key(-1, now),
             (Key::Tab, Overlay::Search) => {
                 self.mode = self.mode.next();
                 self.research();
@@ -716,6 +737,156 @@ impl App {
                 self.play_next();
             }
             _ => {}
+        }
+    }
+
+    fn toggle_fullscreen(ctx: &egui::Context) {
+        let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
+    }
+
+    fn check_updates(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::check());
+        });
+        self.update_rx = Some(rx);
+    }
+
+    /// Right-click menu, mirroring HandyKaraoke's main menu.
+    fn menu(&mut self, ui: &mut egui::Ui, now: f64) {
+        let ctx = ui.ctx().clone();
+        if ui.button(format!("{}  F12", t("ตั้งค่า…"))).clicked() {
+            self.show_settings = true;
+            ui.close();
+        }
+        if ui.button(format!("{}  F2", t("มิกเซอร์…"))).clicked() {
+            self.mixer_view = 1;
+            ui.close();
+        }
+        if ui.button(format!("{}  F3", t("เอฟเฟกต์และการต่อเสียง…"))).clicked() {
+            self.fx_open = true;
+            self.devices = output_devices();
+            self.ports = midi_ports();
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(t("เปิดรายการเล่น…")).clicked() {
+            ui.close();
+            self.pick_playlist(now);
+        }
+        if ui.button(t("บันทึกรายการเล่น…")).clicked() {
+            ui.close();
+            self.save_playlist(now);
+        }
+        ui.separator();
+        let mut changed = ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ")).changed();
+        if ui.button(format!("{}  F11", t("เต็มหน้าจอ (ย่อ/ขยาย)"))).clicked() {
+            Self::toggle_fullscreen(&ctx);
+            ui.close();
+        }
+        changed |= ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา")).changed();
+        ui.menu_button(t("ภาษา"), |ui| {
+            changed |= ui.radio_value(&mut self.prefs.english, false, "ไทย").changed();
+            changed |= ui.radio_value(&mut self.prefs.english, true, "English").changed();
+        });
+        if changed {
+            crate::i18n::set_english(self.prefs.english);
+            self.prefs.save(&self.db);
+        }
+        ui.separator();
+        if ui.button(t("ตรวจสอบอัปเดต…")).clicked() {
+            self.check_updates();
+            self.toast(now, t("กำลังตรวจสอบอัปเดต…"));
+            ui.close();
+        }
+        if ui.button(t("เกี่ยวกับ…")).clicked() {
+            self.about_open = true;
+            ui.close();
+        }
+        if ui.button(t("ออกจากโปรแกรม")).clicked() {
+            ui.close();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Modal dialogs: delete song, exit, about, update available.
+    fn dialogs(&mut self, ctx: &egui::Context, now: f64) {
+        if let Some((song, files)) = &mut self.delete_confirm {
+            let (mut go, mut cancel) = (false, false);
+            egui::Modal::new(egui::Id::unique("delete")).show(ctx, |ui| {
+                ui.heading(t("ลบเพลงออกจากคลัง?"));
+                ui.label(format!("{}  {}  —  {}", song.code, song.title, song.artist));
+                ui.checkbox(files, t("ลบไฟล์เพลงออกจากที่เก็บด้วย"));
+                ui.horizontal(|ui| {
+                    go = ui.button(t("ลบ")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                    cancel = ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                });
+            });
+            if go {
+                let (song, files) = self.delete_confirm.take().unwrap();
+                let msg = match library::delete_song(&self.db, &song, files) {
+                    Ok(()) => format!("{}: {} {}", t("ลบแล้ว"), song.code, song.title),
+                    Err(e) => format!("{}: {e}", t("ลบไม่สำเร็จ")),
+                };
+                self.toast(now, msg);
+                self.research();
+                self.overlay_until = now + self.prefs.overlay_secs;
+            } else if cancel {
+                self.delete_confirm = None;
+            }
+        }
+        if self.confirm_exit {
+            egui::Modal::new(egui::Id::unique("exit")).show(ctx, |ui| {
+                ui.heading(t("ท่านต้องการออกจากโปรแกรม?"));
+                ui.horizontal(|ui| {
+                    if ui.button(t("ออก")).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.confirm_exit = false;
+                    }
+                });
+            });
+        }
+        if self.about_open {
+            let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
+                ui.heading(format!("Ultra Karaoke {}", crate::update::VERSION));
+                ui.label(t("โปรแกรมคาราโอเกะ MIDI (EMK, NCN, KAR) สำหรับ Linux และ Windows"));
+                ui.label("MIT License");
+                ui.small("egui · rustysynth · cosmic-text · cpal · midir · rusqlite · EMK format notes: RustyKaraoke/karalib");
+                ui.hyperlink(crate::update::releases_page());
+                ui.button(t("ปิด")).clicked()
+            });
+            if r.inner || r.should_close() {
+                self.about_open = false;
+            }
+        }
+        if let Some(rx) = &self.update_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.update_rx = None;
+            match r {
+                Ok(crate::update::Check::UpToDate) => self.toast(now, format!("{} ({})", t("เป็นรุ่นล่าสุดแล้ว"), crate::update::VERSION)),
+                Ok(crate::update::Check::Newer { tag, url }) => self.update_offer = Some((tag, url)),
+                Err(e) => self.toast(now, format!("{}: {e}", t("ตรวจสอบอัปเดตไม่ได้"))),
+            }
+        }
+        if let Some((tag, url)) = self.update_offer.clone() {
+            egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
+                ui.heading(format!("{} {tag}", t("มีรุ่นใหม่")));
+                ui.label(format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION));
+                ui.horizontal(|ui| {
+                    if ui.button(t("เปิดหน้าดาวน์โหลด")).clicked() {
+                        crate::update::open_url(&url);
+                        self.update_offer = None;
+                    }
+                    if ui.button(t("ภายหลัง")).clicked() {
+                        self.update_offer = None;
+                    }
+                });
+            });
         }
     }
 
@@ -777,12 +948,17 @@ impl App {
         true
     }
 
-    fn draw_stage(&mut self, ui: &mut egui::Ui) {
+    /// The stage. `main` = the control window; the second screen shows the stage only.
+    fn draw_stage(&mut self, ui: &mut egui::Ui, main: bool) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
         let painter = ui.painter_at(rect);
         let now_t = ctx.input(|i| i.time);
         let ppp = ctx.pixels_per_point();
+        if main {
+            // right-click menu (HandyKaraoke's main menu); registered first so the seek bar stays on top
+            ui.interact(rect, ui.scope_id().with("stage"), egui::Sense::click()).context_menu(|ui| self.menu(ui, now_t));
+        }
 
         if !self.draw_background(&ctx, &painter, rect, now_t) {
             let mut mesh = egui::Mesh::default();
@@ -817,6 +993,7 @@ impl App {
             .unwrap_or((0, false, 0, 1.0, 0.0, 0.0, 96, 120.0, (4, 4), (0, 0), None));
 
         // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
+        if main {
         let mut status = format!(
             "{} {transpose:+}   {} {:.0}%   {} {}   {} {:.0}",
             t("คีย์"),
@@ -842,17 +1019,20 @@ impl App {
             let r = Rect::from_min_size(rect.right_top() + Vec2::new(-280.0, 46.0), Vec2::new(260.0, 8.0));
             crate::mixer_ui::led(&painter, r, peak, (self.prefs.vu_hold > 0.0).then_some(self.vu_hold.0), false);
         }
+        }
 
         let Some(now) = &self.now else {
             let n = library::count(&self.db);
             painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
             painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
                 t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย"), FontId::proportional(28.0), Color32::WHITE);
-            painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
-                format!("{n} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}",
-                    t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า")),
-                FontId::proportional(18.0), Color32::from_gray(170));
-            self.draw_overlays(ui, rect, now_t);
+            if main {
+                painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
+                    format!("{n} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
+                        t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวา = เมนู")),
+                    FontId::proportional(18.0), Color32::from_gray(170));
+                self.draw_overlays(ui, rect, now_t);
+            }
             return;
         };
         let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(u32::MAX, Line::start));
@@ -931,6 +1111,9 @@ impl App {
             }
         }
 
+        if !main {
+            return;
+        }
         // progress (click to seek) + time; in a medley the bar shows the cut
         let bar_r = Rect::from_min_max(Pos2::new(rect.left() + 24.0, rect.bottom() - 26.0), Pos2::new(rect.right() - 140.0, rect.bottom() - 20.0));
         let frac = if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -1136,6 +1319,7 @@ impl App {
             });
             ui.add(egui::Slider::new(&mut self.prefs.bg_secs, 3.0..=120.0).text(t("เปลี่ยนภาพทุก (วินาที)")));
             ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
+            ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ (ลากหน้าต่างที่สองไปจอที่ต้องการ แล้วดับเบิลคลิกเพื่อเต็มจอ)"));
             ui.horizontal(|ui| {
                 ui.label(t("ภาษา"));
                 ui.radio_value(&mut self.prefs.english, false, "ไทย");
@@ -1234,13 +1418,50 @@ impl eframe::App for App {
                 self.stop();
             }
         }
-        if !self.show_settings {
+        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.about_open || self.update_offer.is_some();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_exit = true;
+        }
+        if modal {
+            // dialogs own the keyboard
+        } else if !self.show_settings {
             self.handle_input(&ctx);
         } else if ctx.input(|i| i.key_pressed(Key::F12)) {
             self.show_settings = false;
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_stage(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_stage(ui, true));
+        self.dialogs(&ctx, now);
+        if self.prefs.second_screen {
+            let mut close = false;
+            let id = egui::ViewportId::from_hash_of("second-screen");
+            if !self.second_raised {
+                // new windows may open behind the main one (focus-stealing prevention)
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+                self.second_raised = true;
+            }
+            ctx.show_viewport_immediate(
+                id,
+                egui::ViewportBuilder::default().with_title("Ultra Karaoke — 2").with_inner_size([960.0, 540.0]),
+                |ui, _| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                        self.draw_stage(ui, false);
+                        // F11 or double-click: fullscreen on whatever monitor this window sits on
+                        let dbl = ui.interact(ui.max_rect(), ui.scope_id().with("s2"), egui::Sense::click()).double_clicked();
+                        if dbl || ui.input(|i| i.key_pressed(Key::F11)) {
+                            Self::toggle_fullscreen(ui.ctx());
+                        }
+                    });
+                    close = ui.input(|i| i.viewport().close_requested());
+                },
+            );
+            if close {
+                self.second_raised = false;
+                self.prefs.second_screen = false;
+                self.prefs.save(&self.db);
+            }
+        }
         self.settings_ui(&ctx);
         if let Some(p) = self.player.clone() {
             let mut open = self.mixer_view != 0;

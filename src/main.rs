@@ -13,6 +13,7 @@ mod lyrics;
 mod ncn;
 mod player;
 mod prefs;
+mod update;
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {

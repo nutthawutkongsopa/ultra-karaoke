@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -27,3 +30,7 @@ jobs:
         with:
           name: ultra-karaoke-${{ runner.os }}
           path: target/release/${{ matrix.bin }}
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/${{ matrix.bin }}

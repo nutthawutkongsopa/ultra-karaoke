@@ -283,6 +283,24 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
     Ok(n)
 }
 
+/// Remove a song from the library; with `files`, also delete it from disk (NCN: .mid/.lyr/.cur).
+pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), String> {
+    db.execute("DELETE FROM songs WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
+    if !files {
+        return Ok(());
+    }
+    let p = Path::new(&song.path);
+    let mut paths = vec![p.to_path_buf()];
+    if song.kind == "NCN" {
+        paths.extend(lyr_path(p));
+        paths.extend(cur_path(p));
+    }
+    for f in paths {
+        std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
 const PLAYLIST_HEADER: &str = "#ULTRA-KARAOKE-PLAYLIST 1";
 
 /// Playlist file: header line, then one tab-separated song per line.
@@ -386,6 +404,12 @@ mod tests {
         assert_eq!(search(&db, "ใคร", Mode::All, 10)[0].kind, "EMK");
         assert!(lyr_path(&root.join("NCN/Song/A/00042.mid")).is_some());
         assert_eq!(search(&db, "", Mode::All, 10).len(), 2);
+        // delete from the library only, then with its files
+        let ncn = search(&db, "00042", Mode::Code, 1).pop().unwrap();
+        delete_song(&db, &ncn, false).unwrap();
+        assert!(search(&db, "00042", Mode::Code, 1).is_empty() && Path::new(&ncn.path).exists());
+        delete_song(&db, &ncn, true).unwrap();
+        assert!(!Path::new(&ncn.path).exists() && !root.join("NCN/Lyrics/A/00042.lyr").exists() && !root.join("NCN/Cursor/A/00042.cur").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
