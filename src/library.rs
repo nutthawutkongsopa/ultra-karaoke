@@ -82,12 +82,9 @@ pub fn count(db: &Connection) -> usize {
     db.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
 }
 
-/// `All`: code prefix or title/artist substring. Empty query lists nothing.
+/// `All`: code prefix or title/artist substring. Empty query browses everything (by code).
 pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
     let q = q.trim();
-    if q.is_empty() {
-        return Vec::new();
-    }
     let like = format!("%{}%", q.replace(['%', '_'], ""));
     let prefix = format!("{}%", q.replace(['%', '_'], ""));
     let filter = match mode {
@@ -275,6 +272,7 @@ mod tests {
         assert!(search(&db, "ใคร", Mode::Code, 10).is_empty());
         assert_eq!(search(&db, "ใคร", Mode::All, 10)[0].kind, "EMK");
         assert!(lyr_path(&root.join("NCN/Song/A/00042.mid")).is_some());
+        assert_eq!(search(&db, "", Mode::All, 10).len(), 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

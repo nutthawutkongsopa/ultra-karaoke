@@ -384,6 +384,13 @@ impl App {
                 }
             }
             (Key::Insert, _) => self.change_key(1, t),
+            // ←/→ with nothing open: browse the whole library
+            (Key::ArrowLeft | Key::ArrowRight, Overlay::None) => {
+                self.query.clear();
+                self.overlay = Overlay::Search;
+                self.research();
+                self.overlay_until = t + OVERLAY_SECS;
+            }
             // search
             (Key::ArrowRight, Overlay::Search) => {
                 self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
@@ -508,7 +515,7 @@ impl App {
             painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
                 "พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย", FontId::proportional(28.0), Color32::WHITE);
             painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
-                format!("{n} เพลงในคลัง   ·   ↑↓ คิวเพลง   ·   F11 เต็มจอ   ·   F12 ตั้งค่า"),
+                format!("{n} เพลงในคลัง   ·   ←→ ดูรายชื่อเพลง   ·   ↑↓ คิวเพลง   ·   F11 เต็มจอ   ·   F12 ตั้งค่า"),
                 FontId::proportional(18.0), Color32::from_gray(170));
             self.draw_overlays(ui, rect, t);
             return;
@@ -698,7 +705,11 @@ impl eframe::App for App {
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {
-                Ok(Ok(n)) => format!("สแกนเสร็จ: {n} เพลง"),
+                Ok(Ok(n)) => format!(
+                    "สแกนเสร็จ: ได้ {n} เพลง จาก {} ไฟล์{}",
+                    s.progress.load(Ordering::Relaxed),
+                    if n == 0 { " (ไม่มีไฟล์ไหนเป็นเพลงที่สมบูรณ์)" } else { "" }
+                ),
                 Ok(Err(e)) => format!("สแกนไม่สำเร็จ: {e}"),
                 Err(_) => "สแกนไม่สำเร็จ".into(),
             };
