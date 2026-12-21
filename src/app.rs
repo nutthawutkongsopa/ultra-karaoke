@@ -1548,10 +1548,15 @@ impl eframe::App for App {
             if ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.show_settings = false;
             }
-        } else if self.overlay == Overlay::None && (self.fx_open || self.mixer_open) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        } else if self.overlay == Overlay::None
+            && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
             // Esc closes the floating windows before it reaches the stage
             if self.fx_open {
                 self.fx_open = false;
+            } else if self.synth_open && !self.prefs.synth_separate {
+                self.synth_open = false;
             } else {
                 self.mixer_open = false;
             }
@@ -1600,21 +1605,45 @@ impl eframe::App for App {
             }
             self.mixer_open = open;
         }
-        // synth mixer: its own OS window (like HandyKaraoke's), so it can be large or on another screen
+        // synth mixer: its own OS window (like HandyKaraoke's) or a window inside the stage, per prefs
         if self.synth_open
             && let Some(p) = self.player.clone()
         {
             let mut cfg = self.prefs.engine.clone();
             let mut close = false;
+            let mut separate = self.prefs.synth_separate;
             let icons = &mut self.icons;
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("synth-mixer"),
-                egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 560.0]),
-                |ui, _| {
-                    egui::CentralPanel::default().show(ui, |ui| crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons));
-                    close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
-                },
-            );
+            let mut body = |ui: &mut egui::Ui, separate: &mut bool| {
+                ui.horizontal(|ui| {
+                    let label = if *separate { t("รวมเข้าหน้าต่างหลัก") } else { t("แยกเป็นหน้าต่างใหม่") };
+                    if ui.button(label).clicked() {
+                        *separate = !*separate;
+                    }
+                });
+                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons);
+            };
+            if separate {
+                ctx.show_viewport_immediate(
+                    egui::ViewportId::from_hash_of("synth-mixer"),
+                    egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 560.0]),
+                    |ui, _| {
+                        egui::CentralPanel::default().show(ui, |ui| body(ui, &mut separate));
+                        close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
+                    },
+                );
+            } else {
+                let mut open = true;
+                egui::Window::new(t("ซินธ์มิกเซอร์"))
+                    .open(&mut open)
+                    .default_size([1200.0, 520.0])
+                    .resizable(true)
+                    .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut separate)));
+                close = !open;
+            }
+            if separate != self.prefs.synth_separate {
+                self.prefs.synth_separate = separate;
+                self.prefs.save(&self.db);
+            }
             if close {
                 self.synth_open = false;
             }

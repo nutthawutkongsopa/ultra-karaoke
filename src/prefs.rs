@@ -39,6 +39,8 @@ pub struct Prefs {
     pub keep_played: bool,
     /// Check GitHub for a new release every N hours (0 = only when asked).
     pub update_hours: u32,
+    /// Synth mixer in its own OS window (else a window inside the stage).
+    pub synth_separate: bool,
 }
 
 impl Default for Prefs {
@@ -64,6 +66,7 @@ impl Default for Prefs {
             latency_ms: 0,
             keep_played: false,
             update_hours: 0,
+            synth_separate: true,
         }
     }
 }
@@ -117,6 +120,7 @@ impl Prefs {
             latency_ms: num("latency_ms", 0.0).clamp(0.0, 500.0) as u32,
             keep_played: flag("keep_played", d.keep_played),
             update_hours: num("update_hours", 0.0).clamp(0.0, 720.0) as u32,
+            synth_separate: flag("synth_separate", d.synth_separate),
         }
     }
 
@@ -149,6 +153,7 @@ impl Prefs {
             ("latency_ms", self.latency_ms.to_string()),
             ("keep_played", b(self.keep_played).to_string()),
             ("update_hours", self.update_hours.to_string()),
+            ("synth_separate", b(self.synth_separate).to_string()),
             ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
             set_setting(db, k, &v);
@@ -177,6 +182,7 @@ mod tests {
         p.keep_played = true;
         p.update_hours = 24;
         p.show_vu = false;
+        p.synth_separate = false;
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());
         p.audio_device = "USB Audio".into();

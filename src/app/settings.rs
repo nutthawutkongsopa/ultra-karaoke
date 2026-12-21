@@ -457,6 +457,8 @@ impl App {
         ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
         ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
         theme::help(ui, t("เปิดหน้าต่างเนื้อร้องอีกหน้าต่าง ลากไปจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อเต็มจอ"));
+        ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
+        theme::help(ui, t("เปิดซินธ์มิกเซอร์ (F10) เป็นหน้าต่างของตัวเอง ขยายหรือลากไปจออื่นได้ ถ้าไม่เลือกจะลอยอยู่ในหน้าต่างหลัก"));
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
         if self.prefs.show_vu {
