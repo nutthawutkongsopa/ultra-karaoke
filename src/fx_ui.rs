@@ -216,6 +216,17 @@ pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String
             });
         };
         theme::section(ui, t("เครื่องดนตรีไหนใช้ซาวด์ฟ้อนท์ไหน"));
+        ui.horizontal(|ui| {
+            ui.label(t("กำลังแก้ชุด"));
+            let mut p = cfg.sf_preset;
+            egui::ComboBox::from_id_salt("sfpreset").selected_text(format!("{p}. {}", t(gm::SF_PRESETS[p]))).show_ui(ui, |ui| {
+                for (i, n) in gm::SF_PRESETS.iter().enumerate() {
+                    ui.selectable_value(&mut p, i, format!("{i}. {}", t(n)));
+                }
+            });
+            cfg.set_sf_preset(p);
+        });
+        theme::help(ui, t("ชุดนี้คือชุดที่เลือกไว้ในซินธ์มิกเซอร์ (F2) ด้วย"));
         egui::Grid::new("sfmap").num_columns(4).spacing([18.0, 6.0]).show(ui, |ui| {
             ui.label(t("กลอง (ช่อง 10)"));
             let mut v = cfg.sf_map[128].min((n - 1) as u8);

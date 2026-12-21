@@ -167,14 +167,16 @@ pub struct Player {
     midi_outs: Vec<(String, midir::MidiOutputConnection)>,
     volume: f32,
     pub strips: [Strip; 16],
-    /// Per instrument-family gain (`gm::GROUPS`).
-    pub groups: [f32; 17],
     pub locks: Locks,
     /// Channel the melody lock applies to (the song's vocal/guide channel).
     pub melody_ch: u8,
     song: [SongCh; 16],
     /// Note activity per channel, 0..1, decaying (channel VU).
     pub levels: [f32; 16],
+    /// Note activity per synth-mixer instrument (`gm::INST`), 0..1, decaying.
+    pub inst_levels: [f32; 42],
+    /// Output peak per bus, 0..1, decaying.
+    pub bus_peaks: Vec<f32>,
     /// Output peak, 0..1, decaying (master VU).
     pub peak: f32,
     /// Bit per channel that has played a note in the current song.
@@ -215,11 +217,12 @@ impl Player {
             midi_outs: Vec::new(),
             volume: 1.0,
             strips: [Strip::default(); 16],
-            groups: [1.0; 17],
             locks: Locks::default(),
             melody_ch: 8,
             song: [SONG_CH; 16],
             levels: [0.0; 16],
+            inst_levels: [0.0; 42],
+            bus_peaks: Vec::new(),
             peak: 0.0,
             used: 0,
             #[cfg(test)]
@@ -270,6 +273,7 @@ impl Player {
             .collect();
         self.master_fx = cfg.master.iter().map(|f| FxState::new(f.kind, sr)).collect();
         self.slots = slots;
+        self.bus_peaks = vec![0.0; cfg.buses.len()];
         self.cfg = cfg;
         self.route = [[NO_SLOT; 128]; 16];
         let t = self.tick();
@@ -287,6 +291,7 @@ impl Player {
             && cfg.midi_out == self.cfg.midi_out;
         if same_shape {
             self.cfg = cfg;
+            self.apply_all(); // synth-mixer gains/mutes act through each channel's CC7
             Ok(())
         } else {
             self.configure(cfg, None)
@@ -316,8 +321,8 @@ impl Player {
         self.all_notes_off_hw();
     }
 
-    fn slot_for(&self, ch: u8) -> usize {
-        let bus = self.cfg.bus_of(ch);
+    fn slot_for(&self, ch: u8, inst: usize) -> usize {
+        let bus = self.cfg.bus_for(ch, inst);
         let sf = self.cfg.sf_of(ch, self.program(ch), self.soundfonts.len());
         self.slots.iter().position(|s| s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
     }
@@ -419,6 +424,16 @@ impl Player {
     }
 
     fn send(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
+        // synth mixer: drum pieces share channel 10, so their level is the note's velocity
+        let d2 = if cmd == 0x90 && d2 > 0 && ch == DRUMS {
+            let g = self.cfg.inst_gain(crate::gm::inst_of_drum(d1));
+            if g <= 0.0 {
+                return; // muted / another strip soloed
+            }
+            (d2 as f32 * g).round().clamp(1.0, 127.0) as u8
+        } else {
+            d2
+        };
         #[cfg(test)]
         self.sent.push([ch, cmd, d1, d2]);
         let c = ch as usize;
@@ -431,7 +446,10 @@ impl Player {
         }
         match cmd {
             0x90 if d2 > 0 => {
-                let s = self.slot_for(ch);
+                let inst = if ch == DRUMS { crate::gm::inst_of_drum(d1) } else { crate::gm::inst_of_program(self.program(ch)) };
+                let lv = d2 as f32 / 127.0 * if ch == DRUMS { 1.0 } else { self.eff_vol(ch) as f32 / 127.0 };
+                self.inst_levels[inst] = self.inst_levels[inst].max(lv);
+                let s = self.slot_for(ch, inst);
                 self.route[c][d1 as usize & 127] = s as u8;
                 self.slots[s].synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
             }
@@ -476,7 +494,8 @@ impl Player {
         if !self.audible(ch as usize) {
             return 0;
         }
-        let g = self.groups[crate::gm::group_of(ch, self.program(ch))];
+        // melodic synth-mixer strips scale the channel; drum pieces are scaled per note in `send`
+        let g = if ch == DRUMS { 1.0 } else { self.cfg.inst_gain(crate::gm::inst_of_program(self.program(ch))) };
         (self.song[ch as usize].vol as f32 * self.strips[ch as usize].vol * g).round().clamp(0.0, 127.0) as u8
     }
 
@@ -594,7 +613,7 @@ impl Player {
         self.pos = 0;
         // meters fall 20 dB per second, like a VU ballistic
         let decay = (-(BLOCK as f64) / self.sample_rate * std::f64::consts::LN_10).exp() as f32;
-        for l in &mut self.levels {
+        for l in self.levels.iter_mut().chain(self.inst_levels.iter_mut()).chain(self.bus_peaks.iter_mut()) {
             *l *= decay;
         }
         let blk = self.left.iter().chain(&self.right).fold(0f32, |m, s| m.max(s.abs()));
@@ -617,14 +636,17 @@ impl Player {
             }
         }
         let (mut ml, mut mr) = ([0f32; BLOCK], [0f32; BLOCK]);
+        let mut bus_peak_max = Vec::with_capacity(self.buses.len());
         for (b, cfg) in self.buses.iter_mut().zip(&self.cfg.buses) {
             for (fx, slot) in b.fx.iter_mut().zip(&cfg.fx) {
                 if slot.on {
                     fx.run(&slot.params, &mut b.l, &mut b.r);
                 }
             }
+            let mut peak = 0f32;
             for i in 0..BLOCK {
                 let (l, r) = (b.l[i] * cfg.gain, b.r[i] * cfg.gain);
+                peak = peak.max(l.abs()).max(r.abs());
                 let m = (l + r) * 0.5;
                 let (l, r) = match cfg.speaker {
                     Speaker::Stereo => (l, r),
@@ -635,6 +657,10 @@ impl Player {
                 ml[i] += l;
                 mr[i] += r;
             }
+            bus_peak_max.push(peak);
+        }
+        for (p, b) in self.bus_peaks.iter_mut().zip(bus_peak_max) {
+            *p = p.max(b);
         }
         for (fx, slot) in self.master_fx.iter_mut().zip(&self.cfg.master) {
             if slot.on {
@@ -715,7 +741,7 @@ mod tests {
         p.apply(0);
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 50);
 
-        p.groups[crate::gm::group_of(0, 5)] = 0.5; // piano family
+        p.cfg.inst[crate::gm::inst_of_program(5)].gain = 0.5; // synth mixer: Piano
         p.apply(0);
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 25);
 
@@ -741,6 +767,16 @@ mod tests {
         assert_eq!(last(&p, 9, 0x90, 39).unwrap()[2], 39);
         p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 36, d2: 100 });
         assert!(last(&p, 9, 0x90, 36).is_some());
+        // synth mixer on drum pieces: velocity scaling and mute, per note
+        p.locks.snare = None;
+        p.cfg.inst[crate::gm::inst_of_drum(42)].gain = 0.5;
+        p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 42, d2: 100 });
+        assert_eq!(last(&p, 9, 0x90, 42).unwrap()[3], 50);
+        p.cfg.inst[crate::gm::inst_of_drum(49)].mute = true;
+        let n = p.sent.len();
+        p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 49, d2: 100 });
+        assert!(p.sent[n..].iter().all(|m| !(m[1] == 0x90 && m[2] == 49)));
+
         // a MIDI keyboard's note goes straight to the synth
         p.live(&[0x93, 64, 90]);
         assert!(last(&p, 3, 0x90, 64).is_some());

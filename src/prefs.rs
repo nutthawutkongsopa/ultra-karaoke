@@ -20,8 +20,6 @@ pub struct Prefs {
     /// Multiplier on the automatic lyric size.
     pub lyric_scale: f32,
     pub style: Style,
-    /// Instrument-family gains (`gm::GROUPS`).
-    pub groups: [f32; 17],
     pub locks: Locks,
     pub show_vu: bool,
     /// Seconds the VU peak marker holds.
@@ -55,7 +53,6 @@ impl Default for Prefs {
             medley_bpm: 120.0,
             lyric_scale: 1.0,
             style: Style::default(),
-            groups: [1.0; 17],
             locks: Locks::default(),
             show_vu: true,
             vu_hold: 1.5,
@@ -93,10 +90,6 @@ impl Prefs {
         };
         let col = |k: &str, def: [u8; 3]| unhex(&g(k)).unwrap_or(def);
         let patch = |k: &str| g(k).parse::<u8>().ok().filter(|&p| p < 128);
-        let mut groups = d.groups;
-        for (slot, v) in groups.iter_mut().zip(g("mixer_groups").split(',')) {
-            *slot = v.parse::<f32>().map_or(1.0, |x| x.clamp(0.0, 2.0));
-        }
         Prefs {
             english: flag("lang_en", d.english),
             overlay_secs: num("overlay_secs", d.overlay_secs).clamp(2.0, 30.0),
@@ -113,7 +106,6 @@ impl Prefs {
                 sung_fill: col("lyric_sung_fill", d.style.sung_fill),
                 sung_outline: col("lyric_sung_outline", d.style.sung_outline),
             },
-            groups,
             locks: Locks { bass: patch("lock_bass"), drums: patch("lock_drums"), melody: patch("lock_melody"), snare: patch("lock_snare") },
             show_vu: flag("show_vu", d.show_vu),
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
@@ -144,13 +136,12 @@ impl Prefs {
             ("lyric_outline", hex(self.style.outline)),
             ("lyric_sung_fill", hex(self.style.sung_fill)),
             ("lyric_sung_outline", hex(self.style.sung_outline)),
-            ("mixer_groups", self.groups.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(",")),
             ("lock_bass", self.locks.bass.map_or(String::new(), |p| p.to_string())),
             ("lock_drums", self.locks.drums.map_or(String::new(), |p| p.to_string())),
             ("lock_melody", self.locks.melody.map_or(String::new(), |p| p.to_string())),
             ("show_vu", b(self.show_vu).to_string()),
             ("vu_hold", self.vu_hold.to_string()),
-            ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
+            ("engine", serde_json::to_string(&self.engine.synced()).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
             ("second_screen", b(self.second_screen).to_string()),
             ("show_clock", b(self.show_clock).to_string()),
@@ -176,7 +167,8 @@ mod tests {
         let mut p = Prefs { english: true, overlay_secs: 8.0, bg_path: "/pics".into(), medley_bpm: 132.0, ..Default::default() };
         p.style.fill = [1, 2, 255];
         p.style.family = "Noto Sans Thai".into();
-        p.groups[4] = 0.5;
+        p.engine.inst[4].gain = 0.5;
+        p.engine.set_sf_preset(3);
         p.locks.drums = Some(25);
         p.locks.snare = Some(40);
         p.midi_in = "USB MIDI".into();

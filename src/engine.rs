@@ -105,15 +105,39 @@ pub struct BusCfg {
     pub fx: Vec<FxSlot>,
 }
 
+/// One synth-mixer strip (an instrument type from `gm::INST`).
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct InstStrip {
+    pub gain: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// Route this instrument's notes to a bus (None = by channel).
+    pub bus: Option<u8>,
+}
+
+impl Default for InstStrip {
+    fn default() -> Self {
+        InstStrip { gain: 1.0, mute: false, solo: false, bus: None }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EngineCfg {
     pub buses: Vec<BusCfg>,
     /// Master chain: EQ 31, reverb, chorus (HandyKaraoke's main effects), each switchable.
     pub master: Vec<FxSlot>,
     /// Extra SoundFonts; index 0 is always the main SoundFont from the settings.
     pub extra_soundfonts: Vec<String>,
-    /// SoundFont index per program 0..128, index 128 = drum channel.
+    /// Active SoundFont index per program 0..128, index 128 = drum channel.
     pub sf_map: Vec<u8>,
+    /// The 11 genre presets of `sf_map` (`gm::SF_PRESETS`); `sf_map` is a copy of the active one.
+    /// Missing in old configs → empty, so `sanitize` can seed every preset from `sf_map`.
+    #[serde(default)]
+    pub sf_maps: Vec<Vec<u8>>,
+    pub sf_preset: usize,
+    /// Synth-mixer strips, one per `gm::INST`.
+    pub inst: Vec<InstStrip>,
     /// Hardware MIDI out port name per channel (None = internal synth).
     pub midi_out: Vec<Option<String>>,
 }
@@ -129,12 +153,46 @@ impl Default for EngineCfg {
             master,
             extra_soundfonts: Vec::new(),
             sf_map: vec![0; 129],
+            sf_maps: vec![vec![0; 129]; crate::gm::SF_PRESETS.len()],
+            sf_preset: 0,
+            inst: vec![InstStrip::default(); crate::gm::INST.len()],
             midi_out: vec![None; 16],
         }
     }
 }
 
 impl EngineCfg {
+    /// Bus for a note: the instrument's own bus if set, else by channel.
+    pub fn bus_for(&self, ch: u8, inst: usize) -> usize {
+        self.inst.get(inst).and_then(|s| s.bus).map(usize::from).filter(|&b| b < self.buses.len()).unwrap_or_else(|| self.bus_of(ch))
+    }
+
+    /// Synth-mixer gain for an instrument: 0 when muted or another strip is soloed.
+    pub fn inst_gain(&self, inst: usize) -> f32 {
+        let Some(s) = self.inst.get(inst) else { return 1.0 };
+        let solo = self.inst.iter().any(|x| x.solo);
+        if s.mute || (solo && !s.solo) { 0.0 } else { s.gain }
+    }
+
+    /// Switch the genre preset: park the edited map, load the chosen one.
+    pub fn set_sf_preset(&mut self, i: usize) {
+        if i >= self.sf_maps.len() || i == self.sf_preset {
+            return;
+        }
+        self.sf_maps[self.sf_preset] = self.sf_map.clone();
+        self.sf_preset = i;
+        self.sf_map = self.sf_maps[i].clone();
+    }
+
+    /// Copy for saving: the active map written back into its preset slot.
+    pub fn synced(&self) -> Self {
+        let mut c = self.clone();
+        if c.sf_preset < c.sf_maps.len() {
+            c.sf_maps[c.sf_preset] = c.sf_map.clone();
+        }
+        c
+    }
+
     /// Bus a channel plays through: the first non-main bus claiming it, else bus 0.
     pub fn bus_of(&self, ch: u8) -> usize {
         self.buses.iter().enumerate().skip(1).find(|(_, b)| b.channels & (1 << ch) != 0).map_or(0, |(i, _)| i)
@@ -152,6 +210,17 @@ impl EngineCfg {
             self.buses = EngineCfg::default().buses;
         }
         self.sf_map.resize(129, 0);
+        let n = crate::gm::SF_PRESETS.len();
+        if self.sf_maps.is_empty() {
+            self.sf_maps = vec![self.sf_map.clone(); n]; // configs saved before presets existed
+        }
+        self.sf_maps.resize(n, vec![0; 129]);
+        for m in &mut self.sf_maps {
+            m.resize(129, 0);
+        }
+        self.sf_preset = self.sf_preset.min(n - 1);
+        self.sf_maps[self.sf_preset] = self.sf_map.clone(); // the active map is authoritative
+        self.inst.resize(crate::gm::INST.len(), InstStrip::default());
         self.midi_out.resize(16, None);
         for s in self.buses.iter_mut().flat_map(|b| b.fx.iter_mut()).chain(self.master.iter_mut()) {
             let p = s.kind.params();
@@ -242,7 +311,7 @@ mod tests {
 
         let json = serde_json::to_string(&c).unwrap();
         let back: EngineCfg = serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize();
-        assert_eq!(back, c);
+        assert_eq!(back, c.synced()); // the active map also lands in its preset slot
 
         let mut broken = c.clone();
         broken.sf_map.truncate(3);
@@ -250,5 +319,24 @@ mod tests {
         let fixed = broken.sanitize();
         assert_eq!((fixed.sf_map.len(), fixed.buses[1].fx[0].params.len(), fixed.buses[1].fx[0].params[0]), (129, 3, 2000.0));
         assert_eq!(FxKind::Eq15.params().len(), 15);
+
+        // genre presets keep their own maps; old configs without presets migrate
+        let mut c = EngineCfg::default();
+        c.sf_map[0] = 1;
+        c.set_sf_preset(1);
+        assert_eq!(c.sf_map[0], 0);
+        c.set_sf_preset(0);
+        assert_eq!(c.sf_map[0], 1);
+        let old: EngineCfg = serde_json::from_str(r#"{"sf_map":[2]}"#).unwrap();
+        let old = old.sanitize();
+        assert_eq!((old.sf_maps.len(), old.sf_maps[5][0], old.inst.len()), (11, 2, 42));
+
+        // instrument routing, mute and solo
+        let mut c = EngineCfg::default();
+        c.buses.push(BusCfg { name: "Gtr".into(), channels: 0, gain: 1.0, speaker: Speaker::Stereo, fx: Vec::new() });
+        c.inst[10].bus = Some(1);
+        assert_eq!((c.bus_for(3, 10), c.bus_for(3, 0)), (1, 0));
+        c.inst[5].solo = true;
+        assert_eq!((c.inst_gain(5), c.inst_gain(0)), (1.0, 0.0));
     }
 }

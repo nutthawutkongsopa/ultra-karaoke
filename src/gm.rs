@@ -39,12 +39,100 @@ pub const GROUPS: [&str; 17] = [
     "Synth Pad", "Synth FX", "Ethnic", "Percussive", "Sound FX", "Drums",
 ];
 
-pub const DRUM_GROUP: usize = 16;
-
-pub fn group_of(ch: u8, program: u8) -> usize {
-    if ch == 9 { DRUM_GROUP } else { (program / 8) as usize }
-}
-
 pub fn is_bass(program: u8) -> bool {
     (32..40).contains(&program)
+}
+
+/// Synth-mixer instrument types (HandyKaraoke's layout): 26 melodic + 16 drum pieces.
+/// (short label, Thai description)
+pub const INST: [(&str, &str); 42] = [
+    ("Piano", "เปียโน"), ("Organ", "ออร์แกน"), ("Accordion", "หีบเพลง"), ("Chromatic", "เครื่องตีมีโน้ต"),
+    ("Percussive", "เครื่องตีอื่นๆ"), ("Bass", "เบส"), ("Nylon", "กีตาร์โปร่งสายไนลอน"), ("Steel", "กีตาร์โปร่งสายเหล็ก"),
+    ("Jazz Gtr", "กีตาร์แจ๊ส"), ("Clean Gtr", "กีตาร์คลีน"), ("Overdrive", "กีตาร์โอเวอร์ไดรฟ์"), ("Distortion", "กีตาร์ดิสทอร์ชั่น"),
+    ("Harmonics", "กีตาร์ฮาร์โมนิกส์"), ("Trumpet", "ทรัมเป็ต"), ("Brass", "เครื่องทองเหลือง"), ("Synth Brass", "ซินธ์บราส"),
+    ("Sax", "แซกโซโฟน"), ("Reed", "เครื่องลิ้น"), ("Pipe", "ขลุ่ย/เครื่องเป่า"), ("Strings", "เครื่องสาย"),
+    ("Ensemble", "วงเครื่องสาย/คอรัส"), ("Synth Lead", "ซินธ์ลีด"), ("Synth Pad", "ซินธ์แพด"), ("Synth FX", "ซินธ์เอฟเฟกต์"),
+    ("Ethnic", "เครื่องดนตรีพื้นเมือง"), ("Sound FX", "เสียงเอฟเฟกต์"),
+    ("Kick", "กระเดื่อง"), ("Snare", "สแนร์"), ("Side Stick", "ไซด์สติ๊ก"), ("Hi Tom", "ทอมสูง"), ("Mid Tom", "ทอมกลาง"),
+    ("Low Tom", "ทอมต่ำ"), ("Hi-hat", "ไฮแฮต"), ("Cowbell", "คาวเบล"), ("Crash", "แครช"), ("Ride", "ไรด์"),
+    ("Bongo", "บองโก"), ("Conga", "คองก้า"), ("Timbale", "ทิมบาเล่"), ("ฉิ่ง", "ฉิ่ง"), ("ฉาบ", "ฉาบ"), ("Perc", "เครื่องเคาะอื่นๆ"),
+];
+
+/// First drum-piece index in `INST`.
+pub const DRUM_INST: usize = 26;
+
+pub fn inst_of_program(p: u8) -> usize {
+    match p {
+        0..=7 => 0,
+        16..=20 => 1,
+        21..=23 => 2,
+        8..=15 => 3,
+        112..=119 => 4,
+        32..=39 => 5,
+        24 => 6,
+        25 => 7,
+        26 => 8,
+        27 | 28 => 9,
+        29 => 10,
+        30 => 11,
+        31 => 12,
+        56 => 13,
+        57..=61 => 14,
+        62 | 63 => 15,
+        64..=67 => 16,
+        68..=71 => 17,
+        72..=79 => 18,
+        40..=47 => 19,
+        48..=55 => 20,
+        80..=87 => 21,
+        88..=95 => 22,
+        96..=103 => 23,
+        104..=111 => 24,
+        _ => 25, // 120..=127
+    }
+}
+
+pub fn inst_of_drum(note: u8) -> usize {
+    DRUM_INST
+        + match note {
+            35 | 36 => 0,
+            38 | 40 => 1,
+            37 => 2,
+            48 | 50 => 3,
+            45 | 47 => 4,
+            41 | 43 => 5,
+            42 | 44 | 46 => 6,
+            56 => 7,
+            49 | 52 | 55 | 57 => 8,
+            51 | 59 => 9,
+            60 | 61 => 10,
+            62..=64 => 11,
+            65 | 66 => 12,
+            80 | 81 => 13, // ฉิ่ง (open/mute triangle slots in Thai kits)
+            82 | 83 => 14, // ฉาบ
+            _ => 15,
+        }
+}
+
+/// SoundFont map presets, switched from the synth mixer (genre names as in HandyKaraoke).
+pub const SF_PRESETS: [&str; 11] = ["ทั่วไป", "ลูกทุ่ง", "ลูกกรุง", "เพื่อชีวิต", "60's", "สตริง", "ร็อค", "รีมิกซ์", "ลำซิ่ง", "แจ๊ส", "ดนตรีไทย"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instrument_types() {
+        assert_eq!(INST[inst_of_program(0)].0, "Piano");
+        assert_eq!(INST[inst_of_program(33)].0, "Bass");
+        assert_eq!(INST[inst_of_program(29)].0, "Overdrive");
+        assert_eq!(INST[inst_of_program(65)].0, "Sax");
+        assert_eq!(INST[inst_of_program(127)].0, "Sound FX");
+        assert_eq!(INST[inst_of_drum(36)].0, "Kick");
+        assert_eq!(INST[inst_of_drum(40)].0, "Snare");
+        assert_eq!(INST[inst_of_drum(82)].0, "ฉาบ");
+        assert_eq!(INST[inst_of_drum(99)].0, "Perc");
+        // every program maps somewhere melodic
+        assert!((0..=127u8).all(|p| inst_of_program(p) < DRUM_INST));
+    }
 }

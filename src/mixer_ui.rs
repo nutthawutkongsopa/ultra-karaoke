@@ -2,6 +2,7 @@
 
 use crate::gm;
 use crate::i18n::t;
+use crate::engine::EngineCfg;
 use crate::player::{Locks, Player, Strip};
 use crate::theme;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -139,36 +140,93 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
     }
 }
 
-fn groups_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, groups: &mut [f32; 17]) {
-    let mut level = [0f32; 17];
-    {
+/// Synth mixer (HandyKaraoke's "Handy Synth Mixer"): one strip per instrument type with
+/// mute/solo, VU, fader and bus routing, the 11 genre SoundFont presets on top, bus strips last.
+fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg) {
+    let (levels, bus_peaks) = {
         let p = player.lock().unwrap();
-        for ch in 0..16u8 {
-            let g = gm::group_of(ch, p.program(ch));
-            level[g] = level[g].max(p.levels[ch as usize]);
+        (p.inst_levels, p.bus_peaks.clone())
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("ชุดซาวด์ฟ้อนท์"));
+        for (i, name) in gm::SF_PRESETS.iter().enumerate() {
+            if ui.selectable_label(cfg.sf_preset == i, format!("{i}. {}", t(name))).clicked() {
+                cfg.set_sf_preset(i);
+            }
         }
-    }
-    theme::help(ui, t("ปรับความดังตามชนิดเครื่องดนตรี ใช้กับทุกเพลงและจำค่าไว้"));
+    });
+    theme::help(ui, t("แต่ละชุดจำว่าเครื่องดนตรีไหนใช้ซาวด์ฟ้อนท์ไหน (ตั้งในตั้งค่า › เสียงและอุปกรณ์) กดเพื่อสลับตามแนวเพลง"));
+    let bus_names: Vec<String> = cfg.buses.iter().map(|b| b.name.clone()).collect();
+    let strip = |ui: &mut egui::Ui, i: usize, st: &mut crate::engine::InstStrip, level: f32| {
+        let drum = i >= gm::DRUM_INST;
+        egui::Frame::new()
+            .fill(theme::NAVY_2)
+            .stroke(egui::Stroke::new(1.0, if drum { theme::GOLD.gamma_multiply(0.35) } else { theme::LINE }))
+            .corner_radius(8)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(74.0);
+                    let (name, th) = gm::INST[i];
+                    ui.label(RichText::new(name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT })).on_hover_text(th);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 5.0;
+                        ui.toggle_value(&mut st.mute, "M").on_hover_text(t("ปิดเสียง"));
+                        ui.toggle_value(&mut st.solo, "S").on_hover_text(t("ฟังเฉพาะเครื่องนี้"));
+                    });
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
+                        led(ui.painter(), r, if st.mute { 0.0 } else { level }, None, true);
+                        ui.spacing_mut().slider_width = 120.0;
+                        ui.add(egui::Slider::new(&mut st.gain, 0.0..=1.5).vertical().show_value(false))
+                            .on_hover_text(format!("{:.0}%", st.gain * 100.0));
+                    });
+                    ui.label(format!("{:.0}%", st.gain * 100.0));
+                    // "–" = not routed by instrument (the channel's bus applies)
+                    let shown = st.bus.map_or("–".to_string(), |b| bus_names.get(b as usize).cloned().unwrap_or_default());
+                    let shown = RichText::new(shown).size(12.5);
+                    egui::ComboBox::from_id_salt(("ibus", i)).width(70.0).wrap_mode(egui::TextWrapMode::Truncate).selected_text(shown).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut st.bus, None, t("ตามช่อง"));
+                        for (b, n) in bus_names.iter().enumerate() {
+                            ui.selectable_value(&mut st.bus, Some(b as u8), n);
+                        }
+                    }).response.on_hover_text(t("ส่งเครื่องดนตรีนี้เข้าบัส"));
+                });
+            });
+    };
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal_top(|ui| {
-            for (i, name) in gm::GROUPS.iter().enumerate() {
-                ui.vertical(|ui| {
-                    ui.set_width(66.0);
-                    ui.label(RichText::new(*name).size(13.0));
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 140.0), Sense::hover());
-                        led(ui.painter(), r, level[i], None, true);
-                        ui.spacing_mut().slider_width = 140.0;
-                        ui.add(egui::Slider::new(&mut groups[i], 0.0..=2.0).vertical().show_value(false));
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for (i, (st, &lv)) in cfg.inst.iter_mut().zip(levels.iter()).enumerate() {
+                strip(ui, i, st, lv);
+            }
+            ui.add_space(12.0); // a separator here would stretch to the full available height
+            for (bi, bus) in cfg.buses.iter_mut().enumerate() {
+                egui::Frame::new().fill(theme::NAVY_3).corner_radius(8).inner_margin(6).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(70.0);
+                        ui.label(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT));
+                        ui.add_space(30.0);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
+                            led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
+                            ui.spacing_mut().slider_width = 120.0;
+                            ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0).vertical().show_value(false));
+                        });
+                        ui.label(format!("{:.0}%", bus.gain * 100.0));
                     });
-                    ui.label(format!("{:.0}%", groups[i] * 100.0));
                 });
             }
         });
     });
-    if ui.button(t("ตั้งทุกกลุ่มเป็น 100%")).clicked() {
-        *groups = [1.0; 17];
-    }
+    ui.horizontal(|ui| {
+        if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
+            for st in &mut cfg.inst {
+                *st = crate::engine::InstStrip { bus: st.bus, ..Default::default() };
+            }
+        }
+        theme::help(ui, t("เพิ่มบัสและใส่เอฟเฟกต์ให้บัสได้ที่ เอฟเฟกต์ (F3)"));
+    });
 }
 
 fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
@@ -186,36 +244,36 @@ fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
     });
 }
 
-/// F2. `tab`: 0 channels, 1 families, 2 locks. Returns (families changed, locks changed).
-pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, groups: &mut [f32; 17], locks: &mut Locks, tab: &mut u8, open: &mut bool) -> (bool, bool) {
-    let (g0, l0) = (*groups, *locks);
+/// F2. `tab`: 0 synth mixer, 1 channels, 2 locks. Returns (engine config changed, locks changed).
+pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, locks: &mut Locks, tab: &mut u8, open: &mut bool) -> (bool, bool) {
+    let (c0, l0) = (cfg.clone(), *locks);
     egui::Window::new(t("มิกเซอร์ (F2)"))
         .open(open)
         .collapsible(false)
+        .resizable([true, false]) // height follows the tab's content
         .default_width(1000.0)
         .pivot(egui::Align2::CENTER_TOP)
         .default_pos(Pos2::new(ctx.content_rect().center().x, 150.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(tab, 0, t("16 ช่อง"));
-                ui.selectable_value(tab, 1, t("กลุ่มเครื่องดนตรี"));
+                ui.selectable_value(tab, 0, t("ซินธ์มิกเซอร์"));
+                ui.selectable_value(tab, 1, t("16 ช่อง"));
                 ui.selectable_value(tab, 2, t("ล็อกเสียง"));
             });
             ui.separator();
             match tab {
-                0 => channels(ui, player),
-                1 => groups_tab(ui, player, groups),
+                0 => synth_tab(ui, player, cfg),
+                1 => channels(ui, player),
                 _ => locks_tab(ui, locks),
             }
         });
-    let (gc, lc) = (*groups != g0, *locks != l0);
-    if gc || lc {
+    let (cc, lc) = (*cfg != c0, *locks != l0);
+    if lc {
         let mut p = player.lock().unwrap();
-        p.groups = *groups;
         p.locks = *locks;
         p.apply_all();
     }
-    (gc, lc)
+    (cc, lc) // a config change goes through the app (saved, then pushed to the player)
 }
 
 #[cfg(test)]

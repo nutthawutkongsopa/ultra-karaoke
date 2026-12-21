@@ -434,7 +434,6 @@ impl App {
                 {
                     let mut pl = p.lock().unwrap();
                     pl.set_volume(self.volume);
-                    pl.groups = self.prefs.groups;
                     pl.locks = self.prefs.locks;
                     pl.apply_all();
                 }
@@ -1583,10 +1582,15 @@ impl eframe::App for App {
             && let Some(p) = self.player.clone()
         {
             let mut open = true;
-            let (gc, lc) = crate::mixer_ui::window(&ctx, &p, &mut self.prefs.groups, &mut self.prefs.locks, &mut self.mixer_tab, &mut open);
+            let mut cfg = self.prefs.engine.clone();
+            let (cc, lc) = crate::mixer_ui::window(&ctx, &p, &mut cfg, &mut self.prefs.locks, &mut self.mixer_tab, &mut open);
             self.mixer_open = open;
-            if gc || lc {
+            if lc {
                 self.prefs.save(&self.db);
+            }
+            if cc {
+                let dev = self.prefs.audio_device.clone();
+                self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }
         }
         if self.fx_open {
