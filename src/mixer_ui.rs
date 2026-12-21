@@ -81,7 +81,11 @@ impl Icons {
         self.0
             .entry(path.to_string())
             .or_insert_with(|| {
-                let img = image::open(path).ok()?.thumbnail(128, 128).to_rgba8();
+                let img = match crate::icons::bytes(path) {
+                    Some(b) => image::load_from_memory(b).ok()?,
+                    None => image::open(path).ok()?,
+                };
+                let img = img.thumbnail(128, 128).to_rgba8();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                 Some(ctx.load_texture(format!("icon:{path}"), ci, egui::TextureOptions::LINEAR))
             })

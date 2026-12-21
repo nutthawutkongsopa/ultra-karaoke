@@ -296,7 +296,7 @@ impl App {
                         }
                     }
                     ui.vertical(|ui| {
-                        if ui.button(t("เลือกรูป…")).clicked()
+                        if ui.button(t("เลือกรูปจากเครื่อง…")).clicked()
                             && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "PNG", "JPG"]).pick_file()
                         {
                             match Self::import_icon(&f, gi) {
@@ -308,6 +308,20 @@ impl App {
                             cfg.groups[gi].icon.clear();
                         }
                     });
+                });
+                // built-in pictures, one click to use
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for (name, _) in crate::icons::BUILTIN {
+                        let key = format!("{}{name}", crate::icons::PREFIX);
+                        if let Some(tex) = self.icons.get(ui.ctx(), &key) {
+                            let sel = cfg.groups[gi].icon == key;
+                            let b = egui::Button::image(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(30.0, 30.0))).selected(sel);
+                            if ui.add(b).on_hover_text(name.replace('_', " ")).clicked() {
+                                cfg.groups[gi].icon = key;
+                            }
+                        }
+                    }
                 });
                 ui.add_space(4.0);
                 let drum = cfg.groups[gi].drum;

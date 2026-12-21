@@ -105,6 +105,7 @@ const EN: &[(&str, &str)] = &[
     ("แสดง VU meter บนจอ", "Show VU meter on screen"),
     ("ค้างค่าสูงสุด (วินาที)", "Peak hold (s)"),
     ("เปิดมิกเซอร์ (F2)", "Open mixer (F2)"),
+    ("เลือกรูปจากเครื่อง…", "Picture from file…"),
     ("ยังไม่มี", "nothing yet"),
     ("ในกลุ่มนี้", "In this group"),
     ("แต่ละกลุ่มคือหนึ่งแถบในซินธ์มิกเซอร์ (F2) เลือกได้ว่ากลุ่มไหนคุมเครื่องดนตรีหมายเลขใด (1-128) หรือชิ้นกลองไหน", "Each group is one synth-mixer strip (F2). Choose which GM instruments (1-128) or drum pieces it controls"),

@@ -2,6 +2,7 @@
 mod app;
 mod dbf;
 mod i18n;
+mod icons;
 mod emk;
 mod engine;
 mod fx;

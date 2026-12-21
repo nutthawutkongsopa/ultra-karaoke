@@ -958,6 +958,7 @@ impl App {
                 ui.label(t("โปรแกรมคาราโอเกะ MIDI (EMK, NCN, KAR) สำหรับ Linux และ Windows"));
                 ui.label("MIT License");
                 ui.small("egui · rustysynth · cosmic-text · cpal · midir · rusqlite · EMK format notes: RustyKaraoke/karalib");
+                ui.small("Instrument pictures: Microsoft Fluent Emoji (MIT)");
                 ui.hyperlink(crate::update::releases_page());
                 ui.button(t("ปิด")).clicked()
             });

@@ -147,7 +147,8 @@ pub fn default_groups() -> Vec<InstGroup> {
             let members = (0..=127u8)
                 .filter(|&m| if drum { crate::gm::inst_of_drum(m) == i } else { crate::gm::inst_of_program(m) == i })
                 .collect();
-            InstGroup { name: name.to_string(), drum, members, icon: String::new(), strip: InstStrip::default() }
+            let icon = format!("{}{}", crate::icons::PREFIX, crate::icons::DEFAULT[i]);
+            InstGroup { name: name.to_string(), drum, members, icon, strip: InstStrip::default() }
         })
         .collect()
 }
@@ -176,6 +177,9 @@ pub struct EngineCfg {
     /// Pre-groups configs stored one strip per `gm::INST`; read once to migrate.
     #[serde(default, skip_serializing)]
     pub inst: Vec<InstStrip>,
+    /// Built-in pictures were given to the default-named groups (done once).
+    #[serde(default)]
+    pub icons_seeded: bool,
     /// Hardware MIDI out port name per channel (None = internal synth).
     pub midi_out: Vec<Option<String>>,
 }
@@ -195,6 +199,7 @@ impl Default for EngineCfg {
             sf_preset: 0,
             groups: default_groups(),
             inst: Vec::new(),
+            icons_seeded: true,
             midi_out: vec![None; 16],
         }
     }
@@ -301,6 +306,17 @@ impl EngineCfg {
             }
         }
         self.inst.clear();
+        if !self.icons_seeded {
+            // groups made before built-in pictures: give default-named, picture-less groups theirs
+            for g in &mut self.groups {
+                if g.icon.is_empty()
+                    && let Some(i) = crate::gm::INST.iter().position(|(n, _)| *n == g.name)
+                {
+                    g.icon = format!("{}{}", crate::icons::PREFIX, crate::icons::DEFAULT[i]);
+                }
+            }
+            self.icons_seeded = true;
+        }
         for g in &mut self.groups {
             g.members.retain(|&m| m < 128);
             g.members.sort();
@@ -419,6 +435,15 @@ mod tests {
         let older: EngineCfg = serde_json::from_str(r#"{"inst":[{"gain":0.5,"mute":true,"solo":false,"bus":null}]}"#).unwrap();
         let older = older.sanitize();
         assert_eq!((older.groups[0].name.as_str(), older.groups[0].strip.gain, older.groups[0].strip.mute), ("Piano", 0.5, true));
+        assert_eq!(older.groups[0].icon, "builtin:musical_keyboard");
+        // a config with groups but no pictures yet gets them once; a cleared picture then stays cleared
+        let mut plain = EngineCfg::default();
+        plain.groups[5].icon.clear();
+        plain.icons_seeded = false;
+        let mut seeded = plain.sanitize();
+        assert_eq!(seeded.groups[5].icon, "builtin:guitar");
+        seeded.groups[5].icon.clear();
+        assert_eq!(seeded.sanitize().groups[5].icon, "");
 
         // instrument routing, mute and solo
         let mut c = EngineCfg::default();
