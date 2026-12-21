@@ -19,6 +19,25 @@ pub struct Midi {
     events: Vec<(u32, Ev)>,
     pub syllables: Vec<(u32, Vec<u8>)>,
     pub end_tick: u32,
+    /// Seconds at normal speed.
+    pub duration: f64,
+}
+
+impl Midi {
+    /// Song-time seconds at `tick` (tempo map, normal speed).
+    pub fn secs_at(&self, tick: u32) -> f64 {
+        let (mut secs, mut last, mut us) = (0.0, 0u32, 500_000.0);
+        for &(t, ev) in &self.events {
+            if t >= tick {
+                break;
+            }
+            if let Ev::Tempo(u) = ev {
+                secs += (t - last) as f64 * us / self.ppq as f64 / 1e6;
+                (last, us) = (t, u as f64);
+            }
+        }
+        secs + (tick - last) as f64 * us / self.ppq as f64 / 1e6
+    }
 }
 
 pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
@@ -58,7 +77,9 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     let end_tick = events.last().map_or(0, |e| e.0);
     let mut syllables = if lyric.len() > text.len() { lyric } else { text };
     syllables.sort_by_key(|s| s.0);
-    Ok(Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick })
+    let mut m = Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick, duration: 0.0 };
+    m.duration = m.secs_at(end_tick);
+    Ok(m)
 }
 
 pub struct Player {
@@ -71,6 +92,9 @@ pub struct Player {
     pub playing: bool,
     pub transpose: i32,
     pub speed: f64,
+    /// Song-time seconds played (follows seek; scaled by speed).
+    pub elapsed: f64,
+    muted: Option<u8>,
     left: [f32; BLOCK],
     right: [f32; BLOCK],
     pos: usize,
@@ -89,6 +113,8 @@ impl Player {
             playing: false,
             transpose: 0,
             speed: 1.0,
+            elapsed: 0.0,
+            muted: None,
             left: [0.0; BLOCK],
             right: [0.0; BLOCK],
             pos: BLOCK,
@@ -117,6 +143,18 @@ impl Player {
 
     pub fn end_tick(&self) -> u32 {
         self.midi.as_ref().map_or(0, |m| m.end_tick)
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.midi.as_ref().map_or(0.0, |m| m.duration)
+    }
+
+    /// Silence (or restore) the guide-melody channel.
+    pub fn set_mute(&mut self, ch: Option<u8>) {
+        if let Some(c) = ch.or(self.muted) {
+            self.synth.note_off_all_channel(c as i32, false);
+        }
+        self.muted = ch;
     }
 
     pub fn finished(&self) -> bool {
@@ -149,6 +187,7 @@ impl Player {
             }
             self.idx += 1;
         }
+        self.elapsed = m.secs_at(target);
         self.midi = Some(m);
         self.tick = target as f64;
     }
@@ -156,6 +195,7 @@ impl Player {
     fn dispatch(&mut self, ev: Ev) {
         match ev {
             Ev::Tempo(us) => self.us_per_qn = us as f64,
+            Ev::Msg { ch, cmd: 0x90, .. } if self.muted == Some(ch) => {}
             Ev::Msg { ch, cmd, d1, d2 } => {
                 let d1 = if (cmd == 0x80 || cmd == 0x90) && ch != DRUMS {
                     (d1 as i32 + self.transpose).clamp(0, 127)
@@ -170,7 +210,9 @@ impl Player {
     fn render_block(&mut self) {
         if self.playing && self.midi.is_some() {
             let ppq = self.ppq() as f64;
-            self.tick += BLOCK as f64 / self.sample_rate * 1e6 / self.us_per_qn * ppq * self.speed;
+            let dt = BLOCK as f64 / self.sample_rate * self.speed;
+            self.tick += dt * 1e6 / self.us_per_qn * ppq;
+            self.elapsed += dt;
             while let Some(&(t, ev)) = self.midi.as_ref().and_then(|m| m.events.get(self.idx)) {
                 if t as f64 > self.tick {
                     break;
@@ -219,6 +261,24 @@ mod tests {
         f
     }
 
+    /// Muting the vocal channel silences its notes but not the rest (needs a system SoundFont).
+    #[test]
+    fn mute_vocal_channel() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let energy = |mute: Option<u8>| {
+            let mut p = Player::new(&sf, 44100).unwrap();
+            p.load(parse_midi(&smf()).unwrap()); // the note is on channel 0
+            p.set_mute(mute);
+            let mut buf = vec![0f32; 44100 / 2];
+            p.fill(&mut buf, 2);
+            buf.iter().map(|s| s * s).sum::<f32>()
+        };
+        assert!(energy(None) > 1.0);
+        assert_eq!(energy(Some(0)), 0.0);
+        assert!(energy(Some(8)) > 1.0);
+    }
+
     #[test]
     fn parse() {
         let m = parse_midi(&smf()).unwrap();
@@ -226,5 +286,7 @@ mod tests {
         assert_eq!(m.end_tick, 96);
         assert_eq!(m.syllables, [(0, b"\\A".to_vec())]);
         assert_eq!(m.events.len(), 4);
+        assert!((m.duration - 0.5).abs() < 1e-9); // 96 ticks @ 120 BPM
+        assert!((m.secs_at(48) - 0.25).abs() < 1e-9);
     }
 }

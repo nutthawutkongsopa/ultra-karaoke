@@ -5,7 +5,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Song {
     pub kind: String,
     pub code: String,
@@ -13,11 +13,43 @@ pub struct Song {
     pub artist: String,
     pub key: String,
     pub path: String,
+    /// Key change chosen while queueing (not stored in the library).
+    pub transpose: i32,
 }
 
 pub struct Loaded {
     pub midi: player::Midi,
     pub lines: Vec<ncn::Line>,
+    /// 0-based MIDI channel carrying the guide melody (EMK `VOCAL_CHANNEL`, NCN convention 9).
+    pub vocal_ch: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Mode {
+    #[default]
+    All,
+    Code,
+    Title,
+    Artist,
+}
+
+impl Mode {
+    pub fn next(self) -> Self {
+        match self {
+            Mode::All => Mode::Code,
+            Mode::Code => Mode::Title,
+            Mode::Title => Mode::Artist,
+            Mode::Artist => Mode::All,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::All => "ทั้งหมด",
+            Mode::Code => "รหัสเพลง",
+            Mode::Title => "ชื่อเพลง",
+            Mode::Artist => "ศิลปิน",
+        }
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -50,23 +82,35 @@ pub fn count(db: &Connection) -> usize {
     db.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
 }
 
-/// Match code prefix, or title/artist substring. Empty query lists nothing.
-pub fn search(db: &Connection, q: &str, limit: usize) -> Vec<Song> {
+/// `All`: code prefix or title/artist substring. Empty query lists nothing.
+pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
     let q = q.trim();
     if q.is_empty() {
         return Vec::new();
     }
     let like = format!("%{}%", q.replace(['%', '_'], ""));
     let prefix = format!("{}%", q.replace(['%', '_'], ""));
-    let mut st = db
-        .prepare_cached(
-            "SELECT kind, code, title, artist, key, path FROM songs
-             WHERE code LIKE ?1 OR title LIKE ?2 OR artist LIKE ?2
-             ORDER BY code LIKE ?1 DESC, title LIMIT ?3",
-        )
-        .unwrap();
+    let filter = match mode {
+        Mode::All => "code LIKE ?1 OR title LIKE ?2 OR artist LIKE ?2",
+        Mode::Code => "code LIKE ?1 AND ?2 = ?2",
+        Mode::Title => "title LIKE ?2 AND ?1 = ?1",
+        Mode::Artist => "artist LIKE ?2 AND ?1 = ?1",
+    };
+    let sql = format!(
+        "SELECT kind, code, title, artist, key, path FROM songs WHERE {filter}
+         ORDER BY code LIKE ?1 DESC, code, title LIMIT ?3"
+    );
+    let mut st = db.prepare_cached(&sql).unwrap();
     st.query_map(params![prefix, like, limit as i64], |r| {
-        Ok(Song { kind: r.get(0)?, code: r.get(1)?, title: r.get(2)?, artist: r.get(3)?, key: r.get(4)?, path: r.get(5)? })
+        Ok(Song {
+            kind: r.get(0)?,
+            code: r.get(1)?,
+            title: r.get(2)?,
+            artist: r.get(3)?,
+            key: r.get(4)?,
+            path: r.get(5)?,
+            transpose: 0,
+        })
     })
     .map(|rows| rows.flatten().collect())
     .unwrap_or_default()
@@ -123,14 +167,15 @@ pub fn song_of(p: &Path) -> Option<Song> {
                 artist: e.info("ARTIST").into(),
                 key: e.info("KEY").into(),
                 path,
+                transpose: 0,
             })
         }
         "mid" | "midi" if cur_path(p).is_some() => {
             let l = ncn::parse_lyr(&std::fs::read(lyr_path(p)?).ok()?);
-            Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path })
+            Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path, transpose: 0 })
         }
         "kar" | "mid" | "midi" => {
-            Some(Song { kind: "KAR".into(), code: stem(p), title: stem(p), artist: String::new(), key: String::new(), path })
+            Some(Song { kind: "KAR".into(), code: stem(p), title: stem(p), path, ..Default::default() })
         }
         _ => None,
     }
@@ -172,17 +217,18 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
             }
             let midi = player::parse_midi(&e.midi)?;
             let lines = ncn::time_lines(&ncn::parse_lyr(&e.lyric).lines, &ncn::parse_cur(&e.cursor, midi.ppq));
-            Ok(Loaded { midi, lines })
+            let vocal_ch = e.info("VOCAL_CHANNEL").parse::<u8>().ok().filter(|c| (1..=16).contains(c)).map_or(8, |c| c - 1);
+            Ok(Loaded { midi, lines, vocal_ch })
         }
         "NCN" => {
             let midi = player::parse_midi(&read(p)?)?;
             let lyr = ncn::parse_lyr(&read(&lyr_path(p).ok_or("missing .lyr")?)?);
             let cur = ncn::parse_cur(&read(&cur_path(p).ok_or("missing .cur")?)?, midi.ppq);
-            Ok(Loaded { lines: ncn::time_lines(&lyr.lines, &cur), midi })
+            Ok(Loaded { lines: ncn::time_lines(&lyr.lines, &cur), midi, vocal_ch: 8 })
         }
         _ => {
             let midi = player::parse_midi(&read(p)?)?;
-            Ok(Loaded { lines: ncn::kar_lines(&midi.syllables), midi })
+            Ok(Loaded { lines: ncn::kar_lines(&midi.syllables), midi, vocal_ch: 8 })
         }
     }
 }
@@ -209,10 +255,13 @@ mod tests {
         let mut db = open(Path::new(":memory:")).unwrap();
         let n = scan(&mut db, &[root.clone()], &AtomicUsize::new(0)).unwrap();
         assert_eq!(n, 2);
-        let s = search(&db, "ลม", 10);
+        let s = search(&db, "ลม", Mode::All, 10);
         assert_eq!((s[0].kind.as_str(), s[0].code.as_str(), s[0].key.as_str()), ("NCN", "00042", "Am"));
-        assert_eq!(search(&db, "770", 10)[0].title, "ฝนตก");
-        assert_eq!(search(&db, "ใคร", 10)[0].kind, "EMK");
+        assert_eq!(search(&db, "770", Mode::All, 10)[0].title, "ฝนตก");
+        assert!(search(&db, "770", Mode::Title, 10).is_empty());
+        assert_eq!(search(&db, "ใคร", Mode::Artist, 10).len(), 1);
+        assert!(search(&db, "ใคร", Mode::Code, 10).is_empty());
+        assert_eq!(search(&db, "ใคร", Mode::All, 10)[0].kind, "EMK");
         assert!(lyr_path(&root.join("NCN/Song/A/00042.mid")).is_some());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -227,7 +276,7 @@ mod tests {
         let mut db = open(Path::new(":memory:")).unwrap();
         scan(&mut db, &[dir], &AtomicUsize::new(0)).unwrap();
         for q in ["000001", "90001", "90002"] {
-            let s = search(&db, q, 1).pop().unwrap_or_else(|| panic!("{q} not found"));
+            let s = search(&db, q, Mode::Code, 1).pop().unwrap_or_else(|| panic!("{q} not found"));
             let l = load(&s).unwrap();
             assert!(!l.lines.is_empty() && l.lines[0].start() != u32::MAX, "{q}: no timed lyrics");
         }
