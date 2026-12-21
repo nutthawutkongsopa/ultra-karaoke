@@ -106,6 +106,7 @@ pub struct App {
     dirs: String,
     on_top_applied: Option<bool>,
     mixer_open: bool,
+    synth_open: bool,
     /// Mixer tab: 0 channels, 1 instrument families, 2 patch locks.
     mixer_tab: u8,
     /// Effects tab: 0 master, 1 buses.
@@ -369,6 +370,7 @@ impl App {
             dirs,
             on_top_applied: None,
             mixer_open: false,
+            synth_open: false,
             mixer_tab: 0,
             fx_tab: 0,
             settings_tab: 0,
@@ -725,6 +727,7 @@ impl App {
             }
             (Key::F12, _) => self.show_settings = !self.show_settings,
             (Key::F2, _) => self.mixer_open = !self.mixer_open,
+            (Key::F10, _) => self.synth_open = !self.synth_open,
             (Key::F3, _) => self.fx_open = !self.fx_open,
             (Key::F4, _) => {
                 self.medley = !self.medley;
@@ -863,6 +866,10 @@ impl App {
             self.show_settings = true;
             ui.close();
         }
+        if ui.button(format!("{}  F10", t("ซินธ์มิกเซอร์…"))).clicked() {
+            self.synth_open = true;
+            ui.close();
+        }
         if ui.button(format!("{}  F2", t("มิกเซอร์…"))).clicked() {
             self.mixer_open = true;
             ui.close();
@@ -958,7 +965,7 @@ impl App {
                 ui.label(t("โปรแกรมคาราโอเกะ MIDI (EMK, NCN, KAR) สำหรับ Linux และ Windows"));
                 ui.label("MIT License");
                 ui.small("egui · rustysynth · cosmic-text · cpal · midir · rusqlite · EMK format notes: RustyKaraoke/karalib");
-                ui.small("Instrument pictures: Microsoft Fluent Emoji (MIT)");
+                ui.small("Instrument pictures: generated for this project · Microsoft Fluent Emoji (MIT)");
                 ui.hyperlink(crate::update::releases_page());
                 ui.button(t("ปิด")).clicked()
             });
@@ -1588,13 +1595,30 @@ impl eframe::App for App {
             && let Some(p) = self.player.clone()
         {
             let mut open = true;
-            let mut cfg = self.prefs.engine.clone();
-            let (cc, lc) = crate::mixer_ui::window(&ctx, &p, &mut cfg, &mut self.prefs.locks, &mut self.icons, &mut self.mixer_tab, &mut open);
-            self.mixer_open = open;
-            if lc {
+            if crate::mixer_ui::window(&ctx, &p, &mut self.prefs.locks, &mut self.mixer_tab, &mut open) {
                 self.prefs.save(&self.db);
             }
-            if cc {
+            self.mixer_open = open;
+        }
+        // synth mixer: its own OS window (like HandyKaraoke's), so it can be large or on another screen
+        if self.synth_open
+            && let Some(p) = self.player.clone()
+        {
+            let mut cfg = self.prefs.engine.clone();
+            let mut close = false;
+            let icons = &mut self.icons;
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("synth-mixer"),
+                egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 560.0]),
+                |ui, _| {
+                    egui::CentralPanel::default().show(ui, |ui| crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons));
+                    close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
+                },
+            );
+            if close {
+                self.synth_open = false;
+            }
+            if cfg != self.prefs.engine {
                 let dev = self.prefs.audio_device.clone();
                 self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }

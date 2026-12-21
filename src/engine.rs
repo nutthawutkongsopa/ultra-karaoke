@@ -180,6 +180,9 @@ pub struct EngineCfg {
     /// Built-in pictures were given to the default-named groups (done once).
     #[serde(default)]
     pub icons_seeded: bool,
+    /// Which built-in picture set the defaults came from (2 = generated instrument set).
+    #[serde(default)]
+    pub icons_set: u8,
     /// Hardware MIDI out port name per channel (None = internal synth).
     pub midi_out: Vec<Option<String>>,
 }
@@ -200,6 +203,7 @@ impl Default for EngineCfg {
             groups: default_groups(),
             inst: Vec::new(),
             icons_seeded: true,
+            icons_set: 2,
             midi_out: vec![None; 16],
         }
     }
@@ -316,6 +320,18 @@ impl EngineCfg {
                 }
             }
             self.icons_seeded = true;
+        }
+        if self.icons_set < 2 {
+            // move groups still on the old default pictures to the new set; user picks stay
+            for g in &mut self.groups {
+                if let Some(i) = crate::gm::INST.iter().position(|(n, _)| *n == g.name) {
+                    let old = [crate::icons::key(crate::icons::OLD_DEFAULT[i]), crate::icons::key(&crate::icons::OLD_DEFAULT[i][7..])];
+                    if g.icon.is_empty() || old.contains(&g.icon) {
+                        g.icon = crate::icons::key(crate::icons::DEFAULT[i]);
+                    }
+                }
+            }
+            self.icons_set = 2;
         }
         for g in &mut self.groups {
             g.members.retain(|&m| m < 128);
@@ -435,15 +451,22 @@ mod tests {
         let older: EngineCfg = serde_json::from_str(r#"{"inst":[{"gain":0.5,"mute":true,"solo":false,"bus":null}]}"#).unwrap();
         let older = older.sanitize();
         assert_eq!((older.groups[0].name.as_str(), older.groups[0].strip.gain, older.groups[0].strip.mute), ("Piano", 0.5, true));
-        assert_eq!(older.groups[0].icon, "builtin:musical_keyboard");
+        assert_eq!(older.groups[0].icon, "builtin:grand_piano");
         // a config with groups but no pictures yet gets them once; a cleared picture then stays cleared
         let mut plain = EngineCfg::default();
         plain.groups[5].icon.clear();
         plain.icons_seeded = false;
         let mut seeded = plain.sanitize();
-        assert_eq!(seeded.groups[5].icon, "builtin:guitar");
+        assert_eq!(seeded.groups[5].icon, "builtin:electric_bass");
         seeded.groups[5].icon.clear();
         assert_eq!(seeded.sanitize().groups[5].icon, "");
+        // configs on the old (Fluent) defaults move to the new pictures; a user's own pick stays
+        let mut old = EngineCfg::default();
+        old.icons_set = 0;
+        old.groups[0].icon = "builtin:musical_keyboard".into();
+        old.groups[1].icon = "/home/me/organ.png".into();
+        let up = old.sanitize();
+        assert_eq!((up.groups[0].icon.as_str(), up.groups[1].icon.as_str()), ("builtin:grand_piano", "/home/me/organ.png"));
 
         // instrument routing, mute and solo
         let mut c = EngineCfg::default();

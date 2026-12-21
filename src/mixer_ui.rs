@@ -182,7 +182,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
 
 /// Synth mixer (HandyKaraoke's "Handy Synth Mixer"): one strip per instrument type with
 /// mute/solo, VU, fader and bus routing, the 11 genre SoundFont presets on top, bus strips last.
-fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons) {
+pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons) {
     let (levels, bus_peaks) = {
         let p = player.lock().unwrap();
         (p.inst_levels.clone(), p.bus_peaks.clone())
@@ -305,9 +305,9 @@ fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
     });
 }
 
-/// F2. `tab`: 0 synth mixer, 1 channels, 2 locks. Returns (engine config changed, locks changed).
-pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, locks: &mut Locks, icons: &mut Icons, tab: &mut u8, open: &mut bool) -> (bool, bool) {
-    let (c0, l0) = (cfg.clone(), *locks);
+/// F2. `tab`: 0 channels, 1 locks. Returns true when the locks changed.
+pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, locks: &mut Locks, tab: &mut u8, open: &mut bool) -> bool {
+    let l0 = *locks;
     egui::Window::new(t("มิกเซอร์ (F2)"))
         .open(open)
         .collapsible(false)
@@ -317,24 +317,24 @@ pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut Engine
         .default_pos(Pos2::new(ctx.content_rect().center().x, 150.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(tab, 0, t("ซินธ์มิกเซอร์"));
-                ui.selectable_value(tab, 1, t("16 ช่อง"));
-                ui.selectable_value(tab, 2, t("ล็อกเสียง"));
+                ui.selectable_value(tab, 0, t("16 ช่อง"));
+                ui.selectable_value(tab, 1, t("ล็อกเสียง"));
+                theme::help(ui, t("ซินธ์มิกเซอร์อยู่หน้าต่างแยก (F10)"));
             });
             ui.separator();
             match tab {
-                0 => synth_tab(ui, player, cfg, icons),
-                1 => channels(ui, player),
+                0 => channels(ui, player),
                 _ => locks_tab(ui, locks),
             }
         });
-    let (cc, lc) = (*cfg != c0, *locks != l0);
+    let lc = *locks != l0;
     if lc {
         let mut p = player.lock().unwrap();
         p.locks = *locks;
         p.apply_all();
     }
-    (cc, lc) // a config change goes through the app (saved, then pushed to the player)
+    lc
+
 }
 
 #[cfg(test)]
