@@ -105,14 +105,39 @@ const EN: &[(&str, &str)] = &[
     ("แสดง VU meter บนจอ", "Show VU meter on screen"),
     ("ค้างค่าสูงสุด (วินาที)", "Peak hold (s)"),
     ("เปิดมิกเซอร์ (F2)", "Open mixer (F2)"),
+    ("+ เพิ่มเอฟเฟกต์", "+ Add effect"),
+    ("สเตอริโอ", "Stereo"),
+    ("โมโน", "Mono"),
+    ("ลำโพงซ้าย", "Left speaker"),
+    ("ลำโพงขวา", "Right speaker"),
+    ("เอฟเฟกต์และการต่อเสียง (F3)", "Effects & routing (F3)"),
+    ("เสียงรวม (Master)", "Master"),
+    ("บัสกรุ๊ป", "Bus groups"),
+    ("แต่ละบัสมีเอฟเฟกต์และลำโพงของตัวเอง ช่องที่ไม่ได้เลือกในบัสไหนจะเล่นผ่านบัสหลัก", "Each bus has its own effects and speaker; channels no bus claims play through the main bus"),
+    ("ระดับ", "Level"),
+    ("ลบบัส", "Remove bus"),
+    ("ช่อง", "Ch"),
+    ("บัสหลัก: ทุกช่องที่บัสอื่นไม่ได้เลือก", "Main bus: every channel no other bus claims"),
+    ("+ เพิ่มบัส", "+ Add bus"),
+    ("ซาวด์ฟ้อนท์", "SoundFonts"),
+    ("+ เพิ่มซาวด์ฟ้อนท์…", "+ Add SoundFont…"),
+    ("ตารางเลือกใช้ซาวด์ฟ้อนท์ตามเครื่องดนตรี", "SoundFont per instrument"),
+    ("กลอง (ช่อง 10)", "Drums (ch 10)"),
+    ("ทั้งกลุ่ม", "Whole family"),
+    ("อุปกรณ์เสียงและ MIDI out", "Audio device & MIDI out"),
+    ("อุปกรณ์เสียงออก", "Output device"),
+    ("ค้นหาอุปกรณ์ใหม่", "Rescan devices"),
+    ("ส่งช่องสัญญาณออกไปเครื่องดนตรีภายนอก (MIDI out)", "Send channels to external instruments (MIDI out)"),
+    ("ไม่พบพอร์ต MIDI out", "No MIDI out ports found"),
+    ("ซินธ์ภายใน", "Internal synth"),
     ("รหัสเพลง", "Code"),
     ("ชื่อเพลง", "Title"),
     ("ศิลปิน", "Artist"),
     ("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F3 เอฟเฟกต์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
       F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง",
      "Shortcuts: type to search · ←→ browse · ↑↓ queue · Ins/Del key · Ctrl+↑↓ volume · Ctrl+←→ tempo · \
-      * guide vocal · Space song info · F2 mixer · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
+      * guide vocal · Space song info · F2 mixer · F3 effects · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
       F11 fullscreen · Ctrl+M K J H L U I O P drums"),
 ];
 
@@ -126,7 +151,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("mixer_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

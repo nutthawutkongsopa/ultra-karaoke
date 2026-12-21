@@ -2,6 +2,7 @@
 
 use crate::library::{get_setting, set_setting};
 use crate::lyrics::Style;
+use crate::engine::EngineCfg;
 use crate::player::Locks;
 use rusqlite::Connection;
 
@@ -25,6 +26,10 @@ pub struct Prefs {
     pub show_vu: bool,
     /// Seconds the VU peak marker holds.
     pub vu_hold: f64,
+    /// Buses, FX, SoundFont map and MIDI out (JSON in the settings table).
+    pub engine: EngineCfg,
+    /// Output device name ("" = system default).
+    pub audio_device: String,
 }
 
 impl Default for Prefs {
@@ -43,6 +48,8 @@ impl Default for Prefs {
             locks: Locks::default(),
             show_vu: true,
             vu_hold: 1.5,
+            engine: EngineCfg::default(),
+            audio_device: String::new(),
         }
     }
 }
@@ -93,6 +100,8 @@ impl Prefs {
             locks: Locks { bass: patch("lock_bass"), drums: patch("lock_drums"), melody: patch("lock_melody") },
             show_vu: flag("show_vu", d.show_vu),
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
+            engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
+            audio_device: g("audio_device"),
         }
     }
 
@@ -118,6 +127,8 @@ impl Prefs {
             ("lock_melody", self.locks.melody.map_or(String::new(), |p| p.to_string())),
             ("show_vu", b(self.show_vu).to_string()),
             ("vu_hold", self.vu_hold.to_string()),
+            ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
+            ("audio_device", self.audio_device.clone()),
         ] {
             set_setting(db, k, &v);
         }
@@ -138,6 +149,9 @@ mod tests {
         p.groups[4] = 0.5;
         p.locks.drums = Some(25);
         p.show_vu = false;
+        p.engine.master[1].on = true;
+        p.engine.extra_soundfonts.push("/sf/b.sf2".into());
+        p.audio_device = "USB Audio".into();
         p.save(&db);
         assert!(Prefs::load(&db) == p);
         set_setting(&db, "lyric_fill", "nonsense");

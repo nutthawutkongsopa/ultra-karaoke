@@ -1,6 +1,7 @@
 //! MIDI sequencer + SoundFont synth, driven from the audio callback.
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+use crate::engine::{EngineCfg, FxState, Speaker};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::sync::Arc;
 
@@ -138,8 +139,31 @@ struct SongCh {
 
 const SONG_CH: SongCh = SongCh { vol: 100, pan: 64, reverb: 40, chorus: 0, program: 0 };
 
-pub struct Player {
+/// One synthesizer instance: plays the channels routed to `bus` with SoundFont `sf`.
+struct Slot {
+    bus: usize,
+    sf: usize,
     synth: Synthesizer,
+}
+
+struct BusRt {
+    l: [f32; BLOCK],
+    r: [f32; BLOCK],
+    fx: Vec<FxState>,
+}
+
+const NO_SLOT: u8 = u8::MAX;
+
+pub struct Player {
+    soundfonts: Vec<Arc<SoundFont>>,
+    cfg: EngineCfg,
+    slots: Vec<Slot>,
+    buses: Vec<BusRt>,
+    master_fx: Vec<FxState>,
+    /// Which slot a sounding note went to, so its note-off follows it.
+    route: [[u8; 128]; 16],
+    midi_outs: Vec<(String, midir::MidiOutputConnection)>,
+    volume: f32,
     pub strips: [Strip; 16],
     /// Per instrument-family gain (`gm::GROUPS`).
     pub groups: [f32; 17],
@@ -172,10 +196,20 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(sf: &Arc<SoundFont>, sample_rate: u32) -> Result<Self, String> {
-        let synth = Synthesizer::new(sf, &SynthesizerSettings::new(sample_rate as i32)).map_err(|e| e.to_string())?;
-        Ok(Player {
-            synth,
+    /// `soundfonts[0]` is the main SoundFont; `cfg` routes channels to buses/SoundFonts.
+    pub fn new(soundfonts: Vec<Arc<SoundFont>>, sample_rate: u32, cfg: EngineCfg) -> Result<Self, String> {
+        if soundfonts.is_empty() {
+            return Err("no SoundFont".into());
+        }
+        let mut p = Player {
+            soundfonts,
+            cfg: EngineCfg::default(),
+            slots: Vec::new(),
+            buses: Vec::new(),
+            master_fx: Vec::new(),
+            route: [[NO_SLOT; 128]; 16],
+            midi_outs: Vec::new(),
+            volume: 1.0,
             strips: [Strip::default(); 16],
             groups: [1.0; 17],
             locks: Locks::default(),
@@ -199,7 +233,88 @@ impl Player {
             left: [0.0; BLOCK],
             right: [0.0; BLOCK],
             pos: BLOCK,
-        })
+        };
+        p.configure(cfg, None)?;
+        Ok(p)
+    }
+
+    /// Rebuild synths/buses/FX for a new routing config (and optionally new SoundFonts),
+    /// then re-seek so every synth gets the song's state.
+    pub fn configure(&mut self, cfg: EngineCfg, soundfonts: Option<Vec<Arc<SoundFont>>>) -> Result<(), String> {
+        if let Some(sfs) = soundfonts.filter(|s| !s.is_empty()) {
+            self.soundfonts = sfs;
+        }
+        let sr = self.sample_rate as f32;
+        let n_sf = self.soundfonts.len();
+        let mut used: Vec<usize> = cfg.sf_map.iter().map(|&i| (i as usize).min(n_sf - 1)).collect();
+        used.push(0);
+        used.sort();
+        used.dedup();
+        let mut slots = Vec::new();
+        for bus in 0..cfg.buses.len() {
+            for &sf in &used {
+                let mut synth = Synthesizer::new(&self.soundfonts[sf], &SynthesizerSettings::new(sr as i32)).map_err(|e| e.to_string())?;
+                synth.set_master_volume(1.0); // overall level is applied once, after the mix
+                slots.push(Slot { bus, sf, synth });
+            }
+        }
+        self.buses = cfg
+            .buses
+            .iter()
+            .map(|b| BusRt { l: [0.0; BLOCK], r: [0.0; BLOCK], fx: b.fx.iter().map(|f| FxState::new(f.kind, sr)).collect() })
+            .collect();
+        self.master_fx = cfg.master.iter().map(|f| FxState::new(f.kind, sr)).collect();
+        self.slots = slots;
+        self.cfg = cfg;
+        self.route = [[NO_SLOT; 128]; 16];
+        let t = self.tick();
+        self.seek(t);
+        Ok(())
+    }
+
+    /// Update FX parameters / gains / speakers without rebuilding synths (same shape required).
+    pub fn tweak(&mut self, cfg: EngineCfg) -> Result<(), String> {
+        let same_shape = cfg.buses.len() == self.cfg.buses.len()
+            && cfg.buses.iter().zip(&self.cfg.buses).all(|(a, b)| a.channels == b.channels && a.fx.iter().map(|f| f.kind).eq(b.fx.iter().map(|f| f.kind)))
+            && cfg.master.iter().map(|f| f.kind).eq(self.cfg.master.iter().map(|f| f.kind))
+            && cfg.sf_map == self.cfg.sf_map
+            && cfg.extra_soundfonts == self.cfg.extra_soundfonts
+            && cfg.midi_out == self.cfg.midi_out;
+        if same_shape {
+            self.cfg = cfg;
+            Ok(())
+        } else {
+            self.configure(cfg, None)
+        }
+    }
+
+    /// Hardware MIDI outputs, by port name (channels choose one in `EngineCfg::midi_out`).
+    pub fn set_midi_outs(&mut self, outs: Vec<(String, midir::MidiOutputConnection)>) {
+        self.all_notes_off_hw();
+        self.midi_outs = outs;
+    }
+
+    fn all_notes_off_hw(&mut self) {
+        for (_, c) in &mut self.midi_outs {
+            for ch in 0..16u8 {
+                let _ = c.send(&[0xB0 | ch, 123, 0]);
+            }
+        }
+    }
+
+    fn reset_synths(&mut self) {
+        for s in &mut self.slots {
+            s.synth.reset();
+            s.synth.set_master_volume(1.0);
+        }
+        self.route = [[NO_SLOT; 128]; 16];
+        self.all_notes_off_hw();
+    }
+
+    fn slot_for(&self, ch: u8) -> usize {
+        let bus = self.cfg.bus_of(ch);
+        let sf = self.cfg.sf_of(ch, self.program(ch), self.soundfonts.len());
+        self.slots.iter().position(|s| s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
     }
 
     pub fn load(&mut self, midi: Midi) {
@@ -212,7 +327,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.midi = None;
         self.playing = false;
-        self.synth.reset();
+        self.reset_synths();
     }
 
     pub fn tick(&self) -> u32 {
@@ -234,7 +349,9 @@ impl Player {
     /// Silence (or restore) the guide-melody channel.
     pub fn set_mute(&mut self, ch: Option<u8>) {
         if let Some(c) = ch.or(self.muted) {
-            self.synth.note_off_all_channel(c as i32, false);
+            for s in &mut self.slots {
+                s.synth.note_off_all_channel(c as i32, false);
+            }
         }
         self.muted = ch;
     }
@@ -258,11 +375,7 @@ impl Player {
 
     /// Live note from the keyboard drum pads.
     pub fn note(&mut self, ch: u8, key: u8, on: bool) {
-        if on {
-            self.synth.note_on(ch as i32, key as i32, 100);
-        } else {
-            self.synth.note_off(ch as i32, key as i32);
-        }
+        self.send(ch, if on { 0x90 } else { 0x80 }, key, if on { 100 } else { 0 });
     }
 
     /// Past the end (or the medley cut) and the tail has rung out.
@@ -278,18 +391,51 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, v: f32) {
-        self.synth.set_master_volume(v);
+        self.volume = v;
     }
 
     pub fn set_transpose(&mut self, t: i32) {
         self.transpose = t.clamp(-12, 12);
-        self.synth.note_off_all(true); // held notes were started at the old pitch
+        // held notes were started at the old pitch
+        for s in &mut self.slots {
+            s.synth.note_off_all(true);
+        }
+        self.route = [[NO_SLOT; 128]; 16];
+        self.all_notes_off_hw();
     }
 
     fn send(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
         #[cfg(test)]
         self.sent.push([ch, cmd, d1, d2]);
-        self.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+        let c = ch as usize;
+        if let Some(port) = &self.cfg.midi_out[c]
+            && let Some((_, conn)) = self.midi_outs.iter_mut().find(|(n, _)| n == port)
+        {
+            let msg = [cmd | ch, d1, d2];
+            let _ = conn.send(if matches!(cmd, 0xC0 | 0xD0) { &msg[..2] } else { &msg });
+            return;
+        }
+        match cmd {
+            0x90 if d2 > 0 => {
+                let s = self.slot_for(ch);
+                self.route[c][d1 as usize & 127] = s as u8;
+                self.slots[s].synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+            }
+            0x80 | 0x90 => {
+                let s = std::mem::replace(&mut self.route[c][d1 as usize & 127], NO_SLOT);
+                for (i, slot) in self.slots.iter_mut().enumerate() {
+                    if s == NO_SLOT || i == s as usize {
+                        slot.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+                    }
+                }
+            }
+            // controllers, programs, bends: every synth keeps the same channel state
+            _ => {
+                for slot in &mut self.slots {
+                    slot.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+                }
+            }
+        }
     }
 
     fn audible(&self, ch: usize) -> bool {
@@ -349,7 +495,7 @@ impl Player {
 
     /// Jump to `target`: replay every non-note event before it so programs/CCs/tempo match.
     pub fn seek(&mut self, target: u32) {
-        self.synth.reset();
+        self.reset_synths();
         self.song = [SONG_CH; 16];
         self.us_per_qn = 500_000.0;
         self.idx = 0;
@@ -427,7 +573,7 @@ impl Player {
                 self.idx += 1;
             }
         }
-        self.synth.render(&mut self.left, &mut self.right);
+        self.mix();
         self.pos = 0;
         // meters fall 20 dB per second, like a VU ballistic
         let decay = (-(BLOCK as f64) / self.sample_rate * std::f64::consts::LN_10).exp() as f32;
@@ -436,6 +582,52 @@ impl Player {
         }
         let blk = self.left.iter().chain(&self.right).fold(0f32, |m, s| m.max(s.abs()));
         self.peak = (self.peak * decay).max(blk);
+    }
+
+    /// Render every synth into its bus, run bus FX + speaker routing, then the master chain.
+    fn mix(&mut self) {
+        for b in &mut self.buses {
+            b.l = [0.0; BLOCK];
+            b.r = [0.0; BLOCK];
+        }
+        let (mut tl, mut tr) = ([0f32; BLOCK], [0f32; BLOCK]);
+        for s in &mut self.slots {
+            s.synth.render(&mut tl, &mut tr);
+            let b = &mut self.buses[s.bus];
+            for i in 0..BLOCK {
+                b.l[i] += tl[i];
+                b.r[i] += tr[i];
+            }
+        }
+        let (mut ml, mut mr) = ([0f32; BLOCK], [0f32; BLOCK]);
+        for (b, cfg) in self.buses.iter_mut().zip(&self.cfg.buses) {
+            for (fx, slot) in b.fx.iter_mut().zip(&cfg.fx) {
+                if slot.on {
+                    fx.run(&slot.params, &mut b.l, &mut b.r);
+                }
+            }
+            for i in 0..BLOCK {
+                let (l, r) = (b.l[i] * cfg.gain, b.r[i] * cfg.gain);
+                let m = (l + r) * 0.5;
+                let (l, r) = match cfg.speaker {
+                    Speaker::Stereo => (l, r),
+                    Speaker::Mono => (m, m),
+                    Speaker::Left => (m, 0.0),
+                    Speaker::Right => (0.0, m),
+                };
+                ml[i] += l;
+                mr[i] += r;
+            }
+        }
+        for (fx, slot) in self.master_fx.iter_mut().zip(&self.cfg.master) {
+            if slot.on {
+                fx.run(&slot.params, &mut ml, &mut mr);
+            }
+        }
+        for i in 0..BLOCK {
+            self.left[i] = ml[i] * self.volume;
+            self.right[i] = mr[i] * self.volume;
+        }
     }
 
     /// Fill an interleaved output buffer.
@@ -480,7 +672,7 @@ mod tests {
         let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
         let sf = Arc::new(SoundFont::new(&mut f).unwrap());
         let energy = |mute: Option<u8>| {
-            let mut p = Player::new(&sf, 44100).unwrap();
+            let mut p = Player::new(vec![sf.clone()], 44100, EngineCfg::default()).unwrap();
             p.load(parse_midi(&smf()).unwrap()); // the note is on channel 0
             p.set_mute(mute);
             let mut buf = vec![0f32; 44100 / 2];
@@ -496,7 +688,7 @@ mod tests {
     fn mixer_overrides() {
         let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
         let sf = Arc::new(SoundFont::new(&mut f).unwrap());
-        let mut p = Player::new(&sf, 44100).unwrap();
+        let mut p = Player::new(vec![sf.clone()], 44100, EngineCfg::default()).unwrap();
         p.load(parse_midi(&smf()).unwrap()); // ch0 program 5, no CC7 (song volume defaults to 100)
         p.fill(&mut [0f32; 2 * BLOCK], 2); // play the tick-0 events
         let last = |p: &Player, ch: u8, cmd: u8, d1: u8| p.sent.iter().rev().find(|m| m[0] == ch && m[1] == cmd && (cmd == 0xC0 || m[2] == d1)).copied();
@@ -530,6 +722,30 @@ mod tests {
         p.dispatch(Ev::Msg { ch: 0, cmd: 0xB0, d1: 7, d2: 80 });
         // 80 × strip 0.5; ch0 now plays strings (program 40), so the piano-family gain no longer applies
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 40);
+    }
+
+    #[test]
+    fn buses_soundfonts_and_speakers() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let mut cfg = EngineCfg::default();
+        cfg.sf_map[5] = 1; // the test song's patch plays from the second SoundFont
+        cfg.buses.push(crate::engine::BusCfg {
+            name: "Left only".into(),
+            channels: 1, // ch0
+            gain: 1.0,
+            speaker: Speaker::Left,
+            fx: vec![crate::engine::FxSlot::new(crate::engine::FxKind::Echo)],
+        });
+        let mut p = Player::new(vec![sf.clone(), sf.clone()], 44100, cfg).unwrap();
+        assert_eq!(p.slots.len(), 4); // 2 buses × 2 SoundFonts
+        p.load(parse_midi(&smf()).unwrap());
+        let mut buf = vec![0f32; 2 * 4410];
+        p.fill(&mut buf, 2);
+        let s = p.route[0][60] as usize;
+        assert_eq!((p.slots[s].bus, p.slots[s].sf), (1, 1));
+        let (l, r): (f32, f32) = buf.chunks(2).fold((0.0, 0.0), |a, x| (a.0 + x[0] * x[0], a.1 + x[1] * x[1]));
+        assert!(l > 0.1 && r == 0.0, "left {l} right {r}");
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::i18n::t;
 use crate::library::{self, Mode, Song};
 use crate::lyrics::{self, Renderer, Style};
 use crate::ncn::Line;
+use crate::engine::EngineCfg;
 use crate::player::Player;
 use crate::prefs::Prefs;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -106,17 +107,81 @@ pub struct App {
     mixer_view: u8,
     /// Master VU peak-hold: (level, time it was set).
     vu_hold: (f32, f64),
+    fx_open: bool,
+    devices: Vec<String>,
+    ports: Vec<String>,
 }
 
-fn start_audio(sf_path: &str) -> Result<(Arc<Mutex<Player>>, cpal::Stream), String> {
-    let mut f = std::io::BufReader::new(std::fs::File::open(sf_path).map_err(|e| format!("SoundFont {sf_path}: {e}"))?);
-    let sf = Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont: {e}"))?);
-    let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
+fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
+    let mut f = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| format!("SoundFont {path}: {e}"))?);
+    Ok(Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont {path}: {e}"))?))
+}
+
+/// Main SoundFont plus the engine's extras. A broken extra falls back to the main one so
+/// the SoundFont map's indices stay valid; its error is returned alongside.
+fn load_soundfonts(main: &str, cfg: &EngineCfg) -> Result<(Vec<Arc<rustysynth::SoundFont>>, Option<String>), String> {
+    let main = load_sf(main)?;
+    let mut err = None;
+    let mut v = vec![main.clone()];
+    for p in &cfg.extra_soundfonts {
+        v.push(load_sf(p).unwrap_or_else(|e| {
+            err = Some(e);
+            main.clone()
+        }));
+    }
+    Ok((v, err))
+}
+
+pub fn output_devices() -> Vec<String> {
+    use cpal::traits::HostTrait;
+    cpal::default_host().output_devices().map(|d| d.map(|d| d.to_string()).collect()).unwrap_or_default()
+}
+
+pub fn midi_ports() -> Vec<String> {
+    midir::MidiOutput::new("Ultra Karaoke")
+        .map(|m| m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Connect every MIDI out port the config names.
+fn connect_midi(cfg: &EngineCfg) -> (Vec<(String, midir::MidiOutputConnection)>, Option<String>) {
+    let mut names: Vec<&String> = cfg.midi_out.iter().flatten().collect();
+    names.sort();
+    names.dedup();
+    let mut out = Vec::new();
+    let mut err = None;
+    for name in names {
+        let r = midir::MidiOutput::new("Ultra Karaoke").map_err(|e| e.to_string()).and_then(|m| {
+            let port = m.ports().into_iter().find(|p| m.port_name(p).ok().as_ref() == Some(name)).ok_or(format!("MIDI port {name} not found"))?;
+            m.connect(&port, "ultra-karaoke").map_err(|e| e.to_string())
+        });
+        match r {
+            Ok(c) => out.push((name.clone(), c)),
+            Err(e) => err = Some(e),
+        }
+    }
+    (out, err)
+}
+
+/// A running player, its output stream, and a non-fatal warning to show.
+type Audio = (Arc<Mutex<Player>>, cpal::Stream, Option<String>);
+
+fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
+    let (sfs, warn) = load_soundfonts(sf_path, &prefs.engine)?;
+    let host = cpal::default_host();
+    let device = host
+        .output_devices()
+        .ok()
+        .and_then(|mut it| it.find(|d| !prefs.audio_device.is_empty() && d.to_string() == prefs.audio_device))
+        .or_else(|| host.default_output_device())
+        .ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let channels = config.channels as usize;
-    let player = Arc::new(Mutex::new(Player::new(&sf, config.sample_rate)?));
+    let player = Arc::new(Mutex::new(Player::new(sfs, config.sample_rate, prefs.engine.clone())?));
+    let (outs, midi_err) = connect_midi(&prefs.engine);
+    player.lock().unwrap().set_midi_outs(outs);
     let p = player.clone();
     let err = |e| eprintln!("audio: {e}");
     let stream = match format {
@@ -145,7 +210,7 @@ fn start_audio(sf_path: &str) -> Result<(Arc<Mutex<Player>>, cpal::Stream), Stri
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((player, stream))
+    Ok((player, stream, warn.or(midi_err)))
 }
 
 /// egui has no Thai glyphs; borrow a system Thai font for the UI text.
@@ -252,6 +317,9 @@ impl App {
             on_top_applied: None,
             mixer_view: 0,
             vu_hold: (0.0, 0.0),
+            fx_open: false,
+            devices: Vec::new(),
+            ports: Vec::new(),
         };
         app.restart_audio();
         // files given on the command line (or "open with") are queued straight away
@@ -280,8 +348,11 @@ impl App {
             self.toast(0.0, t("ยังไม่ได้เลือก SoundFont (.sf2) กด F12 เพื่อตั้งค่า"));
             return;
         }
-        match start_audio(&self.sf_path) {
-            Ok((p, s)) => {
+        match start_audio(&self.sf_path, &self.prefs) {
+            Ok((p, s, warn)) => {
+                if let Some(w) = warn {
+                    self.toast(0.0, w);
+                }
                 {
                     let mut pl = p.lock().unwrap();
                     pl.set_volume(self.volume);
@@ -539,6 +610,13 @@ impl App {
             }
             (Key::F12, _) => self.show_settings = !self.show_settings,
             (Key::F2, _) => self.mixer_view = (self.mixer_view + 1) % 3,
+            (Key::F3, _) => {
+                self.fx_open = !self.fx_open;
+                if self.fx_open {
+                    self.devices = output_devices();
+                    self.ports = midi_ports();
+                }
+            }
             (Key::F4, _) => {
                 self.medley = !self.medley;
                 let msg = if self.medley {
@@ -1092,7 +1170,7 @@ impl App {
 
             ui.separator();
             ui.label(t("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-                      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+                      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F3 เอฟเฟกต์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
                       F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง"));
         });
         self.show_settings = open;
@@ -1173,6 +1251,56 @@ impl eframe::App for App {
             }
             if !open {
                 self.mixer_view = 0;
+            }
+        }
+        if self.fx_open {
+            let mut open = true;
+            let mut cfg = self.prefs.engine.clone();
+            let mut dev = self.prefs.audio_device.clone();
+            let action = crate::fx_ui::window(&ctx, &mut cfg, &mut dev, &self.devices, &self.ports, &self.sf_path, &mut open);
+            self.fx_open = open;
+            let now = ctx.input(|i| i.time);
+            match action {
+                crate::fx_ui::Action::None => {}
+                crate::fx_ui::Action::Rescan => {
+                    self.devices = output_devices();
+                    self.ports = midi_ports();
+                }
+                crate::fx_ui::Action::Device => {
+                    self.prefs.audio_device = dev;
+                    self.prefs.save(&self.db);
+                    self.restart_audio();
+                }
+                crate::fx_ui::Action::ReloadSoundFonts => {
+                    self.prefs.engine = cfg.clone();
+                    self.prefs.save(&self.db);
+                    match load_soundfonts(&self.sf_path, &cfg) {
+                        Ok((sfs, warn)) => {
+                            if let Some(Err(e)) = self.with_player(|p| p.configure(cfg, Some(sfs))) {
+                                self.toast(now, e);
+                            }
+                            if let Some(w) = warn {
+                                self.toast(now, w);
+                            }
+                        }
+                        Err(e) => self.toast(now, e),
+                    }
+                }
+                crate::fx_ui::Action::MidiOuts | crate::fx_ui::Action::Tweak => {
+                    let reconnect = action == crate::fx_ui::Action::MidiOuts;
+                    self.prefs.engine = cfg.clone();
+                    self.prefs.save(&self.db);
+                    let (outs, err) = if reconnect { connect_midi(&cfg) } else { (Vec::new(), None) };
+                    let r = self.with_player(|p| {
+                        if reconnect {
+                            p.set_midi_outs(outs);
+                        }
+                        p.tweak(cfg)
+                    });
+                    if let Some(e) = err.or(r.and_then(Result::err)) {
+                        self.toast(now, e);
+                    }
+                }
             }
         }
         if self.now.is_some() || self.scan.is_some() {
