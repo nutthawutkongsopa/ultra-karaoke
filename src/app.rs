@@ -1626,7 +1626,6 @@ impl eframe::App for App {
             let icons = &mut self.icons;
             let mut song = self.now.as_ref().map(|n| n.profile.clone());
             let song_before = song.clone();
-            let mut renamed = None;
             let mut body = |ui: &mut egui::Ui, separate: &mut bool| {
                 ui.horizontal(|ui| {
                     let label = if *separate { t("รวมเข้าหน้าต่างหลัก") } else { t("แยกเป็นหน้าต่างใหม่") };
@@ -1634,9 +1633,7 @@ impl eframe::App for App {
                         *separate = !*separate;
                     }
                 });
-                if let Some(r) = crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut()) {
-                    renamed = Some(r);
-                }
+                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut());
             };
             if separate {
                 ctx.show_viewport_immediate(
@@ -1655,12 +1652,6 @@ impl eframe::App for App {
                     .resizable(true)
                     .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut separate)));
                 close = !open;
-            }
-            if let Some((from, to)) = renamed {
-                library::rename_song_profile(&self.db, &from, &to);
-                if let Some(s) = song.as_mut().filter(|s| **s == from) {
-                    *s = to;
-                }
             }
             if song != song_before
                 && let (Some(n), Some(sp)) = (self.now.as_mut(), song)
