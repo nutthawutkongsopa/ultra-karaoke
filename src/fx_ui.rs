@@ -2,7 +2,6 @@
 //! the settings window embeds (SoundFonts, SoundFont map, output device, MIDI out).
 
 use crate::engine::{BusCfg, EngineCfg, FX_KINDS, FxSlot, Speaker};
-use crate::gm;
 use crate::i18n::t;
 use crate::theme;
 
@@ -167,7 +166,7 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
     *cfg != before
 }
 
-/// Settings › sound & devices: extra SoundFonts, the instrument map, output device, MIDI out.
+/// Settings › sound & devices: extra SoundFonts, output device, MIDI out.
 /// The main SoundFont row is drawn by the caller.
 pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String, devices: &[String], ports: &[String]) -> Action {
     let before = cfg.clone();
@@ -187,15 +186,7 @@ pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String
         });
     }
     if let Some(i) = remove {
-        cfg.extra_soundfonts.remove(i);
-        let removed = (i + 1) as u8;
-        for m in &mut cfg.sf_map {
-            if *m == removed {
-                *m = 0;
-            } else if *m > removed {
-                *m -= 1;
-            }
-        }
+        cfg.remove_soundfont(i);
     }
     if ui.button(t("+ เพิ่มซาวด์ฟ้อนท์…")).clicked()
         && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
@@ -203,52 +194,7 @@ pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String
         cfg.extra_soundfonts.push(f.to_string_lossy().into_owned());
     }
 
-    let n = cfg.extra_soundfonts.len() + 1;
-    if n > 1 {
-        let name = |i: u8| if i == 0 { t("หลัก").to_string() } else { format!("{} {i}", t("เพิ่มเติม")) };
-        // `mixed`: the family's instruments currently use different SoundFonts
-        let combo = |ui: &mut egui::Ui, id: (u8, usize), v: &mut u8, mixed: bool| {
-            let shown = if mixed { t("ผสมกัน").to_string() } else { name(*v) };
-            egui::ComboBox::from_id_salt(id).width(120.0).selected_text(shown).show_ui(ui, |ui| {
-                for i in 0..n as u8 {
-                    ui.selectable_value(v, i, name(i));
-                }
-            });
-        };
-        theme::section(ui, t("เครื่องดนตรีไหนใช้ซาวด์ฟ้อนท์ไหน"));
-        ui.horizontal(|ui| {
-            ui.label(t("กำลังแก้ชุด"));
-            let mut p = cfg.sf_preset;
-            egui::ComboBox::from_id_salt("sfpreset").selected_text(format!("{p}. {}", t(gm::SF_PRESETS[p]))).show_ui(ui, |ui| {
-                for (i, n) in gm::SF_PRESETS.iter().enumerate() {
-                    ui.selectable_value(&mut p, i, format!("{i}. {}", t(n)));
-                }
-            });
-            cfg.set_sf_preset(p);
-        });
-        theme::help(ui, t("ชุดนี้คือชุดที่เลือกไว้ในซินธ์มิกเซอร์ (F2) ด้วย"));
-        egui::Grid::new("sfmap").num_columns(4).spacing([18.0, 6.0]).show(ui, |ui| {
-            ui.label(t("กลอง (ช่อง 10)"));
-            let mut v = cfg.sf_map[128].min((n - 1) as u8);
-            combo(ui, (0, 128), &mut v, false);
-            cfg.sf_map[128] = v;
-            for (g, gname) in gm::GROUPS.iter().enumerate().take(16) {
-                if (g + 1) % 2 == 0 {
-                    ui.end_row();
-                }
-                ui.label(*gname);
-                let fam = &cfg.sf_map[g * 8..g * 8 + 8];
-                let mixed = fam.iter().any(|&x| x != fam[0]);
-                // when mixed, no option is "current", so any pick applies to the whole family
-                let mut v = if mixed { u8::MAX } else { fam[0].min((n - 1) as u8) };
-                let before = v;
-                combo(ui, (1, g), &mut v, mixed);
-                if v != before {
-                    cfg.sf_map[g * 8..g * 8 + 8].iter_mut().for_each(|m| *m = v);
-                }
-            }
-        });
-    }
+    theme::help(ui, t("เลือกว่าแต่ละเครื่องดนตรีใช้ซาวด์ฟ้อนท์และเสียงไหน ได้ที่ซินธ์มิกเซอร์ (F10) › โปรไฟล์"));
 
     theme::section(ui, t("อุปกรณ์เสียงออก"));
     ui.horizontal(|ui| {

@@ -114,9 +114,6 @@ pub fn inst_of_drum(note: u8) -> usize {
         }
 }
 
-/// SoundFont map presets, switched from the synth mixer (genre names as in HandyKaraoke).
-pub const SF_PRESETS: [&str; 11] = ["ทั่วไป", "ลูกทุ่ง", "ลูกกรุง", "เพื่อชีวิต", "60's", "สตริง", "ร็อค", "รีมิกซ์", "ลำซิ่ง", "แจ๊ส", "ดนตรีไทย"];
-
 #[cfg(test)]
 mod tests {
     use super::*;

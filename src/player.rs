@@ -137,9 +137,10 @@ struct SongCh {
     reverb: u8,
     chorus: u8,
     program: u8,
+    bank: u8,
 }
 
-const SONG_CH: SongCh = SongCh { vol: 100, pan: 64, reverb: 40, chorus: 0, program: 0 };
+const SONG_CH: SongCh = SongCh { vol: 100, pan: 64, reverb: 40, chorus: 0, program: 0, bank: 0 };
 
 /// One synthesizer instance: plays the channels routed to `bus` with SoundFont `sf`.
 struct Slot {
@@ -259,10 +260,7 @@ impl Player {
         }
         let sr = self.sample_rate as f32;
         let n_sf = self.soundfonts.len();
-        let mut used: Vec<usize> = cfg.sf_map.iter().map(|&i| (i as usize).min(n_sf - 1)).collect();
-        used.push(0);
-        used.sort();
-        used.dedup();
+        let used = cfg.used_soundfonts(n_sf);
         let mut slots = Vec::new();
         for bus in 0..cfg.buses.len() {
             for &sf in &used {
@@ -292,7 +290,7 @@ impl Player {
         let same_shape = cfg.buses.len() == self.cfg.buses.len()
             && cfg.buses.iter().zip(&self.cfg.buses).all(|(a, b)| a.channels == b.channels && a.fx.iter().map(|f| f.kind).eq(b.fx.iter().map(|f| f.kind)))
             && cfg.master.iter().map(|f| f.kind).eq(self.cfg.master.iter().map(|f| f.kind))
-            && cfg.sf_map == self.cfg.sf_map
+            && cfg.used_soundfonts(self.soundfonts.len()) == self.cfg.used_soundfonts(self.soundfonts.len())
             && cfg.extra_soundfonts == self.cfg.extra_soundfonts
             && cfg.midi_out == self.cfg.midi_out;
         if same_shape {
@@ -341,7 +339,7 @@ impl Player {
 
     fn slot_for(&self, ch: u8, inst: Option<usize>) -> usize {
         let bus = self.cfg.bus_for(ch, inst);
-        let sf = self.cfg.sf_of(ch, self.program(ch), self.soundfonts.len());
+        let sf = self.cfg.sf_for(inst, self.soundfonts.len());
         self.slots.iter().position(|s| s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
     }
 
@@ -481,13 +479,48 @@ impl Player {
                     }
                 }
             }
-            // controllers, programs, bends: every synth keeps the same channel state
+            // programs: a mixer profile may give this channel's group its own preset in one SoundFont
+            0xC0 => {
+                for i in 0..self.slots.len() {
+                    let (bank, prog) = self.preset_for(ch, self.slots[i].sf).unwrap_or((self.song[c].bank as u16, d1));
+                    // rustysynth adds 128 to the bank on the drum channel itself
+                    let bank = if ch == DRUMS { bank.saturating_sub(128) } else { bank }.min(127);
+                    let synth = &mut self.slots[i].synth;
+                    synth.process_midi_message(ch as i32, 0xB0, 0, bank as i32);
+                    synth.process_midi_message(ch as i32, 0xC0, prog as i32, 0);
+                }
+            }
+            // controllers, bends: every synth keeps the same channel state
             _ => {
+                if cmd == 0xB0 && d1 == 0 {
+                    self.song[c].bank = d2;
+                }
                 for slot in &mut self.slots {
                     slot.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
                 }
             }
         }
+    }
+
+    /// Preset the active mixer profile puts on `ch` in SoundFont `sf`, if any.
+    fn preset_for(&self, ch: u8, sf: usize) -> Option<(u16, u8)> {
+        let n = self.soundfonts.len();
+        let hit = |g: usize| self.cfg.patch(Some(g)).filter(|_| self.cfg.sf_for(Some(g), n) == sf).and_then(|p| p.preset);
+        if ch == DRUMS {
+            // shortcut: one kit per SoundFont on channel 10 (the first drum group with one wins); split kits need separate synths per group
+            (0..self.cfg.groups.len()).filter(|&g| self.cfg.groups[g].drum).find_map(hit)
+        } else {
+            self.group(ch, 0).and_then(hit)
+        }
+    }
+
+    /// Presets in SoundFont `sf` as (bank, program, name), sorted.
+    pub fn presets(&self, sf: usize) -> Vec<(u16, u8, String)> {
+        let mut v: Vec<_> = self.soundfonts.get(sf).map_or(&[][..], |s| s.get_presets()).iter()
+            .map(|p| (p.get_bank_number() as u16, p.get_patch_number() as u8, p.get_name().to_string()))
+            .collect();
+        v.sort();
+        v
     }
 
     fn audible(&self, ch: usize) -> bool {
@@ -812,7 +845,8 @@ mod tests {
         let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
         let sf = Arc::new(SoundFont::new(&mut f).unwrap());
         let mut cfg = EngineCfg::default();
-        cfg.sf_map[5] = 1; // the test song's patch plays from the second SoundFont
+        // the test song's patch (program 5, the Piano strip) plays a violin from the second SoundFont
+        cfg.set_patch(0, Some(crate::engine::Patch { sf: 1, preset: Some((0, 40)), name: "Violin".into() }));
         cfg.buses.push(crate::engine::BusCfg {
             name: "Left only".into(),
             channels: 1, // ch0
@@ -827,6 +861,8 @@ mod tests {
         p.fill(&mut buf, 2);
         let s = p.route[0][60] as usize;
         assert_eq!((p.slots[s].bus, p.slots[s].sf), (1, 1));
+        assert_eq!((p.preset_for(0, 1), p.preset_for(0, 0), p.preset_for(9, 1)), (Some((0, 40)), None, None));
+        assert!(p.presets(1).iter().any(|x| x.0 == 128)); // drum kits are listed too
         let (l, r): (f32, f32) = buf.chunks(2).fold((0.0, 0.0), |a, x| (a.0 + x[0] * x[0], a.1 + x[1] * x[1]));
         assert!(l > 0.1 && r == 0.0, "left {l} right {r}");
     }

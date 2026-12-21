@@ -83,7 +83,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS songs (id INTEGER PRIMARY KEY, kind TEXT, code TEXT, title TEXT,
            artist TEXT, key TEXT, path TEXT UNIQUE);
-         CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);",
+         CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
+         CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);",
     )?;
     Ok(db)
 }
@@ -94,6 +95,29 @@ pub fn get_setting(db: &Connection, k: &str) -> String {
 
 pub fn set_setting(db: &Connection, k: &str, v: &str) {
     let _ = db.execute("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", [k, v]);
+}
+
+/// Mixer profile a song is tied to ("" = none, plays with the default profile).
+/// Kept apart from `songs`, which a rescan rebuilds.
+pub fn song_profile(db: &Connection, path: &str) -> String {
+    db.query_row("SELECT profile FROM song_profiles WHERE path = ?", [path], |r| r.get(0)).unwrap_or_default()
+}
+
+pub fn set_song_profile(db: &Connection, path: &str, profile: &str) {
+    let _ = if profile.is_empty() {
+        db.execute("DELETE FROM song_profiles WHERE path = ?", [path])
+    } else {
+        db.execute("INSERT OR REPLACE INTO song_profiles (path, profile) VALUES (?, ?)", [path, profile])
+    };
+}
+
+/// Keep songs tied to a profile when it is renamed ("" `to` = it was deleted).
+pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
+    let _ = if to.is_empty() {
+        db.execute("DELETE FROM song_profiles WHERE profile = ?", [from])
+    } else {
+        db.execute("UPDATE song_profiles SET profile = ? WHERE profile = ?", [to, from])
+    };
 }
 
 pub fn count(db: &Connection) -> usize {
@@ -380,6 +404,19 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn song_profiles() {
+        let db = open(Path::new(":memory:")).unwrap();
+        set_song_profile(&db, "/a.emk", "ลูกทุ่ง");
+        set_song_profile(&db, "/b.emk", "ลูกทุ่ง");
+        assert_eq!((song_profile(&db, "/a.emk").as_str(), song_profile(&db, "/c.emk").as_str()), ("ลูกทุ่ง", ""));
+        rename_song_profile(&db, "ลูกทุ่ง", "หมอลำ");
+        assert_eq!(song_profile(&db, "/b.emk"), "หมอลำ");
+        set_song_profile(&db, "/a.emk", "");
+        rename_song_profile(&db, "หมอลำ", "");
+        assert_eq!((song_profile(&db, "/a.emk").as_str(), song_profile(&db, "/b.emk").as_str()), ("", ""));
+    }
 
     #[test]
     fn scan_and_search() {

@@ -225,11 +225,11 @@ impl App {
         theme::help(ui, t("แต่ละกลุ่มคือหนึ่งแถบในซินธ์มิกเซอร์ (F2) เลือกได้ว่ากลุ่มไหนคุมเครื่องดนตรีหมายเลขใด (1-128) หรือชิ้นกลองไหน"));
         ui.horizontal(|ui| {
             if ui.button(t("+ กลุ่มเครื่องดนตรี")).clicked() {
-                cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), drum: false, members: vec![], icon: String::new(), strip: Default::default() });
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), drum: false, members: vec![], icon: String::new(), strip: Default::default(), patches: Vec::new() });
                 self.group_sel = cfg.groups.len() - 1;
             }
             if ui.button(t("+ กลุ่มกลอง")).clicked() {
-                cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, members: vec![], icon: String::new(), strip: Default::default() });
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, members: vec![], icon: String::new(), strip: Default::default(), patches: Vec::new() });
                 self.group_sel = cfg.groups.len() - 1;
             }
             let reset = ui.button(t("คืนค่าแบบ HandyKaraoke")).on_hover_text(t("ดับเบิลคลิกเพื่อคืนค่า กลุ่มและรูปที่ตั้งเองจะหาย"));

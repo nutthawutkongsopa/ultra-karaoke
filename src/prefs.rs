@@ -145,7 +145,7 @@ impl Prefs {
             ("lock_melody", self.locks.melody.map_or(String::new(), |p| p.to_string())),
             ("show_vu", b(self.show_vu).to_string()),
             ("vu_hold", self.vu_hold.to_string()),
-            ("engine", serde_json::to_string(&self.engine.synced()).unwrap_or_default()),
+            ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
             ("second_screen", b(self.second_screen).to_string()),
             ("show_clock", b(self.show_clock).to_string()),
@@ -174,7 +174,7 @@ mod tests {
         p.style.family = "Noto Sans Thai".into();
         p.engine.groups[4].strip.gain = 0.5;
         p.engine.groups[0].icon = "piano.png".into();
-        p.engine.set_sf_preset(3);
+        p.engine.add_profile("ลูกทุ่ง".into());
         p.locks.drums = Some(25);
         p.locks.snare = Some(40);
         p.midi_in = "USB MIDI".into();

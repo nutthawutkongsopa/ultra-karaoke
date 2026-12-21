@@ -64,6 +64,8 @@ struct Now {
     song: Song,
     lines: Vec<Line>,
     vocal_ch: u8,
+    /// Mixer profile tied to this song ("" = default).
+    profile: String,
 }
 
 /// Background image / slideshow state.
@@ -491,6 +493,15 @@ impl App {
                         (a * bar, b * bar, (self.prefs.medley_bpm / l.midi.initial_bpm).clamp(0.5, 2.0))
                     });
                     let vocal_ch = l.vocal_ch;
+                    // the song's own mixer profile, else the default one (before load, so it seeks with it)
+                    let profile = library::song_profile(&self.db, &song.path);
+                    let want = self.prefs.engine.profiles.iter().position(|n| *n == profile).unwrap_or(0);
+                    if want != self.prefs.engine.profile {
+                        let mut cfg = self.prefs.engine.clone();
+                        cfg.profile = want;
+                        let dev = self.prefs.audio_device.clone();
+                        self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, 0.0);
+                    }
                     self.with_player(|p| {
                         p.melody_ch = vocal_ch;
                         p.load(l.midi);
@@ -503,7 +514,7 @@ impl App {
                             p.speed = speed;
                         }
                     });
-                    self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch });
+                    self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch, profile });
                     self.detail_until = if self.medley { 0.0 } else { f64::INFINITY }; // title card until the first lyric
                     return;
                 }
@@ -1613,6 +1624,9 @@ impl eframe::App for App {
             let mut close = false;
             let mut separate = self.prefs.synth_separate;
             let icons = &mut self.icons;
+            let mut song = self.now.as_ref().map(|n| n.profile.clone());
+            let song_before = song.clone();
+            let mut renamed = None;
             let mut body = |ui: &mut egui::Ui, separate: &mut bool| {
                 ui.horizontal(|ui| {
                     let label = if *separate { t("รวมเข้าหน้าต่างหลัก") } else { t("แยกเป็นหน้าต่างใหม่") };
@@ -1620,12 +1634,14 @@ impl eframe::App for App {
                         *separate = !*separate;
                     }
                 });
-                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons);
+                if let Some(r) = crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut()) {
+                    renamed = Some(r);
+                }
             };
             if separate {
                 ctx.show_viewport_immediate(
                     egui::ViewportId::from_hash_of("synth-mixer"),
-                    egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 560.0]),
+                    egui::ViewportBuilder::default().with_title(t("ซินธ์มิกเซอร์ — Ultra Karaoke")).with_inner_size([1400.0, 640.0]),
                     |ui, _| {
                         egui::CentralPanel::default().show(ui, |ui| body(ui, &mut separate));
                         close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
@@ -1635,10 +1651,22 @@ impl eframe::App for App {
                 let mut open = true;
                 egui::Window::new(t("ซินธ์มิกเซอร์"))
                     .open(&mut open)
-                    .default_size([1200.0, 520.0])
+                    .default_size([1200.0, 640.0])
                     .resizable(true)
                     .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut separate)));
                 close = !open;
+            }
+            if let Some((from, to)) = renamed {
+                library::rename_song_profile(&self.db, &from, &to);
+                if let Some(s) = song.as_mut().filter(|s| **s == from) {
+                    *s = to;
+                }
+            }
+            if song != song_before
+                && let (Some(n), Some(sp)) = (self.now.as_mut(), song)
+            {
+                library::set_song_profile(&self.db, &n.song.path, &sp);
+                n.profile = sp;
             }
             if separate != self.prefs.synth_separate {
                 self.prefs.synth_separate = separate;
