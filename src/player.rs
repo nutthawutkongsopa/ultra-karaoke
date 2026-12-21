@@ -173,8 +173,11 @@ pub struct Player {
     song: [SongCh; 16],
     /// Note activity per channel, 0..1, decaying (channel VU).
     pub levels: [f32; 16],
-    /// Note activity per synth-mixer instrument (`gm::INST`), 0..1, decaying.
-    pub inst_levels: [f32; 42],
+    /// Note activity per synth-mixer group (`EngineCfg::groups`), 0..1, decaying.
+    pub inst_levels: Vec<f32>,
+    /// Cached `EngineCfg::group_tables` (program → group, drum note → group).
+    prog_group: [u8; 128],
+    drum_group: [u8; 128],
     /// Output peak per bus, 0..1, decaying.
     pub bus_peaks: Vec<f32>,
     /// Output peak, 0..1, decaying (master VU).
@@ -221,7 +224,9 @@ impl Player {
             melody_ch: 8,
             song: [SONG_CH; 16],
             levels: [0.0; 16],
-            inst_levels: [0.0; 42],
+            inst_levels: Vec::new(),
+            prog_group: [crate::engine::NO_GROUP; 128],
+            drum_group: [crate::engine::NO_GROUP; 128],
             bus_peaks: Vec::new(),
             peak: 0.0,
             used: 0,
@@ -275,6 +280,7 @@ impl Player {
         self.slots = slots;
         self.bus_peaks = vec![0.0; cfg.buses.len()];
         self.cfg = cfg;
+        self.group_tables();
         self.route = [[NO_SLOT; 128]; 16];
         let t = self.tick();
         self.seek(t);
@@ -291,6 +297,7 @@ impl Player {
             && cfg.midi_out == self.cfg.midi_out;
         if same_shape {
             self.cfg = cfg;
+            self.group_tables();
             self.apply_all(); // synth-mixer gains/mutes act through each channel's CC7
             Ok(())
         } else {
@@ -321,7 +328,18 @@ impl Player {
         self.all_notes_off_hw();
     }
 
-    fn slot_for(&self, ch: u8, inst: usize) -> usize {
+    fn group_tables(&mut self) {
+        (self.prog_group, self.drum_group) = self.cfg.group_tables();
+        self.inst_levels.resize(self.cfg.groups.len(), 0.0);
+    }
+
+    /// Synth-mixer group of a melodic channel's patch, or of a drum note.
+    fn group(&self, ch: u8, note: u8) -> Option<usize> {
+        let g = if ch == DRUMS { self.drum_group[note as usize & 127] } else { self.prog_group[self.program(ch) as usize & 127] };
+        (g != crate::engine::NO_GROUP).then_some(g as usize)
+    }
+
+    fn slot_for(&self, ch: u8, inst: Option<usize>) -> usize {
         let bus = self.cfg.bus_for(ch, inst);
         let sf = self.cfg.sf_of(ch, self.program(ch), self.soundfonts.len());
         self.slots.iter().position(|s| s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
@@ -426,7 +444,7 @@ impl Player {
     fn send(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
         // synth mixer: drum pieces share channel 10, so their level is the note's velocity
         let d2 = if cmd == 0x90 && d2 > 0 && ch == DRUMS {
-            let g = self.cfg.inst_gain(crate::gm::inst_of_drum(d1));
+            let g = self.cfg.inst_gain(self.group(ch, d1));
             if g <= 0.0 {
                 return; // muted / another strip soloed
             }
@@ -446,9 +464,11 @@ impl Player {
         }
         match cmd {
             0x90 if d2 > 0 => {
-                let inst = if ch == DRUMS { crate::gm::inst_of_drum(d1) } else { crate::gm::inst_of_program(self.program(ch)) };
+                let inst = self.group(ch, d1);
                 let lv = d2 as f32 / 127.0 * if ch == DRUMS { 1.0 } else { self.eff_vol(ch) as f32 / 127.0 };
-                self.inst_levels[inst] = self.inst_levels[inst].max(lv);
+                if let Some(l) = inst.and_then(|g| self.inst_levels.get_mut(g)) {
+                    *l = l.max(lv);
+                }
                 let s = self.slot_for(ch, inst);
                 self.route[c][d1 as usize & 127] = s as u8;
                 self.slots[s].synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
@@ -495,7 +515,7 @@ impl Player {
             return 0;
         }
         // melodic synth-mixer strips scale the channel; drum pieces are scaled per note in `send`
-        let g = if ch == DRUMS { 1.0 } else { self.cfg.inst_gain(crate::gm::inst_of_program(self.program(ch))) };
+        let g = if ch == DRUMS { 1.0 } else { self.cfg.inst_gain(self.group(ch, 0)) };
         (self.song[ch as usize].vol as f32 * self.strips[ch as usize].vol * g).round().clamp(0.0, 127.0) as u8
     }
 
@@ -741,7 +761,7 @@ mod tests {
         p.apply(0);
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 50);
 
-        p.cfg.inst[crate::gm::inst_of_program(5)].gain = 0.5; // synth mixer: Piano
+        p.cfg.groups[0].strip.gain = 0.5; // synth mixer: Piano
         p.apply(0);
         assert_eq!(last(&p, 0, 0xB0, 7).unwrap()[3], 25);
 
@@ -769,10 +789,10 @@ mod tests {
         assert!(last(&p, 9, 0x90, 36).is_some());
         // synth mixer on drum pieces: velocity scaling and mute, per note
         p.locks.snare = None;
-        p.cfg.inst[crate::gm::inst_of_drum(42)].gain = 0.5;
+        p.cfg.groups[crate::gm::inst_of_drum(42)].strip.gain = 0.5;
         p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 42, d2: 100 });
         assert_eq!(last(&p, 9, 0x90, 42).unwrap()[3], 50);
-        p.cfg.inst[crate::gm::inst_of_drum(49)].mute = true;
+        p.cfg.groups[crate::gm::inst_of_drum(49)].strip.mute = true;
         let n = p.sent.len();
         p.dispatch(Ev::Msg { ch: 9, cmd: 0x90, d1: 49, d2: 100 });
         assert!(p.sent[n..].iter().all(|m| !(m[1] == 0x90 && m[2] == 49)));

@@ -167,7 +167,8 @@ mod tests {
         let mut p = Prefs { english: true, overlay_secs: 8.0, bg_path: "/pics".into(), medley_bpm: 132.0, ..Default::default() };
         p.style.fill = [1, 2, 255];
         p.style.family = "Noto Sans Thai".into();
-        p.engine.inst[4].gain = 0.5;
+        p.engine.groups[4].strip.gain = 0.5;
+        p.engine.groups[0].icon = "piano.png".into();
         p.engine.set_sf_preset(3);
         p.locks.drums = Some(25);
         p.locks.snare = Some(40);

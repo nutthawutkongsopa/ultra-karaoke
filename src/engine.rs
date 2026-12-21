@@ -105,7 +105,7 @@ pub struct BusCfg {
     pub fx: Vec<FxSlot>,
 }
 
-/// One synth-mixer strip (an instrument type from `gm::INST`).
+/// Mixer settings of one synth-mixer strip.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct InstStrip {
     pub gain: f32,
@@ -120,6 +120,40 @@ impl Default for InstStrip {
         InstStrip { gain: 1.0, mute: false, solo: false, bus: None }
     }
 }
+
+/// A user-defined instrument group (one synth-mixer strip): GM programs (melodic) or
+/// drum notes on channel 10 (`drum`). A program/note belongs to at most one group of its kind.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct InstGroup {
+    pub name: String,
+    #[serde(default)]
+    pub drum: bool,
+    /// Programs 0..=127, or drum notes 0..=127 when `drum`.
+    pub members: Vec<u8>,
+    /// Picture file (in the app's icons folder), "" = none.
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub strip: InstStrip,
+}
+
+/// HandyKaraoke's grouping: 26 melodic types + 16 drum pieces (`gm::INST`).
+pub fn default_groups() -> Vec<InstGroup> {
+    crate::gm::INST
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let drum = i >= crate::gm::DRUM_INST;
+            let members = (0..=127u8)
+                .filter(|&m| if drum { crate::gm::inst_of_drum(m) == i } else { crate::gm::inst_of_program(m) == i })
+                .collect();
+            InstGroup { name: name.to_string(), drum, members, icon: String::new(), strip: InstStrip::default() }
+        })
+        .collect()
+}
+
+/// Group index per program and per drum note (`NO_GROUP` = none).
+pub const NO_GROUP: u8 = u8::MAX;
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,7 +170,11 @@ pub struct EngineCfg {
     #[serde(default)]
     pub sf_maps: Vec<Vec<u8>>,
     pub sf_preset: usize,
-    /// Synth-mixer strips, one per `gm::INST`.
+    /// Synth-mixer groups (user-editable; defaults to HandyKaraoke's layout).
+    #[serde(default)]
+    pub groups: Vec<InstGroup>,
+    /// Pre-groups configs stored one strip per `gm::INST`; read once to migrate.
+    #[serde(default, skip_serializing)]
     pub inst: Vec<InstStrip>,
     /// Hardware MIDI out port name per channel (None = internal synth).
     pub midi_out: Vec<Option<String>>,
@@ -155,22 +193,57 @@ impl Default for EngineCfg {
             sf_map: vec![0; 129],
             sf_maps: vec![vec![0; 129]; crate::gm::SF_PRESETS.len()],
             sf_preset: 0,
-            inst: vec![InstStrip::default(); crate::gm::INST.len()],
+            groups: default_groups(),
+            inst: Vec::new(),
             midi_out: vec![None; 16],
         }
     }
 }
 
 impl EngineCfg {
-    /// Bus for a note: the instrument's own bus if set, else by channel.
-    pub fn bus_for(&self, ch: u8, inst: usize) -> usize {
-        self.inst.get(inst).and_then(|s| s.bus).map(usize::from).filter(|&b| b < self.buses.len()).unwrap_or_else(|| self.bus_of(ch))
+    /// (program → group, drum note → group) lookup tables, for the audio thread.
+    pub fn group_tables(&self) -> ([u8; 128], [u8; 128]) {
+        let (mut prog, mut drum) = ([NO_GROUP; 128], [NO_GROUP; 128]);
+        for (gi, g) in self.groups.iter().enumerate() {
+            let t = if g.drum { &mut drum } else { &mut prog };
+            for &m in &g.members {
+                if t[m as usize & 127] == NO_GROUP {
+                    t[m as usize & 127] = gi as u8;
+                }
+            }
+        }
+        (prog, drum)
     }
 
-    /// Synth-mixer gain for an instrument: 0 when muted or another strip is soloed.
-    pub fn inst_gain(&self, inst: usize) -> f32 {
-        let Some(s) = self.inst.get(inst) else { return 1.0 };
-        let solo = self.inst.iter().any(|x| x.solo);
+    /// Put `member` in `group` only (removing it from other groups of the same kind).
+    pub fn assign(&mut self, group: usize, member: u8) {
+        let drum = self.groups[group].drum;
+        for (gi, g) in self.groups.iter_mut().enumerate() {
+            if g.drum == drum && gi != group {
+                g.members.retain(|&m| m != member);
+            }
+        }
+        let g = &mut self.groups[group];
+        if !g.members.contains(&member) {
+            g.members.push(member);
+            g.members.sort();
+        }
+    }
+
+    /// Bus for a note: its group's own bus if set, else by channel.
+    pub fn bus_for(&self, ch: u8, group: Option<usize>) -> usize {
+        group
+            .and_then(|g| self.groups.get(g))
+            .and_then(|g| g.strip.bus)
+            .map(usize::from)
+            .filter(|&b| b < self.buses.len())
+            .unwrap_or_else(|| self.bus_of(ch))
+    }
+
+    /// Synth-mixer gain for a group: 0 when muted or another strip is soloed; 1 for ungrouped.
+    pub fn inst_gain(&self, group: Option<usize>) -> f32 {
+        let Some(s) = group.and_then(|g| self.groups.get(g)).map(|g| g.strip) else { return 1.0 };
+        let solo = self.groups.iter().any(|x| x.strip.solo);
         if s.mute || (solo && !s.solo) { 0.0 } else { s.gain }
     }
 
@@ -220,7 +293,19 @@ impl EngineCfg {
         }
         self.sf_preset = self.sf_preset.min(n - 1);
         self.sf_maps[self.sf_preset] = self.sf_map.clone(); // the active map is authoritative
-        self.inst.resize(crate::gm::INST.len(), InstStrip::default());
+        if self.groups.is_empty() {
+            self.groups = default_groups();
+            // configs from before editable groups: keep their fader/mute/solo/bus per strip
+            for (g, s) in self.groups.iter_mut().zip(std::mem::take(&mut self.inst)) {
+                g.strip = s;
+            }
+        }
+        self.inst.clear();
+        for g in &mut self.groups {
+            g.members.retain(|&m| m < 128);
+            g.members.sort();
+            g.members.dedup();
+        }
         self.midi_out.resize(16, None);
         for s in self.buses.iter_mut().flat_map(|b| b.fx.iter_mut()).chain(self.master.iter_mut()) {
             let p = s.kind.params();
@@ -329,14 +414,36 @@ mod tests {
         assert_eq!(c.sf_map[0], 1);
         let old: EngineCfg = serde_json::from_str(r#"{"sf_map":[2]}"#).unwrap();
         let old = old.sanitize();
-        assert_eq!((old.sf_maps.len(), old.sf_maps[5][0], old.inst.len()), (11, 2, 42));
+        assert_eq!((old.sf_maps.len(), old.sf_maps[5][0], old.groups.len()), (11, 2, 42));
+        // strips saved before editable groups carry over by position
+        let older: EngineCfg = serde_json::from_str(r#"{"inst":[{"gain":0.5,"mute":true,"solo":false,"bus":null}]}"#).unwrap();
+        let older = older.sanitize();
+        assert_eq!((older.groups[0].name.as_str(), older.groups[0].strip.gain, older.groups[0].strip.mute), ("Piano", 0.5, true));
 
         // instrument routing, mute and solo
         let mut c = EngineCfg::default();
         c.buses.push(BusCfg { name: "Gtr".into(), channels: 0, gain: 1.0, speaker: Speaker::Stereo, fx: Vec::new() });
-        c.inst[10].bus = Some(1);
-        assert_eq!((c.bus_for(3, 10), c.bus_for(3, 0)), (1, 0));
-        c.inst[5].solo = true;
-        assert_eq!((c.inst_gain(5), c.inst_gain(0)), (1.0, 0.0));
+        c.groups[10].strip.bus = Some(1);
+        assert_eq!((c.bus_for(3, Some(10)), c.bus_for(3, Some(0)), c.bus_for(3, None)), (1, 0, 0));
+        c.groups[5].strip.solo = true;
+        assert_eq!((c.inst_gain(Some(5)), c.inst_gain(Some(0)), c.inst_gain(None)), (1.0, 0.0, 1.0));
+
+        // default grouping covers every program and drum note exactly once
+        let d = EngineCfg::default();
+        let (prog, drum) = d.group_tables();
+        assert!(prog.iter().chain(drum.iter()).all(|&g| g != NO_GROUP));
+        assert_eq!(d.groups[prog[29] as usize].name, "Overdrive");
+        assert_eq!(d.groups[drum[82] as usize].name, "ฉาบ");
+        let total: usize = d.groups.iter().map(|g| g.members.len()).sum();
+        assert_eq!(total, 256);
+
+        // moving a program into another group takes it out of the old one
+        let mut e = EngineCfg::default();
+        let thai = e.groups.len();
+        e.groups.push(InstGroup { name: "ระนาด".into(), drum: false, members: vec![], icon: String::new(), strip: InstStrip::default() });
+        e.assign(thai, 13); // Xylophone
+        let (prog, _) = e.group_tables();
+        assert_eq!(prog[13] as usize, thai);
+        assert!(!e.groups[3].members.contains(&13));
     }
 }

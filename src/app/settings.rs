@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 6] = ["คลังเพลง", "เสียงและอุปกรณ์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 7] = ["คลังเพลง", "เสียงและอุปกรณ์", "กลุ่มเครื่องดนตรี", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 22] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -205,6 +205,151 @@ impl App {
         (a, cfg, dev)
     }
 
+    /// Copy a picture into the app's icons folder so the group keeps it if the original moves.
+    fn import_icon(src: &Path, group: usize) -> Result<String, String> {
+        let dir = library::data_dir().join("icons");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let dst = dir.join(format!("group{group}-{stamp}.{ext}"));
+        std::fs::copy(src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+        Ok(dst.to_string_lossy().into_owned())
+    }
+
+    /// Settings › instrument groups: which GM programs / drum notes each synth-mixer strip
+    /// controls, its name and picture. Returns the edited engine config when something changed.
+    fn page_groups(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
+        let mut cfg = self.prefs.engine.clone();
+        let before = cfg.clone();
+        theme::help(ui, t("แต่ละกลุ่มคือหนึ่งแถบในซินธ์มิกเซอร์ (F2) เลือกได้ว่ากลุ่มไหนคุมเครื่องดนตรีหมายเลขใด (1-128) หรือชิ้นกลองไหน"));
+        ui.horizontal(|ui| {
+            if ui.button(t("+ กลุ่มเครื่องดนตรี")).clicked() {
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), drum: false, members: vec![], icon: String::new(), strip: Default::default() });
+                self.group_sel = cfg.groups.len() - 1;
+            }
+            if ui.button(t("+ กลุ่มกลอง")).clicked() {
+                cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, members: vec![], icon: String::new(), strip: Default::default() });
+                self.group_sel = cfg.groups.len() - 1;
+            }
+            let reset = ui.button(t("คืนค่าแบบ HandyKaraoke")).on_hover_text(t("ดับเบิลคลิกเพื่อคืนค่า กลุ่มและรูปที่ตั้งเองจะหาย"));
+            if reset.double_clicked() {
+                cfg.groups = crate::engine::default_groups();
+                self.group_sel = 0;
+            }
+        });
+        if cfg.groups.is_empty() {
+            return (cfg != before).then_some(cfg);
+        }
+        self.group_sel = self.group_sel.min(cfg.groups.len() - 1);
+        let owner = |cfg: &EngineCfg, drum: bool, m: u8| cfg.groups.iter().position(|g| g.drum == drum && g.members.contains(&m));
+
+        ui.horizontal_top(|ui| {
+            // group list
+            ui.vertical(|ui| {
+                ui.set_width(190.0);
+                egui::ScrollArea::vertical().id_salt("glist").max_height(380.0).show(ui, |ui| {
+                    for (i, g) in cfg.groups.iter().enumerate() {
+                        let text = RichText::new(format!("{}  ({})", g.name, g.members.len())).color(if g.drum { theme::GOLD } else { theme::TEXT });
+                        if ui.add_sized([180.0, 26.0], egui::Button::selectable(i == self.group_sel, text)).clicked() {
+                            self.group_sel = i;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let i = self.group_sel;
+                    if ui.button(t("ขึ้น")).clicked() && i > 0 {
+                        cfg.groups.swap(i, i - 1);
+                        self.group_sel -= 1;
+                    }
+                    if ui.button(t("ลง")).clicked() && i + 1 < cfg.groups.len() {
+                        cfg.groups.swap(i, i + 1);
+                        self.group_sel += 1;
+                    }
+                    if ui.button(t("ลบ")).on_hover_text(t("ดับเบิลคลิกเพื่อลบกลุ่มนี้")).double_clicked() {
+                        cfg.groups.remove(i);
+                        self.group_sel = i.saturating_sub(1);
+                    }
+                });
+            });
+            ui.separator();
+            if cfg.groups.is_empty() {
+                return;
+            }
+            let gi = self.group_sel;
+            // group editor
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(t("ชื่อ"));
+                    ui.add(egui::TextEdit::singleline(&mut cfg.groups[gi].name).desired_width(200.0));
+                    theme::badge(ui, if cfg.groups[gi].drum { t("ชิ้นกลอง (ช่อง 10)") } else { t("เครื่องดนตรี") }, if cfg.groups[gi].drum { theme::GOLD } else { theme::ACCENT });
+                });
+                ui.horizontal(|ui| {
+                    let icon = cfg.groups[gi].icon.clone();
+                    match self.icons.get(ui.ctx(), &icon) {
+                        Some(tex) => {
+                            ui.add(egui::Image::new(&tex).fit_to_exact_size(egui::vec2(64.0, 64.0)));
+                        }
+                        None => {
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+                            ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+                            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t("ไม่มีรูป"), egui::FontId::proportional(12.0), theme::MUTED);
+                        }
+                    }
+                    ui.vertical(|ui| {
+                        if ui.button(t("เลือกรูป…")).clicked()
+                            && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "PNG", "JPG"]).pick_file()
+                        {
+                            match Self::import_icon(&f, gi) {
+                                Ok(p) => cfg.groups[gi].icon = p,
+                                Err(e) => self.toast(0.0, e),
+                            }
+                        }
+                        if !cfg.groups[gi].icon.is_empty() && ui.button(t("เอารูปออก")).clicked() {
+                            cfg.groups[gi].icon.clear();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let drum = cfg.groups[gi].drum;
+                let summary = crate::mixer_ui::group_tooltip(&cfg.groups[gi]).replace('\n', "  ·  ");
+                ui.label(RichText::new(format!("{}: {}", t("ในกลุ่มนี้"), if summary.is_empty() { t("ยังไม่มี").to_string() } else { summary })).size(13.5));
+                egui::ScrollArea::vertical().id_salt("gmembers").max_height(300.0).show(ui, |ui| {
+                    let toggle = |cfg: &mut EngineCfg, ui: &mut egui::Ui, m: u8, label: String| {
+                        let mine = cfg.groups[gi].members.contains(&m);
+                        let other = owner(cfg, drum, m).filter(|&o| o != gi).map(|o| cfg.groups[o].name.clone());
+                        ui.horizontal(|ui| {
+                            let mut on = mine;
+                            if ui.checkbox(&mut on, label).changed() {
+                                if on {
+                                    cfg.assign(gi, m);
+                                } else {
+                                    cfg.groups[gi].members.retain(|&x| x != m);
+                                }
+                            }
+                            if let Some(o) = other {
+                                ui.label(RichText::new(format!("· {o}")).size(12.5).color(theme::MUTED));
+                            }
+                        });
+                    };
+                    if drum {
+                        for m in 27..=87u8 {
+                            toggle(&mut cfg, ui, m, format!("{m}  {}", crate::gm::drum_note_name(m)));
+                        }
+                        theme::help(ui, t("โน้ตกลองอื่นนอกช่วงนี้อยู่ในกลุ่ม Perc โดยค่าเริ่มต้น"));
+                    } else {
+                        for (fam, name) in crate::gm::GROUPS.iter().enumerate().take(16) {
+                            ui.label(RichText::new(*name).color(theme::GOLD).size(14.0));
+                            for m in (fam * 8) as u8..(fam * 8 + 8) as u8 {
+                                toggle(&mut cfg, ui, m, format!("{}  {}", m + 1, crate::gm::PROGRAMS[m as usize]));
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        (cfg != before).then_some(cfg)
+    }
+
     fn page_lyrics(&mut self, ui: &mut egui::Ui) {
         // live sample, drawn the way the stage draws a half-sung line
         let ctx = ui.ctx().clone();
@@ -364,6 +509,7 @@ impl App {
         let mut open = self.show_settings;
         let before = self.prefs.clone();
         let mut sound = None;
+        let mut groups = None;
         egui::Window::new(t("ตั้งค่า (F12)"))
             .open(&mut open)
             .collapsible(false)
@@ -390,15 +536,21 @@ impl App {
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
                             0 => self.page_library(ui),
                             1 => sound = Some(self.page_sound(ui)),
-                            2 => self.page_lyrics(ui),
-                            3 => self.page_display(ui),
-                            4 => self.page_playback(ui),
+                            2 => groups = self.page_groups(ui),
+                            3 => self.page_lyrics(ui),
+                            4 => self.page_display(ui),
+                            5 => self.page_playback(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });
                 });
             });
         self.show_settings = open;
+        if let Some(cfg) = groups {
+            let now = ctx.input(|i| i.time);
+            let dev = self.prefs.audio_device.clone();
+            self.apply_sound(Action::Tweak, cfg, dev, now);
+        }
         if let Some((action, cfg, dev)) = sound {
             let now = ctx.input(|i| i.time);
             self.apply_sound(action, cfg, dev, now);

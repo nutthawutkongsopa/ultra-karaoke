@@ -133,6 +133,9 @@ pub struct App {
     update_silent: bool,
     /// Latency slider moved; restart audio once it is released.
     latency_dirty: bool,
+    icons: crate::mixer_ui::Icons,
+    /// Group selected in Settings › instrument groups.
+    group_sel: usize,
 }
 
 fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
@@ -385,6 +388,8 @@ impl App {
             in_ports: Vec::new(),
             update_silent: false,
             latency_dirty: false,
+            icons: Default::default(),
+            group_sel: 0,
         };
         app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
         if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
@@ -1583,7 +1588,7 @@ impl eframe::App for App {
         {
             let mut open = true;
             let mut cfg = self.prefs.engine.clone();
-            let (cc, lc) = crate::mixer_ui::window(&ctx, &p, &mut cfg, &mut self.prefs.locks, &mut self.mixer_tab, &mut open);
+            let (cc, lc) = crate::mixer_ui::window(&ctx, &p, &mut cfg, &mut self.prefs.locks, &mut self.icons, &mut self.mixer_tab, &mut open);
             self.mixer_open = open;
             if lc {
                 self.prefs.save(&self.db);

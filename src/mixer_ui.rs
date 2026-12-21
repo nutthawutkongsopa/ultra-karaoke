@@ -69,6 +69,42 @@ pub fn patch_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug
         .on_hover_text(text);
 }
 
+/// Group pictures, loaded once per file (None = missing/unreadable).
+#[derive(Default)]
+pub struct Icons(std::collections::HashMap<String, Option<egui::TextureHandle>>);
+
+impl Icons {
+    pub fn get(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+        if path.is_empty() {
+            return None;
+        }
+        self.0
+            .entry(path.to_string())
+            .or_insert_with(|| {
+                let img = image::open(path).ok()?.thumbnail(128, 128).to_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                Some(ctx.load_texture(format!("icon:{path}"), ci, egui::TextureOptions::LINEAR))
+            })
+            .clone()
+    }
+}
+
+/// What a group plays, for tooltips: the first few member names.
+pub fn group_tooltip(g: &crate::engine::InstGroup) -> String {
+    let names: Vec<String> = g
+        .members
+        .iter()
+        .take(6)
+        .map(|&m| if g.drum { format!("{m} {}", gm::drum_note_name(m)) } else { format!("{} {}", m + 1, gm::PROGRAMS[m as usize]) })
+        .collect();
+    let more = g.members.len().saturating_sub(6);
+    let mut s = names.join("\n");
+    if more > 0 {
+        s += &format!("\n+{more}");
+    }
+    s
+}
+
 fn knob(ui: &mut egui::Ui, label: &str, value: &mut Option<u8>, song: u8, tip: &str) {
     let mut v = value.unwrap_or(song);
     ui.horizontal(|ui| {
@@ -142,10 +178,10 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
 
 /// Synth mixer (HandyKaraoke's "Handy Synth Mixer"): one strip per instrument type with
 /// mute/solo, VU, fader and bus routing, the 11 genre SoundFont presets on top, bus strips last.
-fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg) {
+fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons) {
     let (levels, bus_peaks) = {
         let p = player.lock().unwrap();
-        (p.inst_levels, p.bus_peaks.clone())
+        (p.inst_levels.clone(), p.bus_peaks.clone())
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(t("ชุดซาวด์ฟ้อนท์"));
@@ -157,8 +193,13 @@ fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg
     });
     theme::help(ui, t("แต่ละชุดจำว่าเครื่องดนตรีไหนใช้ซาวด์ฟ้อนท์ไหน (ตั้งในตั้งค่า › เสียงและอุปกรณ์) กดเพื่อสลับตามแนวเพลง"));
     let bus_names: Vec<String> = cfg.buses.iter().map(|b| b.name.clone()).collect();
-    let strip = |ui: &mut egui::Ui, i: usize, st: &mut crate::engine::InstStrip, level: f32| {
-        let drum = i >= gm::DRUM_INST;
+    // keep strips the same height: reserve the picture slot on all of them once any has one
+    let any_icon = cfg.groups.iter().any(|g| !g.icon.is_empty());
+    let mut strip = |ui: &mut egui::Ui, i: usize, g: &mut crate::engine::InstGroup, level: f32| {
+        let drum = g.drum;
+        let tip = group_tooltip(g);
+        let icon = icons.get(ui.ctx(), &g.icon);
+        let st = &mut g.strip;
         egui::Frame::new()
             .fill(theme::NAVY_2)
             .stroke(egui::Stroke::new(1.0, if drum { theme::GOLD.gamma_multiply(0.35) } else { theme::LINE }))
@@ -167,8 +208,12 @@ fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(74.0);
-                    let (name, th) = gm::INST[i];
-                    ui.label(RichText::new(name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT })).on_hover_text(th);
+                    ui.label(RichText::new(&g.name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT })).on_hover_text(&tip);
+                    if let Some(tex) = &icon {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(56.0))).on_hover_text(&tip);
+                    } else if any_icon {
+                        ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().button_padding.x = 5.0;
                         ui.toggle_value(&mut st.mute, "M").on_hover_text(t("ปิดเสียง"));
@@ -197,8 +242,9 @@ fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            for (i, (st, &lv)) in cfg.inst.iter_mut().zip(levels.iter()).enumerate() {
-                strip(ui, i, st, lv);
+            for (i, g) in cfg.groups.iter_mut().enumerate() {
+                let lv = levels.get(i).copied().unwrap_or(0.0);
+                strip(ui, i, g, lv);
             }
             ui.add_space(12.0); // a separator here would stretch to the full available height
             for (bi, bus) in cfg.buses.iter_mut().enumerate() {
@@ -206,7 +252,7 @@ fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg
                     ui.vertical(|ui| {
                         ui.set_width(70.0);
                         ui.label(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT));
-                        ui.add_space(30.0);
+                        ui.add_space(if any_icon { 94.0 } else { 30.0 });
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                             led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
@@ -221,11 +267,11 @@ fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg
     });
     ui.horizontal(|ui| {
         if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
-            for st in &mut cfg.inst {
-                *st = crate::engine::InstStrip { bus: st.bus, ..Default::default() };
+            for g in &mut cfg.groups {
+                g.strip = crate::engine::InstStrip { bus: g.strip.bus, ..Default::default() };
             }
         }
-        theme::help(ui, t("เพิ่มบัสและใส่เอฟเฟกต์ให้บัสได้ที่ เอฟเฟกต์ (F3)"));
+        theme::help(ui, t("เพิ่มบัสและใส่เอฟเฟกต์ให้บัสได้ที่ เอฟเฟกต์ (F3)  ·  จัดกลุ่มและใส่รูปได้ที่ ตั้งค่า › กลุ่มเครื่องดนตรี"));
     });
 }
 
@@ -256,7 +302,7 @@ fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
 }
 
 /// F2. `tab`: 0 synth mixer, 1 channels, 2 locks. Returns (engine config changed, locks changed).
-pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, locks: &mut Locks, tab: &mut u8, open: &mut bool) -> (bool, bool) {
+pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, locks: &mut Locks, icons: &mut Icons, tab: &mut u8, open: &mut bool) -> (bool, bool) {
     let (c0, l0) = (cfg.clone(), *locks);
     egui::Window::new(t("มิกเซอร์ (F2)"))
         .open(open)
@@ -273,7 +319,7 @@ pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, cfg: &mut Engine
             });
             ui.separator();
             match tab {
-                0 => synth_tab(ui, player, cfg),
+                0 => synth_tab(ui, player, cfg, icons),
                 1 => channels(ui, player),
                 _ => locks_tab(ui, locks),
             }
