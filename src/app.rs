@@ -432,7 +432,7 @@ impl App {
         self._stream = None;
         self.player = None;
         if self.sf_path.is_empty() {
-            self.toast(0.0, t("ยังไม่ได้เลือก SoundFont (.sf2) กด F12 เพื่อตั้งค่า"));
+            self.toast(0.0, t("ยังไม่ได้เลือกซาวด์ฟ้อนท์ (.sf2) กด F12 เพื่อตั้งค่า"));
             return;
         }
         match start_audio(&self.sf_path, &self.prefs) {
@@ -936,9 +936,9 @@ impl App {
         if let Some((song, files)) = &mut self.delete_confirm {
             let (mut go, mut cancel) = (false, false);
             egui::Modal::new(egui::Id::unique("delete")).show(ctx, |ui| {
-                ui.heading(t("ลบเพลงออกจากคลัง?"));
+                ui.heading(t("ลบเพลงนี้ออกจากคลังหรือไม่"));
                 ui.label(format!("{}  {}  —  {}", song.code, song.title, song.artist));
-                ui.checkbox(files, t("ลบไฟล์เพลงออกจากที่เก็บด้วย"));
+                ui.checkbox(files, t("ลบไฟล์เพลงออกจากดิสก์ด้วย"));
                 ui.horizontal(|ui| {
                     go = ui.button(t("ลบ")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
                     cancel = ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
@@ -959,7 +959,7 @@ impl App {
         }
         if self.confirm_exit {
             egui::Modal::new(egui::Id::unique("exit")).show(ctx, |ui| {
-                ui.heading(t("ท่านต้องการออกจากโปรแกรม?"));
+                ui.heading(t("ท่านต้องการออกจากโปรแกรมหรือไม่"));
                 ui.horizontal(|ui| {
                     if ui.button(t("ออก")).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
                         self.allow_close = true;
@@ -1194,11 +1194,11 @@ impl App {
             let n = library::count(&self.db);
             painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
             painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
-                t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินได้เลย"), FontId::proportional(28.0), Color32::WHITE);
+                t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา"), FontId::proportional(28.0), Color32::WHITE);
             if main {
                 painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
-                    format!("{n} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
-                        t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวา = เมนู")),
+                    format!("{} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
+                        settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู")),
                     FontId::proportional(18.0), Color32::from_gray(170));
                 self.draw_transport(ui, rect, now_t);
                 self.draw_overlays(ui, rect, now_t);
@@ -1532,10 +1532,10 @@ impl eframe::App for App {
                     "{} {n} {} ({} {} {}){}",
                     t("สแกนเสร็จ: ได้"),
                     t("เพลง"),
-                    t("ตรวจ"),
+                    t("ตรวจสอบ"),
                     s.progress.load(Ordering::Relaxed),
                     t("รายการ"),
-                    if n == 0 { format!(" {}", t("ไม่มีไฟล์ไหนเป็นเพลงที่สมบูรณ์")) } else { String::new() }
+                    if n == 0 { format!(" {}", t("ไม่พบไฟล์เพลงที่สมบูรณ์")) } else { String::new() }
                 ),
                 Ok(Err(e)) => format!("{}: {e}", t("สแกนไม่สำเร็จ")),
                 Err(_) => t("สแกนไม่สำเร็จ").into(),

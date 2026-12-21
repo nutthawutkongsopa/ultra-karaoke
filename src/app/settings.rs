@@ -35,7 +35,7 @@ const SHORTCUTS: [(&str, &str); 23] = [
 ];
 
 /// 217762 → "217,762".
-fn thousands(n: usize) -> String {
+pub(super) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -139,13 +139,13 @@ impl App {
                 self.start_scan();
             }
         });
-        theme::help(ui, t("ใส่โฟลเดอร์หลักของ eXtreme Karaoke ได้เลย (ที่มี Data/SONG.DBF) จะอ่านรายชื่อเพลงทั้งหมดในไม่กี่วินาที"));
-        theme::help(ui, t("โฟลเดอร์อื่นจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor) และ KAR ทีละไฟล์"));
+        theme::help(ui, t("เพิ่มโฟลเดอร์หลักของ eXtreme Karaoke (โฟลเดอร์ที่มี Data/SONG.DBF) โปรแกรมจะอ่านรายชื่อเพลงทั้งหมดภายในไม่กี่วินาที"));
+        theme::help(ui, t("สำหรับโฟลเดอร์อื่น โปรแกรมจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor) และ KAR ทีละไฟล์"));
     }
 
     /// Settings › SoundFonts: the files groups can play from; the first is the default.
     fn page_soundfonts(&mut self, ui: &mut egui::Ui) {
-        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่เลือกใช้ได้ในโปรไฟล์มิกเซอร์ กลุ่มที่ตั้งเป็น \"ค่าเริ่มต้น\" จะเล่นจากไฟล์ค่าเริ่มต้น"));
+        theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่โปรไฟล์มิกเซอร์เลือกใช้ได้ กลุ่มที่ตั้งเสียงเป็น \"ค่าเริ่มต้น\" จะใช้ไฟล์ที่ตั้งเป็นค่าเริ่มต้น"));
         let mut cfg = self.prefs.engine.clone();
         let mut main = self.sf_path.clone();
         let row = |ui: &mut egui::Ui, path: &str| {
@@ -237,7 +237,7 @@ impl App {
             self.reconnect_midi_in();
         }
         theme::section(ui, t("ค่าความหน่วงเสียง"));
-        theme::help(ui, t("ค่าน้อยตอบสนองเร็ว (เช่นเล่นคีย์บอร์ด) แต่ถ้าเสียงกระตุกให้เพิ่มค่า"));
+        theme::help(ui, t("ค่าต่ำตอบสนองได้เร็วกว่า เหมาะกับการเล่นคีย์บอร์ด หากเสียงกระตุกให้เพิ่มค่า"));
         let before_lat = self.prefs.latency_ms;
         ui.add(egui::Slider::new(&mut self.prefs.latency_ms, 0..=200).custom_formatter(|v, _| if v == 0.0 { t("อัตโนมัติ").to_string() } else { format!("{v:.0} ms") }));
         if self.prefs.latency_ms != before_lat && !ui.ctx().input(|i| i.pointer.any_down()) {
@@ -271,7 +271,7 @@ impl App {
     /// The active profile's groups: which GM programs / drum notes each synth-mixer strip
     /// controls, its name, picture and sound.
     fn groups_editor(&mut self, ui: &mut egui::Ui, cfg: &mut EngineCfg) {
-        theme::help(ui, t("แต่ละกลุ่มคือหนึ่งแถบในซินธ์มิกเซอร์ (F10) เลือกได้ว่ากลุ่มไหนคุมเครื่องดนตรีหมายเลขใด (1-128) หรือชิ้นกลองไหน"));
+        theme::help(ui, t("แต่ละกลุ่มแสดงเป็นหนึ่งแถบในซินธ์มิกเซอร์ (F10) กำหนดได้ว่ากลุ่มใดควบคุมเครื่องดนตรีหมายเลขใด (1–128) หรือชิ้นกลองใด"));
         ui.horizontal(|ui| {
             if ui.button(t("+ กลุ่มเครื่องดนตรี")).clicked() {
                 cfg.groups.push(crate::engine::InstGroup { name: t("กลุ่มใหม่").into(), ..Default::default() });
@@ -281,7 +281,7 @@ impl App {
                 cfg.groups.push(crate::engine::InstGroup { name: t("กลองใหม่").into(), drum: true, ..Default::default() });
                 self.group_sel = cfg.groups.len() - 1;
             }
-            let reset = ui.button(t("ใช้ค่าเริ่มต้น")).on_hover_text(t("ดับเบิลคลิกเพื่อใช้ 42 กลุ่มเริ่มต้น กลุ่ม รูป และเสียงที่ตั้งเองในโปรไฟล์นี้จะหาย"));
+            let reset = ui.button(t("ใช้ 42 กลุ่มมาตรฐาน")).on_hover_text(t("ดับเบิลคลิกเพื่อใช้ 42 กลุ่มมาตรฐาน กลุ่ม รูป และเสียงที่กำหนดเองในโปรไฟล์นี้จะถูกลบ"));
             if reset.double_clicked() {
                 cfg.groups = crate::engine::default_groups();
                 self.group_sel = 0;
@@ -354,7 +354,7 @@ impl App {
                         }
                     }
                     ui.vertical(|ui| {
-                        if ui.button(t("เลือกรูปจากเครื่อง…")).clicked()
+                        if ui.button(t("เลือกรูปจากไฟล์…")).clicked()
                             && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "PNG", "JPG"]).pick_file()
                         {
                             match Self::import_icon(&f, gi) {
@@ -425,7 +425,7 @@ impl App {
     fn page_profiles(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
         let mut cfg = self.prefs.engine.clone();
         let before = cfg.clone();
-        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์ของตัวเอง  ·  สลับโปรไฟล์และผูกกับเพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้ผูกจะเล่นด้วยโปรไฟล์ทั่วไป"));
+        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์แยกกัน สลับโปรไฟล์หรือกำหนดโปรไฟล์ให้เพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้กำหนดจะใช้โปรไฟล์ทั่วไป"));
         if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg) {
             library::rename_song_profile(&self.db, &from, &to);
             if let Some(n) = self.now.as_mut().filter(|n| n.profile == from) {
@@ -444,12 +444,15 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 96.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 10.0, theme::NAVY_2);
         let ppp = ctx.pixels_per_point();
-        let tx = self.text_tex(&ctx, "preview".into(), t("ตัวอย่างเนื้อร้อง ร้องตามได้เลย"), 44.0, w - 40.0);
+        let tx = self.text_tex(&ctx, "preview".into(), t("ตัวอย่างการแสดงเนื้อร้อง"), 44.0, w - 40.0);
         let size = tx.size / ppp;
         let r = Rect::from_center_size(rect.center(), size);
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(tx.unsung.id(), r, uv, Color32::WHITE);
-        let clip = Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * 0.55, r.bottom()));
+        // the wipe moves like it does on stage; a frozen half-glyph looked like a rendering bug
+        let phase = (ctx.input(|i| i.time) % 5.0 / 4.0).min(1.0) as f32;
+        let clip = Rect::from_min_max(r.min, Pos2::new(r.left() + r.width() * phase, r.bottom()));
+        ctx.request_repaint();
         ui.painter().with_clip_rect(clip).image(tx.sung.id(), r, uv, Color32::WHITE);
         ui.add_space(8.0);
 
@@ -528,9 +531,9 @@ impl App {
         theme::section(ui, t("หน้าต่าง"));
         ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
         ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
-        theme::help(ui, t("เปิดหน้าต่างเนื้อร้องอีกหน้าต่าง ลากไปจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อเต็มจอ"));
+        theme::help(ui, t("เปิดหน้าต่างเนื้อร้องเพิ่มอีกหนึ่งหน้าต่าง ลากไปยังจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อแสดงเต็มจอ"));
         ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
-        theme::help(ui, t("เปิดซินธ์มิกเซอร์ (F10) เป็นหน้าต่างของตัวเอง ขยายหรือลากไปจออื่นได้ ถ้าไม่เลือกจะลอยอยู่ในหน้าต่างหลัก"));
+        theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
         if self.prefs.show_vu {
@@ -549,9 +552,9 @@ impl App {
 
     fn page_playback(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.prefs.auto_next, t("เล่นเพลงถัดไปในคิวอัตโนมัติ"));
-        theme::help(ui, t("ถ้าปิด เพลงจบแล้วจะหยุดรอ กด F5 เพื่อเล่นเพลงถัดไป"));
+        theme::help(ui, t("หากปิดตัวเลือกนี้ โปรแกรมจะหยุดเมื่อจบแต่ละเพลง กด F5 เพื่อเล่นเพลงถัดไป"));
         ui.checkbox(&mut self.prefs.keep_played, t("เก็บเพลงที่เล่นแล้วไว้ในคิว"));
-        theme::help(ui, t("เพลงที่เล่นแล้วจะแสดงจางๆ เหนือคิว เลือกแล้วกด Enter เพื่อเล่นซ้ำ"));
+        theme::help(ui, t("เพลงที่เล่นแล้วจะแสดงเป็นสีจางเหนือรายการคิว เลือกเพลงแล้วกด Enter เพื่อเล่นซ้ำ"));
         ui.add_space(6.0);
         egui::Grid::new("playback").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
             row(ui, t("ซ่อนช่องค้นหาและคิวหลัง"), |ui| {
@@ -561,22 +564,22 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.prefs.medley_bpm, 60.0..=200.0).suffix(" BPM"));
             });
         });
-        theme::help(ui, t("โหมดเมดเลย์ (F4) เล่นทุกเพลงที่ความเร็วนี้ ต่อกันเฉพาะช่วงที่ตัดไว้"));
+        theme::help(ui, t("ในโหมดเมดเลย์ (F4) ทุกเพลงจะเล่นที่ความเร็วนี้ และเล่นต่อกันเฉพาะช่วงที่ตัดไว้"));
 
         theme::section(ui, t("อัปเดต"));
         ui.horizontal(|ui| {
-            ui.label(t("ตรวจสอบรุ่นใหม่อัตโนมัติ"));
+            ui.label(t("ตรวจสอบรุ่นใหม่"));
             egui::ComboBox::from_id_salt("upd").selected_text(match self.prefs.update_hours {
-                0 => t("ไม่ตรวจเอง").to_string(),
+                0 => t("ไม่ตรวจสอบอัตโนมัติ").to_string(),
                 24 => t("ทุกวัน").to_string(),
                 168 => t("ทุกสัปดาห์").to_string(),
                 h => format!("{h} h"),
             }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.prefs.update_hours, 0, t("ไม่ตรวจเอง"));
+                ui.selectable_value(&mut self.prefs.update_hours, 0, t("ไม่ตรวจสอบอัตโนมัติ"));
                 ui.selectable_value(&mut self.prefs.update_hours, 24, t("ทุกวัน"));
                 ui.selectable_value(&mut self.prefs.update_hours, 168, t("ทุกสัปดาห์"));
             });
-            if ui.button(t("ตรวจตอนนี้")).clicked() {
+            if ui.button(t("ตรวจสอบทันที")).clicked() {
                 self.update_silent = false;
                 self.check_updates();
             }
@@ -603,7 +606,11 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .fixed_size([860.0, 560.0])
+            .fixed_size({
+                // use the stage's room (up to 1200×860) instead of a fixed small box
+                let r = ctx.content_rect();
+                [(r.width() - 80.0).clamp(860.0, 1200.0), (r.height() - 80.0).clamp(560.0, 860.0)]
+            })
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {

@@ -45,6 +45,8 @@ pub fn apply(ctx: &egui::Context) {
         w.fg_stroke = Stroke::new(1.0, TEXT);
     }
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    // unchecked boxes, radios and idle buttons need an edge to read against the navy window
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
     ctx.set_visuals_of(egui::Theme::Dark, v);
 
     ctx.all_styles_mut(|s| {

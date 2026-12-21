@@ -48,25 +48,32 @@ pub fn patch_name(ch: u8, p: u8) -> String {
 /// Patch picker. `None` = follow the song; `none_label` names that choice.
 pub fn patch_combo(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, ch: u8, value: &mut Option<u8>, none_label: &str, width: f32) {
     let text = value.map_or_else(|| none_label.to_string(), |p| patch_name(ch, p));
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .wrap_mode(egui::TextWrapMode::Truncate)
-        .selected_text(text.clone())
-        .height(360.0)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(value, None, none_label);
-            if ch == 9 {
-                for (p, n) in gm::DRUM_KITS {
-                    ui.selectable_value(value, Some(p), format!("{p} {n}"));
+    ui.scope(|ui| {
+        // tight padding and a smaller label so "ตามเพลง" fits a mixer strip without "…"
+        let narrow = width < 120.0;
+        if narrow {
+            ui.spacing_mut().button_padding.x = 6.0;
+        }
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .wrap_mode(egui::TextWrapMode::Truncate)
+            .selected_text(if narrow { RichText::new(text.clone()).size(13.5) } else { RichText::new(text.clone()) })
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, None, none_label);
+                if ch == 9 {
+                    for (p, n) in gm::DRUM_KITS {
+                        ui.selectable_value(value, Some(p), format!("{p} {n}"));
+                    }
+                } else {
+                    for (p, n) in gm::PROGRAMS.iter().enumerate() {
+                        ui.selectable_value(value, Some(p as u8), format!("{p} {n}"));
+                    }
                 }
-            } else {
-                for (p, n) in gm::PROGRAMS.iter().enumerate() {
-                    ui.selectable_value(value, Some(p as u8), format!("{p} {n}"));
-                }
-            }
-        })
-        .response
-        .on_hover_text(text);
+            })
+            .response
+            .on_hover_text(text);
+    });
 }
 
 /// Group pictures, loaded once per file (None = missing/unreadable).
@@ -127,7 +134,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
         (p.strips, p.levels, (0..16).map(|c| p.program(c)).collect::<Vec<_>>(), (0..16).map(|c| p.song_fx(c)).collect::<Vec<_>>(), p.used)
     };
     let before = strips;
-    theme::help(ui, t("ช่องที่เพลงนี้ไม่ได้ใช้จะจางลง ชี้เมาส์ที่ชื่อเพื่อดูเครื่องดนตรีเต็ม"));
+    theme::help(ui, t("ช่องที่เพลงนี้ไม่ได้ใช้จะแสดงเป็นสีจาง วางเมาส์บนชื่อกลุ่มเพื่อดูชื่อเครื่องดนตรี"));
     egui::ScrollArea::horizontal().show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -141,7 +148,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                     .corner_radius(8)
                     .inner_margin(6)
                     .show(ui, |ui| ui.vertical(|ui| {
-                        ui.set_width(84.0);
+                        ui.set_width(96.0);
                         if !active {
                             ui.multiply_opacity(0.45);
                         }
@@ -149,7 +156,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                         ui.label(RichText::new(title).strong());
                         let family = if ch == 9 { t("กลอง").to_string() } else { gm::GROUPS[(progs[c] / 8) as usize].to_string() };
                         ui.label(RichText::new(family).color(theme::GOLD).size(13.0)).on_hover_text(patch_name(ch, progs[c]));
-                        patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), 72.0);
+                        patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), 96.0);
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                             led(ui.painter(), r, levels[c], None, true);
@@ -228,9 +235,10 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                             .on_hover_text(format!("{:.0}%", st.gain * 100.0));
                     });
                     ui.label(format!("{:.0}%", st.gain * 100.0));
-                    // "–" = not routed by instrument (the channel's bus applies)
-                    let shown = st.bus.map_or("–".to_string(), |b| bus_names.get(b as usize).cloned().unwrap_or_default());
+                    // "ตามช่อง" = not routed by instrument (the channel's bus applies)
+                    let shown = st.bus.map_or_else(|| t("ตามช่อง").to_string(), |b| bus_names.get(b as usize).cloned().unwrap_or_default());
                     let shown = RichText::new(shown).size(12.5);
+                    ui.spacing_mut().button_padding.x = 6.0;
                     egui::ComboBox::from_id_salt(("ibus", i)).width(70.0).wrap_mode(egui::TextWrapMode::Truncate).selected_text(shown).show_ui(ui, |ui| {
                         ui.selectable_value(&mut st.bus, None, t("ตามช่อง"));
                         for (b, n) in bus_names.iter().enumerate() {
@@ -272,7 +280,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                 g.strip = crate::engine::InstStrip { bus: g.strip.bus, ..Default::default() };
             }
         }
-        theme::help(ui, t("เพิ่มบัสและใส่เอฟเฟกต์ให้บัสได้ที่ เอฟเฟกต์ (F3)  ·  จัดกลุ่ม ใส่รูป และตั้งโปรไฟล์ได้ที่ ตั้งค่า (F12)"));
+        theme::help(ui, t("เพิ่มบัสและเอฟเฟกต์ได้ที่หน้าต่างเอฟเฟกต์ (F3) ส่วนกลุ่มเครื่องดนตรี รูป และโปรไฟล์ แก้ไขได้ที่ตั้งค่า (F12)"));
     });
 }
 
@@ -307,14 +315,14 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
             ui.menu_button(t("ตัวเลือก"), |ui| {
                 ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
                 ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
-                    .on_disabled_hover_text(t("ใช้ได้เมื่อเปิดเป็นหน้าต่างแยก"));
+                    .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
             });
         });
     });
     if let Some(sp) = song_profile {
         ui.horizontal(|ui| {
             let current = if sp.is_empty() { t(DEFAULT_PROFILE).to_string() } else { sp.clone() };
-            ui.label(format!("{} {current}", t("เพลงนี้เล่นด้วยโปรไฟล์:")));
+            ui.label(format!("{} {current}", t("โปรไฟล์ของเพลงนี้:")));
             if cfg.profile > 0 {
                 let active = cfg.profiles[cfg.profile].name.clone();
                 let mut tied = *sp == active;
@@ -338,7 +346,7 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg) -> Option<(String
                 cfg.set_profile(i);
             }
         }
-        if ui.button(t("+ เพิ่มโปรไฟล์")).on_hover_text(t("เริ่มจากสำเนาของโปรไฟล์ที่เลือกอยู่")).clicked() {
+        if ui.button(t("+ เพิ่มโปรไฟล์")).on_hover_text(t("สร้างโดยคัดลอกจากโปรไฟล์ที่เลือกอยู่")).clicked() {
             let name = (cfg.profiles.len()..).map(|n| format!("{} {n}", t("โปรไฟล์"))).find(|n| !cfg.profiles.iter().any(|p| p.name == *n)).unwrap_or_default();
             cfg.add_profile(name);
         }
@@ -399,7 +407,7 @@ pub fn patch_menu(ui: &mut egui::Ui, player: Option<&Arc<Mutex<Player>>>, sf_pat
 }
 
 fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
-    theme::help(ui, t("บังคับใช้เสียงที่เลือกทุกเพลง ไม่ว่าไฟล์เพลงจะตั้งเครื่องดนตรีอะไรไว้"));
+    theme::help(ui, t("ใช้เสียงที่เลือกกับทุกเพลง โดยไม่คำนึงถึงเครื่องดนตรีที่ไฟล์เพลงกำหนดไว้"));
     egui::Grid::new("locks").num_columns(2).spacing([18.0, 10.0]).show(ui, |ui| {
         for (label, ch, lock) in [
             (t("เสียงเบส"), 1u8, &mut locks.bass),
@@ -438,7 +446,7 @@ pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, locks: &mut Lock
             ui.horizontal(|ui| {
                 ui.selectable_value(tab, 0, t("16 ช่อง"));
                 ui.selectable_value(tab, 1, t("ล็อกเสียง"));
-                theme::help(ui, t("ซินธ์มิกเซอร์อยู่หน้าต่างแยก (F10)"));
+                theme::help(ui, t("ซินธ์มิกเซอร์แยกอยู่อีกหน้าต่าง (F10)"));
             });
             ui.separator();
             match tab {

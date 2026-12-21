@@ -110,10 +110,10 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 if *tab == 0 {
-                    theme::help(ui, t("เอฟเฟกต์ที่ใส่กับเสียงทั้งหมดก่อนออกลำโพง"));
+                    theme::help(ui, t("เอฟเฟกต์สำหรับเสียงรวมก่อนส่งออกลำโพง"));
                     chain(ui, &mut cfg.master, usize::MAX, false);
                 } else {
-                    theme::help(ui, t("แต่ละบัสมีเอฟเฟกต์และลำโพงของตัวเอง ช่องที่ไม่ได้เลือกในบัสไหนจะเล่นผ่านบัสหลัก"));
+                    theme::help(ui, t("แต่ละบัสมีเอฟเฟกต์และลำโพงแยกกัน ช่องที่ไม่ได้อยู่ในบัสใดจะเล่นผ่านบัสหลัก"));
                     let mut remove = None;
                     for (bi, bus) in cfg.buses.iter_mut().enumerate() {
                         egui::Frame::new().stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
@@ -147,7 +147,7 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
                                     }
                                 });
                             } else {
-                                theme::help(ui, t("บัสหลัก: ทุกช่องที่บัสอื่นไม่ได้เลือก"));
+                                theme::help(ui, t("บัสหลัก: รับทุกช่องที่ไม่ได้อยู่ในบัสอื่น"));
                             }
                             chain(ui, &mut bus.fx, bi, true);
                         });
@@ -188,7 +188,7 @@ pub fn sound_section(ui: &mut egui::Ui, cfg: &mut EngineCfg, device: &mut String
 
     theme::section(ui, t("ส่งออกไปเครื่องดนตรีภายนอก (MIDI out)"));
     if ports.is_empty() {
-        theme::help(ui, t("ไม่พบอุปกรณ์ MIDI out ต่อคีย์บอร์ดหรือซินธ์แล้วกด \"ค้นหาอุปกรณ์ใหม่\""));
+        theme::help(ui, t("ไม่พบอุปกรณ์ MIDI out เชื่อมต่อคีย์บอร์ดหรือซินธ์ แล้วกด \"ค้นหาอุปกรณ์ใหม่\""));
     } else {
         egui::Grid::new("midiout").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
             for ch in 0..16usize {
