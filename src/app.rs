@@ -759,7 +759,8 @@ impl App {
             (Key::F6, _) => {
                 self.with_player(|p| p.playing = !p.playing);
             }
-            (Key::F7 | Key::End, _) => self.stop(),
+            (Key::F7, _) => self.stop(),
+            (Key::End, _) => self.play_next(), // skip to the next queued song
             (Key::F8, _) => self.play_previous(),
             (Key::F9, _) => self.play_next(),
             (Key::Space, Overlay::None) => self.detail_until = now + 4.0,
@@ -1374,7 +1375,8 @@ impl App {
         match self.overlay {
             Overlay::Search => {
                 let w = (rect.width() * 0.7).min(900.0);
-                let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 190.0), Vec2::new(w, 200.0));
+                // top of the stage: the lyrics run along the bottom
+                let r = Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, rect.top() + 70.0), Vec2::new(w, 200.0));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
                 painter.text(p, Align2::LEFT_TOP, format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
