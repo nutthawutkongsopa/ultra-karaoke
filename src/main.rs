@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod dbf;
 mod emk;
 mod library;
 mod lyrics;

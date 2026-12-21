@@ -1,7 +1,8 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
-use crate::{emk, ncn, player};
+use crate::{dbf, emk, ncn, player};
 use rusqlite::{Connection, params};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -58,6 +59,21 @@ pub fn data_dir() -> PathBuf {
         .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
     base.join("ultra-karaoke")
+}
+
+/// Create the eXtreme-style folder tree under `root` (idempotent).
+pub fn make_layout(root: &Path) {
+    for d in EXTREME_DIRS {
+        let _ = std::fs::create_dir_all(root.join(d));
+    }
+}
+
+/// First SoundFont in `<root>/SoundFont`, as eXtreme keeps it.
+pub fn root_soundfont(root: &Path) -> Option<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("SoundFont")).ok()?.flatten().map(|e| e.path())
+        .filter(|p| ext(p) == "sf2").collect();
+    v.sort();
+    v.into_iter().next()
 }
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -184,11 +200,67 @@ pub fn song_of(p: &Path) -> Option<Song> {
     }
 }
 
-/// Rebuild the library from `dirs`. `progress` counts files examined.
-pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> rusqlite::Result<usize> {
+/// eXtreme Karaoke root layout: `Data/SONG.DBF` + `Songs/MIDI/{NCN/Song,EMK}/<first char>/<code>.<ext>`.
+pub const EXTREME_DIRS: [&str; 6] = [
+    "Data",
+    "Songs/MIDI/NCN/Song",
+    "Songs/MIDI/NCN/Lyrics",
+    "Songs/MIDI/NCN/Cursor",
+    "Songs/MIDI/EMK",
+    "SoundFont",
+];
+
+fn find_dbf(root: &Path) -> Option<PathBuf> {
+    ["SONG.DBF", "song.dbf", "Song.dbf"].iter().map(|f| root.join("Data").join(f)).find(|p| p.is_file())
+}
+
+/// Index an eXtreme root from its SONG.DBF (no per-file decoding). File names are matched
+/// case-insensitively: Windows packs mix `.MID`/`.mid`.
+fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
+    let rows = dbf::read(&std::fs::read(find_dbf(root)?).ok()?, &["CODE", "SUB_TYPE", "TITLE", "ARTIST", "KEY"]).ok()?;
     let mut files = Vec::new();
+    walk(&root.join("Songs"), &mut files);
+    let by_lower: HashMap<String, PathBuf> =
+        files.into_iter().map(|p| (p.to_string_lossy().to_lowercase(), p)).collect();
+    let mut out = Vec::new();
+    for r in rows {
+        progress.fetch_add(1, Ordering::Relaxed);
+        let (code, sub) = (&r[0], r[1].to_uppercase());
+        let Some(c0) = code.chars().next() else { continue };
+        let rel = match sub.as_str() {
+            "NCN" => format!("Songs/MIDI/NCN/Song/{c0}/{code}.mid"),
+            "EMK" => format!("Songs/MIDI/EMK/{c0}/{code}.emk"),
+            _ => continue, // MP3/video types not supported yet
+        };
+        let Some(path) = by_lower.get(&root.join(rel).to_string_lossy().to_lowercase()) else { continue };
+        out.push(Song {
+            kind: sub,
+            code: code.clone(),
+            title: r[2].clone(),
+            artist: r[3].clone(),
+            key: r[4].clone(),
+            path: path.to_string_lossy().into_owned(),
+            transpose: 0,
+        });
+    }
+    Some(out)
+}
+
+/// Rebuild the library from `dirs`: eXtreme roots (with `Data/SONG.DBF`) are indexed from the
+/// DBF, any other folder is walked file by file. `progress` counts files/rows examined.
+pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> rusqlite::Result<usize> {
+    let mut songs = Vec::new();
     for d in dirs {
+        if let Some(s) = extreme_songs(d, progress) {
+            songs.extend(s);
+            continue;
+        }
+        let mut files = Vec::new();
         walk(d, &mut files);
+        for f in &files {
+            songs.extend(song_of(f));
+            progress.fetch_add(1, Ordering::Relaxed);
+        }
     }
     let tx = db.transaction()?;
     tx.execute("DELETE FROM songs", [])?;
@@ -197,11 +269,8 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
         let mut ins = tx.prepare(
             "INSERT OR IGNORE INTO songs (kind, code, title, artist, key, path) VALUES (?, ?, ?, ?, ?, ?)",
         )?;
-        for f in &files {
-            if let Some(s) = song_of(f) {
-                n += ins.execute(params![s.kind, s.code, s.title, s.artist, s.key, s.path])?;
-            }
-            progress.fetch_add(1, Ordering::Relaxed);
+        for s in &songs {
+            n += ins.execute(params![s.kind, s.code, s.title, s.artist, s.key, s.path])?;
         }
     }
     tx.commit()?;
@@ -273,6 +342,39 @@ mod tests {
         assert_eq!(search(&db, "ใคร", Mode::All, 10)[0].kind, "EMK");
         assert!(lyr_path(&root.join("NCN/Song/A/00042.mid")).is_some());
         assert_eq!(search(&db, "", Mode::All, 10).len(), 2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn extreme_root_from_dbf() {
+        let root = std::env::temp_dir().join(format!("uk-xk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_layout(&root);
+        for d in ["Songs/MIDI/EMK/7", "Songs/MIDI/NCN/Song/0", "Songs/MIDI/NCN/Lyrics/0", "Songs/MIDI/NCN/Cursor/0"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Songs/MIDI/EMK/7/77001.EMK"), b"x").unwrap(); // upper-case ext, as in Windows packs
+        std::fs::write(root.join("Songs/MIDI/NCN/Song/0/00042.mid"), b"x").unwrap();
+        std::fs::write(root.join("SoundFont/Live.SF2"), b"x").unwrap();
+        let dbf = dbf::tests::build(
+            &[("CODE", 10), ("TYPE", 6), ("SUB_TYPE", 6), ("TITLE", 30), ("KEY", 4), ("ARTIST", 30)],
+            &[
+                &["77001", "MIDI", "EMK", "ฝนตก", "Am", "ใครสักคน"],
+                &["00042", "MIDI", "NCN", "ลมหนาว", "C", "ศิลปิน"],
+                &["99999", "MIDI", "EMK", "ไม่มีไฟล์", "C", "-"],
+                &["M0001", "MP3", "MP3", "mp3 song", "C", "-"],
+            ],
+            &[],
+        );
+        std::fs::write(root.join("Data/SONG.DBF"), dbf).unwrap();
+
+        let mut db = open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan(&mut db, &[root.clone()], &AtomicUsize::new(0)).unwrap(), 2);
+        let s = search(&db, "ฝน", Mode::All, 5);
+        assert_eq!((s[0].kind.as_str(), s[0].key.as_str(), s[0].artist.as_str()), ("EMK", "Am", "ใครสักคน"));
+        assert!(s[0].path.ends_with("77001.EMK"));
+        assert_eq!(search(&db, "00042", Mode::Code, 5)[0].kind, "NCN");
+        assert!(root_soundfont(&root).unwrap().ends_with("Live.SF2"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

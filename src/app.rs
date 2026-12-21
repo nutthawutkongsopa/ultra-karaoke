@@ -76,7 +76,7 @@ pub struct App {
 }
 
 fn start_audio(sf_path: &str) -> Result<(Arc<Mutex<Player>>, cpal::Stream), String> {
-    let mut f = std::fs::File::open(sf_path).map_err(|e| format!("SoundFont {sf_path}: {e}"))?;
+    let mut f = std::io::BufReader::new(std::fs::File::open(sf_path).map_err(|e| format!("SoundFont {sf_path}: {e}"))?);
     let sf = Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont: {e}"))?);
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
@@ -154,17 +154,27 @@ impl App {
         let db = library::open(&db_path).expect("open library db");
         let mut renderer = Renderer::new();
         install_thai_font(&cc.egui_ctx, &mut renderer);
+        // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
+        library::make_layout(&dir);
+        let mut dirs = library::get_setting(&db, "song_dirs");
+        if dirs.is_empty() {
+            dirs = dir.to_string_lossy().into_owned();
+        }
         let mut sf_path = library::get_setting(&db, "soundfont");
         if sf_path.is_empty() {
-            sf_path = ["/usr/share/sounds/sf2/default-GM.sf2", "/usr/share/soundfonts/default.sf2"]
-                .into_iter()
-                .find(|p| std::path::Path::new(p).exists())
-                .unwrap_or_default()
-                .to_string();
+            let from_roots = dirs.lines().find_map(|d| library::root_soundfont(std::path::Path::new(d.trim())));
+            sf_path = from_roots
+                .map(|p| p.to_string_lossy().into_owned())
+                .or_else(|| {
+                    ["/usr/share/sounds/sf2/default-GM.sf2", "/usr/share/soundfonts/default.sf2"]
+                        .into_iter()
+                        .find(|p| std::path::Path::new(p).exists())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
         }
-        let dirs = library::get_setting(&db, "song_dirs");
         let mut app = App {
-            show_settings: dirs.is_empty(),
+            show_settings: library::count(&db) == 0,
             db,
             db_path,
             query: String::new(),
@@ -673,7 +683,9 @@ impl App {
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let mut open = self.show_settings;
         egui::Window::new("ตั้งค่า (F12)").open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.label("โฟลเดอร์เพลง (บรรทัดละโฟลเดอร์ รองรับ EMK, NCN และ KAR/MID)");
+            ui.label("โฟลเดอร์เพลง บรรทัดละโฟลเดอร์");
+            ui.small("โฟลเดอร์หลักแบบ eXtreme (มี Data/SONG.DBF และ Songs/MIDI/NCN, Songs/MIDI/EMK) จะอ่านรายชื่อเพลงจาก SONG.DBF \
+                      ส่วนโฟลเดอร์อื่นจะสแกนหา EMK, NCN และ KAR ทีละไฟล์");
             ui.add(egui::TextEdit::multiline(&mut self.dirs).desired_rows(4).desired_width(f32::INFINITY));
             if let Some(s) = &self.scan {
                 ui.label(format!("กำลังสแกน... {} ไฟล์", s.progress.load(Ordering::Relaxed)));
