@@ -12,6 +12,7 @@ mod gm;
 mod library;
 mod mixer_ui;
 mod lyrics;
+mod media;
 mod ncn;
 mod player;
 mod prefs;

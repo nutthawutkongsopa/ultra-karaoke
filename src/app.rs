@@ -6,6 +6,7 @@ mod settings;
 use crate::i18n::t;
 use crate::library::{self, Mode, Song};
 use crate::lyrics::{self, Renderer, Style};
+use crate::media::{self, Media, Side};
 use crate::ncn::Line;
 use crate::engine::EngineCfg;
 use crate::player::Player;
@@ -94,6 +95,13 @@ pub struct App {
     detail_until: f64,
     now: Option<Now>,
     player: Option<Arc<Mutex<Player>>>,
+    /// The playing MP3 / video song; `None` while a MIDI song (or nothing) is on.
+    media: Option<Media>,
+    video: Option<TextureHandle>,
+    /// Side `*` goes back to when it turns the guide vocal off again.
+    vocal_side: Side,
+    /// Guide vocal percentage of two-track songs while it is on.
+    vocal_level: u8,
     _stream: Option<cpal::Stream>,
     volume: f32,
     vocal_off: bool,
@@ -304,6 +312,14 @@ fn key_label(key: &str, t: i32) -> String {
     }
 }
 
+fn side_label(side: Side) -> &'static str {
+    match side {
+        Side::Both => t("เสียง: สองข้าง"),
+        Side::Left => t("เสียง: ข้างซ้าย"),
+        Side::Right => t("เสียง: ข้างขวา"),
+    }
+}
+
 fn is_image(p: &Path) -> bool {
     let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     matches!(e.as_str(), "jpg" | "jpeg" | "png")
@@ -364,6 +380,10 @@ impl App {
             detail_until: 0.0,
             now: None,
             player: None,
+            media: None,
+            video: None,
+            vocal_side: Side::Left,
+            vocal_level: 100,
             _stream: None,
             volume: 0.8,
             vocal_off: false,
@@ -491,8 +511,28 @@ impl App {
             }
         }
         self.tex.clear();
+        self.close_media();
         while !self.queue.is_empty() {
             let song = self.queue.remove(0);
+            if library::is_media(&song) {
+                let track = library::vocal_track(&song.path).map(|p| p.to_string_lossy().into_owned());
+                let level = if self.vocal_off { 0 } else { self.vocal_level };
+                match Media::open(&song.path, track.as_deref().map(|t| (t, level)), self.volume) {
+                    Ok(mut m) => {
+                        m.set_transpose(song.transpose);
+                        if self.vocal_off && m.vocal.is_none() {
+                            m.set_side(self.vocal_side);
+                        }
+                        self.with_player(|p| p.stop());
+                        self.media = Some(m);
+                        self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, profile: String::new() });
+                        self.detail_until = f64::INFINITY;
+                        return;
+                    }
+                    Err(e) => self.toast(0.0, format!("{}: {e}", song.title)),
+                }
+                continue;
+            }
             match library::load(&song) {
                 Ok(l) => {
                     let (t, mute) = (song.transpose, self.vocal_off.then_some(l.vocal_ch));
@@ -546,7 +586,107 @@ impl App {
         if let Some(n) = self.now.take() {
             self.history.push(n.song);
         }
+        self.close_media();
         self.with_player(|p| p.stop());
+    }
+
+    fn close_media(&mut self) {
+        self.media = None;
+        self.video = None;
+    }
+
+    fn set_playing(&self, on: bool) {
+        match &self.media {
+            Some(m) => m.set_playing(on),
+            None => {
+                self.with_player(|p| p.playing = on);
+            }
+        }
+    }
+
+    fn toggle_pause(&self) {
+        let playing = self.media.as_ref().map(Media::playing).or_else(|| self.with_player(|p| p.playing));
+        self.set_playing(!playing.unwrap_or(false));
+    }
+
+    fn apply_volume(&self) {
+        let v = self.volume;
+        if let Some(m) = &self.media {
+            m.set_volume(v);
+        }
+        self.with_player(|p| p.set_volume(v));
+    }
+
+    /// Guide vocal percentage of a two-track song (0 = off, keeping the level to come back to).
+    fn set_vocal(&mut self, level: u8, now: f64) {
+        let Some(m) = &mut self.media else { return };
+        m.set_vocal(level);
+        self.vocal_off = level == 0;
+        if level > 0 {
+            self.vocal_level = level;
+        }
+        self.toast(now, format!("{} {level}%", t("เสียงร้อง")));
+    }
+
+    /// Which stereo side of a single-track MP3 / video is heard.
+    fn set_side(&mut self, side: Side, now: f64) {
+        let Some(m) = &mut self.media else { return };
+        m.set_side(side);
+        self.vocal_off = side != Side::Both;
+        if self.vocal_off {
+            self.vocal_side = side;
+        }
+        self.toast(now, side_label(side));
+    }
+
+    /// The same choices as `*` and `+` / `-`, for people using the mouse or a touch screen.
+    fn vocal_menu(&mut self, ui: &mut egui::Ui, now: f64) {
+        if let Some(level) = self.media.as_ref().and_then(|m| m.vocal) {
+            for v in [0u8, 25, 50, 75, 100] {
+                let label = if v == 0 { t("ปิด").to_string() } else { format!("{v}%") };
+                if ui.radio(level == v, label).clicked() {
+                    self.set_vocal(v, now);
+                    ui.close();
+                }
+            }
+        } else if let Some(side) = self.media.as_ref().map(|m| m.side) {
+            for s in [Side::Both, Side::Left, Side::Right] {
+                if ui.radio(side == s, side_label(s)).clicked() {
+                    self.set_side(s, now);
+                    ui.close();
+                }
+            }
+        } else {
+            for (off, label) in [(false, t("เปิด")), (true, t("ปิด"))] {
+                if ui.radio(self.vocal_off == off, label).clicked() {
+                    if self.vocal_off != off {
+                        self.toggle_vocal(now);
+                    }
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    /// `*`: the guide vocal channel of a MIDI song; for MP3 / video, which stereo side is heard.
+    fn toggle_vocal(&mut self, now: f64) {
+        if let Some(level) = self.media.as_ref().and_then(|m| m.vocal) {
+            let to = if level == 0 { self.vocal_level } else { 0 };
+            self.set_vocal(to, now);
+            return;
+        }
+        if let Some(side) = self.media.as_ref().map(|m| m.side.next()) {
+            self.set_side(side, now);
+            return;
+        }
+        let msg = {
+            self.vocal_off = !self.vocal_off;
+            let ch = self.now.as_ref().map(|n| n.vocal_ch);
+            let off = self.vocal_off;
+            self.with_player(|p| p.set_mute(if off { ch } else { None }));
+            if off { t("เสียงร้องนำ: ปิด") } else { t("เสียงร้องนำ: เปิด") }
+        };
+        self.toast(now, msg);
     }
 
     fn enqueue(&mut self, s: Song) {
@@ -599,11 +739,18 @@ impl App {
                 }
             }
             _ => {
-                if let Some(k) = self.with_player(|p| {
-                    let k = p.transpose + d;
-                    p.set_transpose(k);
-                    p.transpose
-                }) {
+                let key = match &mut self.media {
+                    Some(m) => {
+                        m.set_transpose(m.transpose + d);
+                        Some(m.transpose)
+                    }
+                    None => self.with_player(|p| {
+                        let k = p.transpose + d;
+                        p.set_transpose(k);
+                        p.transpose
+                    }),
+                };
+                if let Some(k) = key {
                     self.toast(t_now, format!("{} {k:+}", t("คีย์เพลง")));
                 }
             }
@@ -671,11 +818,14 @@ impl App {
                         continue;
                     }
                     if s == "*" && self.overlay != Overlay::Search {
-                        self.vocal_off = !self.vocal_off;
-                        let ch = self.now.as_ref().map(|n| n.vocal_ch);
-                        let off = self.vocal_off;
-                        self.with_player(|p| p.set_mute(if off { ch } else { None }));
-                        self.toast(now, if off { t("เสียงร้องนำ: ปิด") } else { t("เสียงร้องนำ: เปิด") });
+                        self.toggle_vocal(now);
+                        continue;
+                    }
+                    if (s == "+" || s == "-") && self.overlay != Overlay::Search
+                        && let Some(level) = self.media.as_ref().and_then(|m| m.vocal)
+                    {
+                        let level = if s == "+" { level + 10 } else { level.saturating_sub(10) };
+                        self.set_vocal(level.min(100), now);
                         continue;
                     }
                     if s.trim().is_empty() && self.overlay != Overlay::Search {
@@ -762,12 +912,10 @@ impl App {
                 if self.now.is_none() {
                     self.play_next();
                 } else {
-                    self.with_player(|p| p.playing = true);
+                    self.set_playing(true);
                 }
             }
-            (Key::F6, _) => {
-                self.with_player(|p| p.playing = !p.playing);
-            }
+            (Key::F6, _) => self.toggle_pause(),
             (Key::F7, _) => self.stop(),
             (Key::End, _) => self.play_next(), // skip to the next queued song
             (Key::F8, _) => self.play_previous(),
@@ -776,13 +924,28 @@ impl App {
             (Key::Space, Overlay::Playlist) if self.medley => self.edit_medley(),
             (Key::S, Overlay::Playlist) if ctrl => self.save_playlist(now),
             (Key::O, Overlay::Playlist) if ctrl => self.pick_playlist(now),
+            // without a numeric keypad: F1 is `*`, Shift+↑/↓ is `+` / `-`
+            (Key::F1, _) => self.toggle_vocal(now),
+            (Key::ArrowUp | Key::ArrowDown, Overlay::None) if m.shift && !ctrl => {
+                if let Some(level) = self.media.as_ref().and_then(|m| m.vocal) {
+                    let level = if key == Key::ArrowUp { level + 10 } else { level.saturating_sub(10) };
+                    self.set_vocal(level.min(100), now);
+                }
+            }
             (Key::ArrowUp | Key::ArrowDown, _) if ctrl => self.ctrl_updown(if key == Key::ArrowUp { 1 } else { -1 }, now),
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) if ctrl => {
                 let d = if key == Key::ArrowRight { 0.05 } else { -0.05 };
-                if let Some(s) = self.with_player(|p| {
-                    p.speed = (p.speed + d).clamp(0.5, 1.5);
-                    p.speed
-                }) {
+                let speed = match &mut self.media {
+                    Some(m) => {
+                        m.set_speed((m.speed + d).clamp(0.5, 1.5));
+                        Some(m.speed)
+                    }
+                    None => self.with_player(|p| {
+                        p.speed = (p.speed + d).clamp(0.5, 1.5);
+                        p.speed
+                    }),
+                };
+                if let Some(s) = speed {
                     self.toast(now, format!("{} {:.0}%", t("เทมโป"), s * 100.0));
                 }
             }
@@ -886,6 +1049,8 @@ impl App {
     /// Right-click menu, mirroring HandyKaraoke's main menu.
     fn menu(&mut self, ui: &mut egui::Ui, now: f64) {
         let ctx = ui.ctx().clone();
+        ui.menu_button(t("เสียงร้อง"), |ui| self.vocal_menu(ui, now));
+        ui.separator();
         if ui.button(format!("{}  F12", t("ตั้งค่า…"))).clicked() {
             self.show_settings = true;
             ui.close();
@@ -986,7 +1151,7 @@ impl App {
         if self.about_open {
             let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
                 ui.heading(format!("Ultra Karaoke {}", crate::update::VERSION));
-                ui.label(t("โปรแกรมคาราโอเกะ MIDI (EMK, NCN, KAR) สำหรับ Linux และ Windows"));
+                ui.label(t("โปรแกรมคาราโอเกะ (EMK, NCN, KAR, MP3, video) สำหรับ Linux และ Windows"));
                 ui.label("MIT License");
                 ui.small("egui · rustysynth · cosmic-text · cpal · midir · rusqlite · EMK format notes: RustyKaraoke/karalib");
                 ui.small("Instrument pictures: generated for this project · Microsoft Fluent Emoji (MIT)");
@@ -1075,9 +1240,8 @@ impl App {
     fn ctrl_updown(&mut self, d: i32, now: f64) {
         if self.overlay == Overlay::None {
             self.volume = (self.volume + d as f32 * 0.05).clamp(0.0, 1.5);
-            let v = self.volume;
-            self.with_player(|p| p.set_volume(v));
-            self.toast(now, format!("{} {:.0}", t("ระดับเสียง"), v * 100.0));
+            self.apply_volume();
+            self.toast(now, format!("{} {:.0}", t("ระดับเสียง"), self.volume * 100.0));
         } else {
             self.change_key(d, now);
         }
@@ -1131,6 +1295,24 @@ impl App {
     }
 
     /// The stage. `main` = the control window; the second screen shows the stage only.
+    /// The current video frame, letterboxed on black. `false` for MIDI and audio-only songs.
+    fn draw_video(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) -> bool {
+        if let Some((size, rgba)) = self.media.as_mut().and_then(Media::frame) {
+            let img = egui::ColorImage::from_rgba_premultiplied(size, &rgba);
+            match &mut self.video {
+                Some(tex) => tex.set(img, TextureOptions::LINEAR),
+                None => self.video = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
+            }
+        }
+        let Some(tex) = &self.video else { return false };
+        let [w, h] = tex.resolution();
+        let size = Vec2::new(w as f32, h as f32);
+        let size = size * (rect.width() / size.x).min(rect.height() / size.y);
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        painter.image(tex.id(), Rect::from_center_size(rect.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        true
+    }
+
     fn draw_stage(&mut self, ui: &mut egui::Ui, main: bool) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
@@ -1142,7 +1324,7 @@ impl App {
             ui.interact(rect, ui.scope_id().with("stage"), egui::Sense::click()).context_menu(|ui| self.menu(ui, now_t));
         }
 
-        if !self.draw_background(&ctx, &painter, rect, now_t) {
+        if !self.draw_video(&ctx, &painter, rect) && !self.draw_background(&ctx, &painter, rect, now_t) {
             let mut mesh = egui::Mesh::default();
             let (top, bottom) = (Color32::from_rgb(10, 14, 48), Color32::from_rgb(40, 8, 60));
             mesh.colored_vertex(rect.left_top(), top);
@@ -1168,9 +1350,14 @@ impl App {
             }
         }
 
-        let (tick, playing, transpose, speed, duration, ppq, bpm, sig, (bar, beat)) = self
-            .with_player(|p| (p.tick(), p.playing, p.transpose, p.speed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat()))
-            .unwrap_or((0, false, 0, 1.0, 0.0, 96, 120.0, (4, 4), (0, 0)));
+        let is_media = self.media.is_some();
+        let (tick, playing, transpose, speed, duration, ppq, bpm, sig, (bar, beat)) = match &self.media {
+            // no beat grid: the lyric clock stands in for ticks
+            Some(m) => (m.tick(), m.playing(), m.transpose, m.speed, m.duration(), media::PPQ, 120.0, (4, 4), (0, 0)),
+            None => self
+                .with_player(|p| (p.tick(), p.playing, p.transpose, p.speed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat()))
+                .unwrap_or((0, false, 0, 1.0, 0.0, 96, 120.0, (4, 4), (0, 0))),
+        };
 
         // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
         if main {
@@ -1181,7 +1368,10 @@ impl App {
             t("เทมโป"),
             speed * 100.0,
             t("เสียงร้อง"),
-            if self.vocal_off { t("ปิด") } else { t("เปิด") },
+            match self.media.as_ref().and_then(|m| m.vocal) {
+                Some(level) => format!("{level}%"),
+                None => (if self.vocal_off { t("ปิด") } else { t("เปิด") }).to_string(),
+            },
             t("ระดับเสียง"),
             self.volume * 100.0,
         );
@@ -1192,7 +1382,7 @@ impl App {
             status += &format!("   ⏸ {}", t("พัก"));
         }
         painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190));
-        if self.prefs.show_vu {
+        if self.prefs.show_vu && !is_media {
             let peak = self.with_player(|p| p.peak).unwrap_or(0.0);
             if peak >= self.vu_hold.0 || now_t - self.vu_hold.1 > self.prefs.vu_hold {
                 self.vu_hold = (peak, now_t);
@@ -1217,7 +1407,9 @@ impl App {
             }
             return;
         };
-        let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(u32::MAX, Line::start));
+        // without lyrics a media song only shows its title card for the first 5 seconds
+        let no_lyrics = if is_media { media::PPQ * 11 } else { u32::MAX };
+        let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(no_lyrics, Line::start));
 
         // song header (top-left) + rhythm (bpm, signature, bar, beat dots)
         painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
@@ -1225,11 +1417,13 @@ impl App {
         painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
             format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
             FontId::proportional(18.0), Color32::from_gray(190));
-        let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
-        let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
-        for i in 0..sig.0.min(12) {
-            let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
-            painter.circle_filled(Pos2::new(rg.right() + 18.0 + i as f32 * 16.0, rg.center().y), 5.0, c);
+        if !is_media {
+            let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
+            let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
+            for i in 0..sig.0.min(12) {
+                let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
+                painter.circle_filled(Pos2::new(rg.right() + 18.0 + i as f32 * 16.0, rg.center().y), 5.0, c);
+            }
         }
 
         // title card: before the first lyric, or on Space
@@ -1242,7 +1436,11 @@ impl App {
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
                 format!("{}   ·   {} {}", song.artist, t("คีย์"), key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 62.0), Align2::CENTER_CENTER,
-                format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration)),
+                if is_media {
+                    format!("{} {}   ·   {}   ·   {}", t("รหัส"), song.code, song.kind, mmss(duration))
+                } else {
+                    format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration))
+                },
                 FontId::proportional(18.0), Color32::from_gray(200));
         }
         if tick >= first && self.detail_until.is_infinite() {
@@ -1322,9 +1520,12 @@ impl App {
     /// appear while the mouse is moving or hovering the bar, like a video player.
     fn draw_transport(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {
         let painter = ui.painter_at(rect);
-        let (elapsed, duration, end, stop_at, playing) = self
-            .with_player(|p| (p.elapsed, p.duration(), p.end_tick().max(1), p.stop_at, p.playing))
-            .unwrap_or((0.0, 0.0, 1, None, false));
+        let (elapsed, duration, end, stop_at, playing) = match &self.media {
+            Some(m) => (m.elapsed(), m.duration(), m.end_tick().max(1), None, m.playing()),
+            None => self
+                .with_player(|p| (p.elapsed, p.duration(), p.end_tick().max(1), p.stop_at, p.playing))
+                .unwrap_or((0.0, 0.0, 1, None, false)),
+        };
         let has_song = self.now.is_some();
         let pointer = ui.ctx().input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement()));
         let zone = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 80.0), rect.max);
@@ -1352,7 +1553,7 @@ impl App {
                 if self.now.is_none() {
                     self.play_next();
                 } else {
-                    self.with_player(|p| p.playing = !p.playing);
+                    self.toggle_pause();
                 }
             }
             if button(Icon::Stop, t("หยุด (F7)")) {
@@ -1372,8 +1573,7 @@ impl App {
             let vresp = ui.interact(vr.expand2(Vec2::new(4.0, 10.0)), ui.scope_id().with("vol"), egui::Sense::click_and_drag()).on_hover_text(t("ระดับเสียง"));
             if let Some(pos) = vresp.interact_pointer_pos().filter(|_| vresp.clicked() || vresp.dragged()) {
                 self.volume = ((pos.x - vr.left()) / vr.width()).clamp(0.0, 1.0) * 1.5;
-                let v = self.volume;
-                self.with_player(|p| p.set_volume(v));
+                self.apply_volume();
             }
         }
         if !has_song {
@@ -1395,7 +1595,13 @@ impl App {
         let resp = ui.interact(bar_r.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
-            self.with_player(|p| p.seek((end as f32 * f) as u32));
+            let target = (end as f32 * f) as u32;
+            match &self.media {
+                Some(m) => m.seek(target),
+                None => {
+                    self.with_player(|p| p.seek(target));
+                }
+            }
         }
         let _ = now;
     }
@@ -1580,7 +1786,16 @@ impl eframe::App for App {
             };
             self.toast(now, msg);
         }
-        let done = self.with_player(|p| p.done()).unwrap_or(false);
+        let done = match &mut self.media {
+            Some(m) => {
+                let done = m.done();
+                if let Some(e) = m.error() {
+                    self.toast(now, e);
+                }
+                done
+            }
+            None => self.with_player(|p| p.done()).unwrap_or(false),
+        };
         if done && self.now.is_some() {
             if self.prefs.auto_next || self.medley {
                 self.play_next();

@@ -1,6 +1,6 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
-use crate::{dbf, emk, ncn, player};
+use crate::{dbf, emk, media, ncn, player};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -248,7 +248,86 @@ fn cur_path(mid: &Path) -> Option<PathBuf> {
     ncn_sibling(mid, "Cursor", &["cur", "CUR", "Cur"])
 }
 
+/// A file beside `p` with the same stem and this extension, in any letter case.
+fn beside(p: &Path, want: &str) -> Option<PathBuf> {
+    let name = p.with_extension(want);
+    if name.is_file() {
+        return Some(name);
+    }
+    let name = name.file_name()?.to_string_lossy().to_lowercase();
+    std::fs::read_dir(p.parent()?).ok()?.flatten().map(|e| e.path()).find(|c| c.file_name().is_some_and(|f| f.to_string_lossy().to_lowercase() == name))
+}
+
+/// "MP3" (any audio), "VIDEO", or `None` for other files.
+fn media_kind(p: &Path) -> Option<&'static str> {
+    let e = ext(p);
+    if media::AUDIO_EXTS.contains(&e.as_str()) {
+        Some("MP3")
+    } else {
+        media::VIDEO_EXTS.contains(&e.as_str()).then_some("VIDEO")
+    }
+}
+
+/// A companion of a media song: in `<root>/<folder>` of the NCN-like `<root>/Song/**` layout,
+/// or (lyrics only) beside the file.
+fn companion(p: &Path, folder: &str, e: &str) -> Option<PathBuf> {
+    let title = e[..1].to_uppercase() + &e[1..];
+    ncn_sibling(p, folder, &[e, &e.to_uppercase(), &title])
+}
+
+fn lyric_file(p: &Path, folder: &str, e: &str) -> Option<PathBuf> {
+    companion(p, folder, e).or_else(|| beside(p, e))
+}
+
+/// The guide-vocal track of a two-track song: `<root>/Vocal/**` mirroring `<root>/Song/**`.
+pub fn vocal_track(path: &str) -> Option<PathBuf> {
+    media::AUDIO_EXTS.iter().find_map(|e| companion(Path::new(path), "Vocal", e))
+}
+
+/// True for a file of a `Vocal` folder next to a `Song` folder: a track, not a song of its own.
+fn is_vocal_track(p: &Path) -> bool {
+    let parts: Vec<_> = p.components().collect();
+    parts.iter().rposition(|c| c.as_os_str().eq_ignore_ascii_case("vocal")).is_some_and(|i| {
+        let root: PathBuf = parts[..i].iter().collect();
+        root.join("Song").is_dir()
+    })
+}
+
+pub fn is_media(song: &Song) -> bool {
+    matches!(song.kind.as_str(), "MP3" | "VIDEO")
+}
+
+/// Title, artist and key come from the song's `.lyr`, else the file name is the title.
+fn media_song(p: &Path, kind: &str) -> Song {
+    let l = lyric_file(p, "Lyrics", "lyr").and_then(|f| std::fs::read(f).ok()).map(|b| ncn::parse_lyr(&b));
+    let (title, artist, key) = l.map_or_else(Default::default, |l| (l.title, l.artist, l.key));
+    Song {
+        kind: kind.into(),
+        code: stem(p),
+        title: if title.is_empty() { stem(p) } else { title },
+        artist,
+        key,
+        path: p.to_string_lossy().into_owned(),
+        ..Default::default()
+    }
+}
+
+/// Timed lyrics of a media song: `.lyr` + `.cur` beside it (empty without both).
+pub fn media_lines(song: &Song) -> Vec<ncn::Line> {
+    let read = |folder, e| lyric_file(Path::new(&song.path), folder, e).and_then(|f| std::fs::read(f).ok());
+    match (read("Lyrics", "lyr"), read("Cursor", "cur")) {
+        (Some(l), Some(c)) => ncn::time_lines(&ncn::parse_lyr(&l).lines, &ncn::parse_cur(&c, media::PPQ)),
+        _ => Vec::new(),
+    }
+}
+
 pub fn song_of(p: &Path) -> Option<Song> {
+    if let Some(kind) = media_kind(p) {
+        if is_vocal_track(p) {
+            return None;
+        }
+        return Some(media_song(p, kind));
+    }
     let path = p.to_string_lossy().into_owned();
     match ext(p).as_str() {
         "emk" => {
@@ -283,13 +362,18 @@ pub fn song_of(p: &Path) -> Option<Song> {
 }
 
 /// eXtreme Karaoke root layout: `Data/SONG.DBF` + `Songs/MIDI/{NCN/Song,EMK}/<first char>/<code>.<ext>`.
-pub const EXTREME_DIRS: [&str; 7] = [
+pub const EXTREME_DIRS: [&str; 12] = [
     "Data",
     "PlayLists",
     "Songs/MIDI/NCN/Song",
     "Songs/MIDI/NCN/Lyrics",
     "Songs/MIDI/NCN/Cursor",
     "Songs/MIDI/EMK",
+    "Songs/AUDIO/MP3/Song",
+    "Songs/AUDIO/MP3/Vocal",
+    "Songs/AUDIO/MP3/Lyrics",
+    "Songs/AUDIO/MP3/Cursor",
+    "Songs/VIDEO",
     "SoundFont",
 ];
 
@@ -323,7 +407,7 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
         let rel = match sub.as_str() {
             "NCN" => format!("Songs/MIDI/NCN/Song/{c0}/{code}.mid"),
             "EMK" => format!("Songs/MIDI/EMK/{c0}/{code}.emk"),
-            _ => continue, // MP3/video types not supported yet
+            _ => continue, // MP3 / video are picked up from their folders below
         };
         let Some(path) = by_lower.get(&path_key(&root.join(rel))) else { continue };
         out.push(Song {
@@ -336,6 +420,20 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
             transpose: 0,
             cut: None,
         });
+    }
+    // NCN songs added since the DBF was built (e.g. by Ultra Karaoke Utils)
+    let ncn = path_key(&root.join("Songs/MIDI/NCN/Song")) + "/";
+    let listed: std::collections::HashSet<String> = out.iter().map(|s| path_key(Path::new(&s.path))).collect();
+    let mut extra: Vec<_> = by_lower.iter().filter(|(k, _)| k.starts_with(&ncn) && !listed.contains(*k)).filter_map(|(_, p)| song_of(p)).collect();
+    extra.sort_by(|a, b| a.path.cmp(&b.path));
+    out.extend(extra);
+    // MP3 and video songs need no DBF row: everything in their eXtreme folders is a song
+    for dir in ["Songs/AUDIO/MP3", "Songs/VIDEO"] {
+        let dir = path_key(&root.join(dir)) + "/";
+        let mut media: Vec<_> = by_lower.iter().filter(|(k, _)| k.starts_with(&dir)).filter(|(_, p)| !is_vocal_track(p)).filter_map(|(_, p)| Some(media_song(p, media_kind(p)?))).collect();
+        media.sort_by(|a, b| a.path.cmp(&b.path));
+        progress.fetch_add(media.len(), Ordering::Relaxed);
+        out.extend(media);
     }
     Some(out)
 }
@@ -382,6 +480,10 @@ pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), Stri
     if song.kind == "NCN" {
         paths.extend(lyr_path(p));
         paths.extend(cur_path(p));
+    } else if is_media(song) {
+        paths.extend(lyric_file(p, "Lyrics", "lyr"));
+        paths.extend(lyric_file(p, "Cursor", "cur"));
+        paths.extend(vocal_track(&song.path));
     }
     for f in paths {
         std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -431,6 +533,7 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
     let p = Path::new(&song.path);
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     match song.kind.as_str() {
+        "MP3" | "VIDEO" => Err("not a MIDI song".into()),
         "EMK" => {
             let e = emk::decode(&read(p)?)?;
             let t = e.info("TYPE");
@@ -487,6 +590,53 @@ mod tests {
         set_song_profile(&db, "/a.emk", "");
         rename_song_profile(&db, "หมอลำ", "");
         assert_eq!((song_profile(&db, "/a.emk").as_str(), song_profile(&db, "/b.emk").as_str()), ("", ""));
+    }
+
+    #[test]
+    fn extreme_root_lists_new_ncn_songs() {
+        let root = std::env::temp_dir().join(format!("uk-ncn-extra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_layout(&root);
+        std::fs::write(root.join("Data/SONG.DBF"), crate::dbf::tests::build(&[("CODE", 8)], &[], &[])).unwrap();
+        const SMF: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0";
+        for (dir, name, data) in [("Song", "1.mid", SMF), ("Lyrics", "1.lyr", b"T\r\nA\r\nC\r\n\r\nx"), ("Cursor", "1.cur", &[0, 0])] {
+            let d = root.join("Songs/MIDI/NCN").join(dir).join("1");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(name), data).unwrap();
+        }
+        let songs = extreme_songs(&root, &AtomicUsize::new(0)).unwrap();
+        assert_eq!(songs.iter().map(|s| (s.kind.as_str(), s.title.as_str())).collect::<Vec<_>>(), [("NCN", "T")]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn media_songs() {
+        let root = std::env::temp_dir().join(format!("uk-media-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_layout(&root);
+        for d in ["Songs/AUDIO/HotBeat", "Songs/AUDIO/MP3/Song/9", "Songs/AUDIO/MP3/Vocal/9", "Songs/AUDIO/MP3/Lyrics/9", "Songs/AUDIO/MP3/Cursor/9", "Songs/VIDEO/VCD"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Data/SONG.DBF"), crate::dbf::tests::build(&[("CODE", 8)], &[], &[])).unwrap();
+        for f in ["Songs/AUDIO/MP3/Song/9/90001.MP3", "Songs/AUDIO/MP3/Vocal/9/90001.mp3", "Songs/AUDIO/HotBeat/beat.wav", "Songs/VIDEO/VCD/90002.DAT", "Songs/VIDEO/VCD/note.txt"] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        std::fs::write(root.join("Songs/AUDIO/MP3/Lyrics/9/90001.lyr"), "Title\r\nSinger\r\nC\r\n\r\nab\r\n").unwrap();
+        std::fs::write(root.join("Songs/AUDIO/MP3/Cursor/9/90001.CUR"), [48u8, 0, 72, 0, 96, 0]).unwrap();
+
+        let mut db = open(Path::new(":memory:")).unwrap();
+        assert_eq!(scan(&mut db, std::slice::from_ref(&root), &AtomicUsize::new(0)).unwrap(), 2);
+        let songs = search(&db, "", Mode::All, 10);
+        let got: Vec<_> = songs.iter().map(|s| (s.kind.as_str(), s.code.as_str(), s.title.as_str())).collect();
+        assert_eq!(got, [("MP3", "90001", "Title"), ("VIDEO", "90002", "90002")]);
+        assert_eq!(media_lines(&songs[0])[0].ticks, [48, 72, 96]);
+        assert!(media_lines(&songs[1]).is_empty());
+        assert!(vocal_track(&songs[0].path).is_some() && vocal_track(&songs[1].path).is_none());
+        delete_song(&db, &songs[0], true).unwrap();
+        for d in ["Song", "Vocal", "Lyrics", "Cursor"] {
+            assert_eq!(std::fs::read_dir(root.join("Songs/AUDIO/MP3").join(d).join("9")).unwrap().count(), 0, "{d}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -149,12 +149,20 @@ pub fn wipe_x(ticks: &[u32], char_x: &[f32], tick: u32) -> f32 {
     if n == 0 || tick < ticks[0] {
         return 0.0;
     }
-    for j in 0..n - 1 {
-        let (t0, t1) = (ticks[j], ticks[j + 1]);
+    let mut j = 0;
+    while j < n - 1 {
+        // Thai marks share their base's x: the whole cluster fills over the time of all its chars,
+        // or the color would wait at the letter's left edge while the marks take their turns
+        let mut k = j + 1;
+        while k < n - 1 && char_x[k] <= char_x[j] {
+            k += 1;
+        }
+        let (t0, t1) = (ticks[j], ticks[k]);
         if tick < t1 {
             let f = if t1 > t0 && t1 != u32::MAX { (tick - t0) as f32 / (t1 - t0) as f32 } else { 0.0 };
-            return char_x[j] + (char_x[j + 1] - char_x[j]) * f.clamp(0.0, 1.0);
+            return char_x[j] + (char_x[k] - char_x[j]) * f.clamp(0.0, 1.0);
         }
+        j = k;
     }
     char_x[n - 1]
 }
@@ -172,6 +180,8 @@ mod tests {
         assert_eq!(wipe_x(&t, &xs, 300), 25.0);
         assert_eq!(wipe_x(&t, &xs, 999), 30.0);
         assert_eq!(wipe_x(&[0, u32::MAX], &[0.0, 10.0], 5), 0.0);
+        // a letter with two marks fills steadily from its first tick
+        assert_eq!(wipe_x(&[0, 100, 200, 300], &[0.0, 0.0, 0.0, 12.0], 150), 6.0);
     }
 
     #[test]

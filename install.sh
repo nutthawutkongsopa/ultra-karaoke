@@ -45,6 +45,7 @@ command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$DAT
 
 # Sound goes through ALSA (PipeWire/PulseAudio provide it); Thai lyrics need a Thai font.
 ldconfig -p 2>/dev/null | grep -q 'libasound.so.2' || warn "libasound2 not found: install it (e.g. sudo apt install libasound2t64) or there is no sound"
+ldconfig -p 2>/dev/null | grep -q 'libmpv\.so' || warn "libmpv not found: install it for MP3 and video songs (e.g. sudo apt install libmpv2)"
 if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=th family 2>/dev/null | head -n1)" ]; then
     warn "no Thai font found: install one (e.g. sudo apt install fonts-noto-core or fonts-thai-tlwg) for Thai lyrics"
 fi

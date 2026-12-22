@@ -91,3 +91,50 @@ pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
 pub fn file_name(p: &str) -> String {
     std::path::Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
 }
+
+/// Text layout for every editable field. egui's shaper splits SARA AM (ำ) into two glyphs, while its
+/// cursor counts one glyph per char: drop the extra, zero-width one or typing lands off the cursor.
+pub fn layouter(font: FontId, multiline: bool) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> {
+    move |ui, text, wrap| {
+        let (text, color) = (text.as_str(), ui.visuals().text_color());
+        let job = if multiline {
+            egui::text::LayoutJob::simple(text.to_owned(), font.clone(), color, wrap)
+        } else {
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color)
+        };
+        let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+        fix_sara_am(&mut galley, text);
+        galley
+    }
+}
+
+fn fix_sara_am(galley: &mut std::sync::Arc<egui::Galley>, text: &str) {
+    let chars: Vec<char> = text.chars().collect();
+    // char positions that got an extra glyph: just after the consonant carrying the ำ
+    let extra: std::collections::HashSet<usize> = (0..chars.len())
+        .filter(|&i| matches!(chars[i], '\u{e33}' | '\u{eb3}'))
+        .map(|i| {
+            let mut base = i;
+            while base > 0 && matches!(chars[base - 1], '\u{e48}'..='\u{e4b}' | '\u{ec8}'..='\u{ecb}') {
+                base -= 1;
+            }
+            if base > 0 && chars[base - 1] != '\n' { base } else { i }
+        })
+        .collect();
+    if extra.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    for placed in &mut std::sync::Arc::make_mut(galley).rows {
+        let newline = usize::from(placed.ends_with_newline);
+        let row = std::sync::Arc::make_mut(&mut placed.row);
+        let mut i = 0;
+        while i < row.glyphs.len() {
+            if extra.contains(&at) && i < row.glyphs.len() {
+                row.glyphs.remove(i);
+            }
+            (i, at) = (i + 1, at + 1);
+        }
+        at += newline;
+    }
+}

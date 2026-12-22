@@ -119,7 +119,8 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
                         egui::Frame::new().stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(10).inner_margin(12).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut bus.name).desired_width(150.0));
+                                let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
+                                ui.add(egui::TextEdit::singleline(&mut bus.name).desired_width(150.0).layouter(&mut layout));
                                 ui.label(t("ระดับ"));
                                 ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0));
                                 ui.label(t("ออกลำโพง"));

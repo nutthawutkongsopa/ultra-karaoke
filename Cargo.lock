@@ -4036,6 +4036,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "image",
+ "libloading",
  "midir",
  "midly",
  "rfd",

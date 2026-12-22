@@ -13,6 +13,7 @@ eframe = "0.38.1"
 egui = "0.38.1"
 encoding_rs = "0.8.44"
 flate2 = "1.1.11"
+libloading = "0.8.9"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 midir = "0.11.2"
 midly = "0.5.3"

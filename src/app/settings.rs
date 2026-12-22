@@ -8,7 +8,7 @@ use egui::RichText;
 
 pub(super) const TABS: [&str; 9] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
-const SHORTCUTS: [(&str, &str); 23] = [
+const SHORTCUTS: [(&str, &str); 24] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
     ("← →", "เปิดผลการค้นหาล่าสุด (หรือรายชื่อเพลงทั้งหมด) และเลื่อนผลค้นหา"),
     ("Tab", "เปลี่ยนโหมดค้นหา"),
@@ -18,7 +18,8 @@ const SHORTCUTS: [(&str, &str); 23] = [
     ("Insert / Delete", "ขึ้นคีย์ / ลงคีย์"),
     ("Ctrl + ↑ ↓", "ระดับเสียง"),
     ("Ctrl + ← →", "เทมโป"),
-    ("*", "เปิด/ปิดเสียงร้องนำ"),
+    ("* / F1", "เปิด/ปิดเสียงร้องนำ"),
+    ("+ / -  ·  Shift+↑ ↓", "เสียงร้อง % (เพลง 2 แทร็ก)"),
     ("Space", "รายละเอียดเพลง (ในคิวตอนเมดเลย์ = ตัดช่วง)"),
     ("F2", "มิกเซอร์ (16 ช่อง, ล็อกเสียง)"),
     ("F10", "ซินธ์มิกเซอร์"),
@@ -140,7 +141,7 @@ impl App {
             }
         });
         theme::help(ui, t("เพิ่มโฟลเดอร์หลักของ eXtreme Karaoke (โฟลเดอร์ที่มี Data/SONG.DBF) โปรแกรมจะอ่านรายชื่อเพลงทั้งหมดภายในไม่กี่วินาที"));
-        theme::help(ui, t("สำหรับโฟลเดอร์อื่น โปรแกรมจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor) และ KAR ทีละไฟล์"));
+        theme::help(ui, t("สำหรับโฟลเดอร์อื่น โปรแกรมจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor), KAR, MP3 และวิดีโอ ทีละไฟล์"));
     }
 
     /// Settings › SoundFonts: the files groups can play from; the first is the default.
@@ -303,7 +304,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(t("ชื่อ"));
-                    ui.add(egui::TextEdit::singleline(&mut cfg.groups[gi].name).desired_width(200.0));
+                    let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
+                    ui.add(egui::TextEdit::singleline(&mut cfg.groups[gi].name).desired_width(200.0).layouter(&mut layout));
                     theme::badge(ui, if cfg.groups[gi].drum { t("ชิ้นกลอง (ช่อง 10)") } else { t("เครื่องดนตรี") }, if cfg.groups[gi].drum { theme::GOLD } else { theme::ACCENT });
                 });
                 ui.horizontal(|ui| {

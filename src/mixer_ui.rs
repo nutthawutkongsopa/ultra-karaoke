@@ -399,7 +399,8 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg, main_sf: &str) ->
         ui.horizontal(|ui| {
             ui.label(t("ชื่อโปรไฟล์"));
             let mut name = cfg.profiles[active].name.clone();
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0));
+            let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).layouter(&mut layout));
             // songs are tied by name: no empty or duplicate names
             if !name.trim().is_empty() && !cfg.profiles.iter().any(|p| p.name == name) && name != t(DEFAULT_PROFILE) {
                 renamed = Some((std::mem::replace(&mut cfg.profiles[active].name, name.clone()), name));
