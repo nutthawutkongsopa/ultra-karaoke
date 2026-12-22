@@ -31,6 +31,14 @@ if ($installed) {
     }
 }
 
+# Utils and Video, when installed: close them so their files are free.
+$tools = Get-Process ultra-karaoke-utils, ultra-karaoke-video -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir\*" }
+if ($tools) { Step 'Closing Utils and Video' { $tools | Stop-Process -Force; Start-Sleep -Milliseconds 500 } }
+foreach ($n in 'Ultra Karaoke Utils', 'Ultra Karaoke Video') {
+    $l = Join-Path ([Environment]::GetFolderPath('Programs')) "$n.lnk"
+    if (Test-Path $l) { Step "Removing the $n shortcut" { Remove-Item $l -Force } }
+}
+
 if (Test-Path $Dir) { Step "Removing $Dir" { Remove-Item $Dir -Recurse -Force } }
 if (Test-Path $Lnk) { Step "Removing the Start-menu shortcut" { Remove-Item $Lnk -Force } }
 if (Test-Path $Key) { Step "Removing Ultra Karaoke from Settings > Apps" { Remove-Item $Key -Recurse -Force } }

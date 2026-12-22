@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ultra Karaoke Utils
+Name[th]=ทำเพลงคาราโอเกะ
+Comment=Remove vocals and time Thai lyrics
+Exec=@BIN@ %f
+Icon=ultra-karaoke-utils
+Categories=AudioVideo;Audio;AudioVideoEditing;
+StartupWMClass=ultra-karaoke-utils
+Terminal=false

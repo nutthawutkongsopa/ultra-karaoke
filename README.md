@@ -18,6 +18,20 @@ irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/ins
 
 script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ รันซ้ำเพื่ออัปเดต จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
 
+ติดตั้ง **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) เพิ่ม ต้องมี ffmpeg:
+
+```sh
+# Linux (glibc 2.38 ขึ้นไป เช่น Ubuntu 24.04)
+curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash -s -- --tools
+```
+
+```powershell
+# Windows
+$env:UK_TOOLS=1; irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
+```
+
+โมเดล AI ของ Utils ไม่ได้อยู่ใน release โปรแกรมจะถามก่อนแล้วโหลดตอนใช้ครั้งแรก
+
 ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือ `-Purge` (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
 
 ## รองรับ
@@ -172,7 +186,7 @@ VST/VSTi และ EMK ที่ฝัง MP3/วิดีโอไว้ข้�
 
 ## Ultra Karaoke Utils
 
-โปรแกรมทำเพลงคาราโอเกะเอง อยู่ใน `utils/` (ยังไม่อยู่ใน release)
+โปรแกรมทำเพลงคาราโอเกะเอง อยู่ใน `utils/`
 
 ```sh
 cargo run --release -p ultra-karaoke-utils            # ต้องมี ffmpeg และ libmpv
@@ -184,9 +198,25 @@ cargo run --release -p ultra-karaoke-utils            # ต้องมี ffmpe
 4. **ปาดเนื้ออัตโนมัติ**: MP3/วิดีโอจับเวลาจากเสียงร้อง (Meta Omnilingual ASR CTC 300M) ส่วน MIDI วางคำตามโน้ตช่องทำนอง จากนั้นแก้ด้วยการเคาะ ลากบนแถบเวลา หรือปุ่มลูกศร
 5. **บันทึกเพลง** ลงโฟลเดอร์หลัก แล้วกดสแกนเพลงใน Ultra Karaoke
 
-โมเดลโหลดเองครั้งแรกที่ใช้ เก็บใน `<data>/models` และตรวจ SHA-256 สิทธิ์ใช้งานของแต่ละโมเดลเป็นของเจ้าของโมเดลนั้น
+โมเดลโหลดครั้งแรกที่ใช้ (ถามก่อน) เก็บใน `<data>/models` และตรวจ SHA-256 สิทธิ์ใช้งานของแต่ละโมเดลเป็นของเจ้าของโมเดลนั้น
 
 ขั้นตอนเดียวกันสั่งจาก command line ได้: `split "<ข้อความ>"`, `separate <ไฟล์> <โฟลเดอร์> [--best]`, `align <เสียงร้อง> <เนื้อ.txt>`
+
+## Ultra Karaoke Video
+
+ค้นเพลงจากคลังของตัวเล่นแล้วส่งออกเป็นวิดีโอคาราโอเกะ MP4 1080p อยู่ใน `video/`
+
+```sh
+cargo run --release -p ultra-karaoke-video            # ต้องมี ffmpeg
+```
+
+- ค้นด้วยรหัส / ชื่อเพลง / ศิลปิน หรือกด **เลือกไฟล์เอง…** เลือกไฟล์เพลง + `.lyr` + `.cur`
+- เสียง: ปิดหรือเปิดทำนองนำ (MIDI) · ดนตรีอย่างเดียวหรือมีเสียงร้อง (เพลงที่มี `Vocal`)
+- เนื้อร้องวาดด้วยตัววาดเดียวกับตัวเล่น: ฟอนต์ ขนาด 1/2 บรรทัด การจัดวาง และสีตัวอักษร/ขอบทั้งก่อนและหลังร้อง (เริ่มจากค่าของตัวเล่น) มีตัวอย่างให้เลื่อนดูก่อนส่งออก
+- พื้นหลังแบบตัวเล่น รูปภาพ หรือภาพจากวิดีโอของเพลง
+- เพลง MIDI ใช้ SoundFont เดียวกับตัวเล่น และออกคีย์ตามต้นฉบับ
+
+Ultra Karaoke Utils ก็ส่งออกวิดีโอของเพลงที่กำลังปาดได้จากปุ่ม **ส่งออกวิดีโอ…**
 
 ## License
 

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ultra Karaoke Video
+Name[th]=วิดีโอคาราโอเกะ
+Comment=Export karaoke songs as video
+Exec=@BIN@
+Icon=ultra-karaoke-video
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupWMClass=ultra-karaoke-video
+Terminal=false

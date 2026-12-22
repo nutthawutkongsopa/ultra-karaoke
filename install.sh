@@ -2,6 +2,7 @@
 # Ultra Karaoke installer (Linux x86_64):
 #   curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
 # Installs the latest release for the current user (no sudo) into ~/.local and starts it.
+# Add `-s -- --tools` after `bash` to also install Utils and Video (needs glibc 2.38+ and ffmpeg).
 set -euo pipefail
 
 REPO="nutthawutkongsopa/ultra-karaoke"
@@ -48,6 +49,24 @@ ldconfig -p 2>/dev/null | grep -q 'libasound.so.2' || warn "libasound2 not found
 ldconfig -p 2>/dev/null | grep -q 'libmpv\.so' || warn "libmpv not found: install it for MP3 and video songs (e.g. sudo apt install libmpv2)"
 if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=th family 2>/dev/null | head -n1)" ]; then
     warn "no Thai font found: install one (e.g. sudo apt install fonts-noto-core or fonts-thai-tlwg) for Thai lyrics"
+fi
+
+if [ "${1:-}" = --tools ]; then
+    glibc="$(getconf GNU_LIBC_VERSION | awk '{print $2}')"
+    [ "$(printf '2.38\n%s\n' "$glibc" | sort -V | head -n1)" = 2.38 ] || die "Utils and Video need glibc 2.38 or newer (this system has $glibc); the player is installed"
+    say "Downloading Utils and Video"
+    curl -fSL --progress-bar "https://github.com/$REPO/releases/latest/download/ultra-karaoke-tools-linux-x86_64.tar.gz" -o "$tmp/tools.tar.gz"
+    tar -xzf "$tmp/tools.tar.gz" -C "$tmp"
+    for app in ultra-karaoke-utils ultra-karaoke-video; do
+        icon="$DATA/icons/hicolor/scalable/apps/$app.svg"
+        install -Dm755 "$tmp/$app" "$BIN_DIR/$app"
+        install -Dm644 "$tmp/$app.svg" "$icon"
+        sed -e "s|@BIN@|$BIN_DIR/$app|" -e "s|^Icon=.*|Icon=$icon|" "$tmp/$app.desktop" > "$tmp/$app.desktop.out"
+        install -Dm644 "$tmp/$app.desktop.out" "$DATA/applications/$app.desktop"
+    done
+    command -v update-desktop-database >/dev/null && update-desktop-database -q "$DATA/applications" || true
+    for k in kbuildsycoca6 kbuildsycoca5; do command -v "$k" >/dev/null && { "$k" >/dev/null 2>&1 || true; break; }; done
+    command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils and Video need it (e.g. sudo apt install ffmpeg)"
 fi
 
 say "Starting Ultra Karaoke"

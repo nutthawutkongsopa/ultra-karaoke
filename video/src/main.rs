@@ -1,0 +1,41 @@
+//! Ultra Karaoke Video: find a song in the player's library and export it as a karaoke video.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+// the player's song loading, compiled in as it is
+#![allow(dead_code)]
+
+#[path = "../../utils/src/audio.rs"]
+mod audio;
+#[path = "../../src/dbf.rs"]
+mod dbf;
+#[path = "../../src/emk.rs"]
+mod emk;
+#[path = "../../src/engine.rs"]
+mod engine;
+#[path = "../../src/fx.rs"]
+mod fx;
+#[path = "../../src/gm.rs"]
+mod gm;
+#[path = "../../src/icons.rs"]
+mod icons;
+#[path = "../../src/library.rs"]
+mod library;
+#[path = "../../src/lyrics.rs"]
+mod lyrics;
+#[path = "../../src/media.rs"]
+mod media;
+#[path = "../../src/ncn.rs"]
+mod ncn;
+#[path = "../../src/player.rs"]
+mod player;
+#[path = "../../src/prefs.rs"]
+mod prefs;
+#[path = "../../src/theme.rs"]
+mod theme;
+mod ui;
+#[path = "../../utils/src/video.rs"]
+mod video;
+
+fn main() -> eframe::Result {
+    ui::run()
+}

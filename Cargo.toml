@@ -1,6 +1,6 @@
 [package]
 name = "ultra-karaoke"
-version = "0.4.0"
+version = "0.5.0"
 license = "MIT"
 description = "MIDI karaoke player (EMK, NCN, KAR) with Thai lyrics"
 edition = "2024"
@@ -25,4 +25,4 @@ serde_json = "1.0.157"
 ureq = "3.6.0"
 
 [workspace]
-members = ["utils"]
+members = ["utils", "video"]

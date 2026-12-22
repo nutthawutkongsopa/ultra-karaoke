@@ -44,3 +44,35 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ultra-karaoke-*-x86_64.*
+
+  # Utils and Video go in their own archive: the ONNX Runtime in Utils needs glibc 2.38,
+  # newer than what the player is built against.
+  tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-thai-tlwg libmpv2 ffmpeg
+      - run: cargo test -p ultra-karaoke-utils -p ultra-karaoke-video
+      - run: cargo build --release -p ultra-karaoke-utils -p ultra-karaoke-video
+      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp target/release/ultra-karaoke-utils target/release/ultra-karaoke-video dist/
+          cp packaging/linux/ultra-karaoke-{utils,video}.{svg,desktop} dist/
+          tar -czf ultra-karaoke-tools-linux-x86_64.tar.gz -C dist .
+      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
+        run: |
+          mkdir dist
+          Copy-Item target/release/ultra-karaoke-utils.exe, target/release/ultra-karaoke-video.exe, packaging/windows/ultra-karaoke-utils.ico, packaging/windows/ultra-karaoke-video.ico dist/
+          Copy-Item target/release/*.dll dist/ -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/* -DestinationPath ultra-karaoke-tools-windows-x86_64.zip
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ultra-karaoke-tools-*-x86_64.*

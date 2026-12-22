@@ -1,5 +1,6 @@
 # Ultra Karaoke installer (Windows x64):
 #   irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
+# Set $env:UK_TOOLS=1 first to also install Utils and Video (needs ffmpeg on PATH).
 # Installs the latest release for the current user (no admin) and starts it.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is much slower with the progress bar
@@ -32,6 +33,19 @@ try {
     Say "Installing to $Dir"
     New-Item -ItemType Directory $Dir -Force | Out-Null
     Copy-Item "$tmp\ultra-karaoke.exe", "$tmp\ultra-karaoke.ico" $Dir -Force
+    if ($env:UK_TOOLS) {
+        Say 'Downloading Utils and Video'
+        Invoke-WebRequest "https://github.com/$Repo/releases/latest/download/ultra-karaoke-tools-windows-x86_64.zip" -OutFile "$tmp\tools.zip" -UseBasicParsing
+        Expand-Archive "$tmp\tools.zip" $Dir -Force
+        foreach ($a in @(@('utils', 'Ultra Karaoke Utils'), @('video', 'Ultra Karaoke Video'))) {
+            $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) "$($a[1]).lnk"))
+            $s.TargetPath = Join-Path $Dir "ultra-karaoke-$($a[0]).exe"
+            $s.WorkingDirectory = $Dir
+            $s.IconLocation = Join-Path $Dir "ultra-karaoke-$($a[0]).ico"
+            $s.Save()
+        }
+        if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning 'ffmpeg not found: Utils and Video need it (winget install ffmpeg)' }
+    }
     # The uninstaller lives next to the program, so Settings > Apps can run it.
     Invoke-WebRequest "https://raw.githubusercontent.com/$Repo/master/uninstall.ps1" -OutFile (Join-Path $Dir 'uninstall.ps1') -UseBasicParsing
 } finally {

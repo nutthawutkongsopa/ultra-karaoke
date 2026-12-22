@@ -2,9 +2,9 @@
 
 use crate::lyrics::{self, Renderer, Style};
 use crate::media::Media;
-use crate::models::Progress;
+use crate::models::{self, Progress};
 use crate::project::{self, Info, Kind, Word};
-use crate::{align, audio, data_dir, separate, theme, words};
+use crate::{align, audio, data_dir, separate, theme, video, words};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +45,14 @@ enum Ask {
     Close,
     Align,
     Save,
+    /// A model has to be fetched before this can run.
+    Download(fn(&mut App)),
+}
+
+struct Export {
+    vocals: bool,
+    /// Picture behind the lyrics instead of the plain color (or the song's own video).
+    image: Option<PathBuf>,
 }
 
 struct App {
@@ -57,6 +65,8 @@ struct App {
     root: String,
     soundfont: String,
     model: separate::Model,
+    /// The download question was just answered with yes.
+    agreed: bool,
     /// Instrumental and vocal files of the current song.
     stems: Option<(PathBuf, PathBuf)>,
     /// The stems came from this session's separation (or a `Vocal` folder) and are to be saved.
@@ -95,6 +105,8 @@ struct App {
     /// Question on screen: what a yes does, its title and detail.
     ask: Option<(Ask, &'static str, String)>,
     closing: bool,
+    /// Choices on screen for the video export.
+    export: Option<Export>,
     renderer: Renderer,
     preview: Option<(String, TextureHandle, TextureHandle, Vec<f32>, Vec2)>,
 }
@@ -154,7 +166,7 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         theme::apply(&cc.egui_ctx);
         let mut renderer = Renderer::new();
-        install_thai_font(&cc.egui_ctx, &mut renderer);
+        video::thai_font(&cc.egui_ctx, renderer.fonts.db_mut());
         let config = std::fs::read_to_string(config_path()).unwrap_or_default();
         let get = |k: &str| config.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
         let (tx, rx) = channel();
@@ -168,6 +180,7 @@ impl App {
             root: get("root").unwrap_or_else(|| data_dir().to_string_lossy().into_owned()),
             soundfont: get("soundfont").unwrap_or_default(),
             model: separate::Model::Fast,
+            agreed: false,
             stems: None,
             separated: false,
             rendered: None,
@@ -195,6 +208,7 @@ impl App {
             status: ("เลือกไฟล์เพลงเพื่อเริ่ม".into(), false),
             ask: None,
             closing: false,
+            export: None,
             renderer,
             preview: None,
         }
@@ -444,9 +458,27 @@ impl App {
         self.sel = self.sel.min(self.words.len().saturating_sub(1));
     }
 
+    /// True when the models are here or the user agreed to fetch them; else asks, then runs `then`.
+    fn may_download(&mut self, files: &[&models::File], then: fn(&mut App)) -> bool {
+        let missing: Vec<_> = files.iter().filter(|f| !models::ready(f)).collect();
+        if std::mem::take(&mut self.agreed) || missing.is_empty() {
+            return true;
+        }
+        let list: String = missing.iter().map(|f| format!("{} ({} MB)\n", f.name, models::mb(f))).collect();
+        self.ask = Some((Ask::Download(then), "ดาวน์โหลดโมเดลก่อน?", format!("ครั้งแรกต้องโหลดจากอินเทอร์เน็ต:\n{list}เก็บไว้ใน {} ครั้งต่อไปไม่ต้องโหลดอีก", models::dir().display())));
+        false
+    }
+
     fn separate(&mut self) {
         let Some((input, _)) = self.input.clone() else { return };
         let model = self.model;
+        let file = match model {
+            separate::Model::Fast => &models::MDX,
+            separate::Model::Best => &models::MELBAND,
+        };
+        if !self.may_download(&[file], App::separate) {
+            return;
+        }
         self.player = None; // its file may be replaced
         self.track = Track::Original;
         self.spawn(true, move |progress| {
@@ -467,6 +499,9 @@ impl App {
     }
 
     fn split_words(&mut self) {
+        if !self.may_download(&[&models::DEEPCUT], App::split_words) {
+            return;
+        }
         let text = self.text.clone();
         let kept = text.lines().filter(|l| l.contains('|')).count();
         self.spawn(true, move |progress| {
@@ -496,6 +531,9 @@ impl App {
                 Ok(()) => self.say(format!("จัดคำตามโน้ตทำนองช่อง {} แล้ว ฟังแล้วเคาะแก้ได้", self.channel + 1)),
                 Err(e) => self.fail(e),
             };
+        }
+        if !self.may_download(&[&models::DEEPCUT, &models::OMNI, &models::OMNI_TOKENS], |app| app.auto_align(true)) {
+            return;
         }
         let (source, with_vocals) = match &self.stems {
             Some(s) => (s.1.clone(), true),
@@ -610,7 +648,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.job.is_some() || self.ask.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.job.is_some() || self.ask.is_some() || self.export.is_some() {
             return;
         }
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
@@ -721,7 +759,112 @@ impl App {
             }
             Ask::Align => self.auto_align(true),
             Ask::Save => self.save(true),
+            Ask::Download(then) => {
+                self.agreed = true;
+                then(self);
+            }
         }
+    }
+
+    fn export_dialog(&mut self, ctx: &egui::Context) {
+        let Some((input, kind)) = self.input.clone() else { return };
+        // a MIDI song has no separate vocal to leave out
+        let has_stems = self.stems.is_some();
+        let Some(choice) = &mut self.export else { return };
+        let (mut go, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            ui.heading("ส่งออกวิดีโอคาราโอเกะ");
+            ui.weak("MP4 1920×1080 สำหรับอัปโหลด YouTube");
+            if has_stems {
+                ui.label("เสียง");
+                ui.radio_value(&mut choice.vocals, false, "ดนตรีอย่างเดียว (คาราโอเกะ)");
+                ui.radio_value(&mut choice.vocals, true, "มีเสียงร้อง");
+            } else if kind != Kind::Midi {
+                ui.colored_label(theme::GOLD, "ยังไม่ได้แยกเสียงร้อง วิดีโอจะใช้เสียงต้นฉบับ");
+            }
+            ui.label("พื้นหลัง");
+            ui.horizontal(|ui| {
+                let plain = if kind == Kind::Video { "ภาพจากวิดีโอต้นฉบับ" } else { "พื้นแบบตัวเล่น" };
+                if ui.radio(choice.image.is_none(), plain).clicked() {
+                    choice.image = None;
+                }
+                if ui.radio(choice.image.is_some(), "รูปภาพ…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
+                {
+                    choice.image = Some(p);
+                }
+                if let Some(p) = &choice.image {
+                    ui.weak(theme::file_name(&p.to_string_lossy()));
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                go = ui.add(egui::Button::new("เลือกที่บันทึกและส่งออก…").fill(theme::ACCENT)).clicked();
+                close = ui.button("ยกเลิก").clicked();
+            });
+        });
+        if close || modal.should_close() {
+            self.export = None;
+        } else if go {
+            self.export_video(input, kind);
+        }
+    }
+
+    fn export_video(&mut self, input: PathBuf, kind: Kind) {
+        if let Some(w) = self.words.iter().find(|w| w.start < 0.0) {
+            self.export = None;
+            return self.fail(format!("บรรทัด {} คำว่า \"{}\" ยังไม่มีจังหวะ", w.line + 1, w.text));
+        }
+        let cues = self.lines.iter().cloned().zip(project::char_times(&self.lines, &self.words)).map(|(text, times)| video::Cue { text, times }).collect();
+        let clip = video::Clip { title: self.info.title.clone(), artist: self.info.artist.clone(), cues, beat: 0.5 };
+        let name = if self.info.title.is_empty() { &self.code } else { &self.info.title };
+        let name = format!("{}.mp4", name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_"));
+        let Some(out) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(name).save_file() else { return };
+        let out = out.with_extension("mp4");
+        if std::path::absolute(&out).ok() == std::path::absolute(&input).ok() {
+            return self.fail("ห้ามส่งออกทับไฟล์ต้นฉบับ");
+        }
+        let Some(choice) = self.export.take() else { return };
+        let stems = self.stems.clone();
+        let separated = self.separated;
+        let background = match choice.image {
+            Some(p) => video::Background::Image(p),
+            None if kind == Kind::Video => video::Background::Video(input.clone()),
+            None => video::Background::Gradient,
+        };
+        let midi = (kind == Kind::Midi).then(|| (self.rendered.clone(), self.soundfont.clone()));
+        if midi.as_ref().is_some_and(|(wav, font)| wav.is_none() && font.is_empty()) {
+            return self.fail("เลือก SoundFont (.sf2) ก่อน");
+        }
+        let length = self.player.as_ref().map_or(0.0, Media::duration);
+        let last = self.words.iter().fold(0.0, |m: f64, w| m.max(w.end));
+        self.player = None;
+        self.spawn(true, move |progress| {
+            let (sound, rendered) = match (midi, stems) {
+                (Some((wav, soundfont)), _) => {
+                    let wav = match wav {
+                        Some(w) => w,
+                        None => render_midi(&input, &soundfont, None, progress)?,
+                    };
+                    (vec![wav.clone()], Some(wav))
+                }
+                (None, Some((music, _))) if !choice.vocals => (vec![music], None),
+                // a saved song keeps only the music in `Song`
+                (None, Some((music, voice))) if !separated => (vec![music, voice], None),
+                _ => (vec![input.clone()], None),
+            };
+            let secs = if length > 0.0 { length } else { last + 3.0 };
+            let mut stage = video::Stage::new(video::Look::default());
+            video::export(&mut stage, &clip, &background, &sound, secs, &temp_dir(), &out, progress)?;
+            Ok(Box::new(move |app: &mut App| {
+                if rendered.is_some() {
+                    app.rendered = rendered;
+                }
+                app.load_player(false);
+                app.say(format!("ส่งออกวิดีโอแล้ว: {}", out.display()));
+            }))
+        });
     }
 
     /// Progress of the running job, or the last message and the save button.
@@ -744,6 +887,9 @@ impl App {
                     if self.input.is_some() {
                         if ui.add(egui::Button::new("บันทึกเพลง").fill(theme::ACCENT)).clicked() {
                             self.save(false);
+                        }
+                        if ui.button("ส่งออกวิดีโอ…").clicked() {
+                            self.export = Some(Export { vocals: false, image: None });
                         }
                         if self.dirty() {
                             ui.colored_label(theme::GOLD, "ยังไม่ได้บันทึก");
@@ -1224,6 +1370,7 @@ impl eframe::App for App {
             });
         }
         self.question(&ctx);
+        self.export_dialog(&ctx);
         if self.playing() {
             ctx.request_repaint();
         } else {
@@ -1237,28 +1384,12 @@ impl eframe::App for App {
     }
 }
 
-/// egui has no Thai glyphs; borrow a system Thai font for the UI text.
-fn install_thai_font(ctx: &egui::Context, r: &mut Renderer) {
-    const WANT: [&str; 7] =
-        ["Noto Sans Thai", "Noto Sans Thai UI", "Leelawadee UI", "Leelawadee", "Tahoma", "IBM Plex Sans Thai", "Garuda"];
-    let db = r.fonts.db_mut();
-    let id = WANT.iter().find_map(|w| db.faces().find(|f| f.families.iter().any(|(n, _)| n == w)).map(|f| f.id));
-    let Some((data, index)) = id.and_then(|id| db.with_face_data(id, |d, i| (d.to_vec(), i))) else { return };
-    let mut fonts = egui::FontDefinitions::default();
-    let mut fd = egui::FontData::from_owned(data);
-    fd.index = index;
-    fonts.font_data.insert("thai".into(), std::sync::Arc::new(fd));
-    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(fam).or_default().push("thai".into());
-    }
-    ctx.set_fonts(fonts);
-}
-
 pub fn run(file: Option<PathBuf>) -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ultra Karaoke Utils")
             .with_app_id("ultra-karaoke-utils")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-utils.png")).unwrap_or_default())
             .with_inner_size([1280.0, 800.0]),
         ..Default::default()
     };

@@ -31,7 +31,11 @@ stop() {
 }
 if pgrep -x ultra-karaoke >/dev/null; then step "Closing Ultra Karaoke" stop; fi
 
-for f in "$BIN" "$DATA/applications/ultra-karaoke.desktop" "$DATA/icons/hicolor/scalable/apps/ultra-karaoke.svg"; do
+tools=()
+for app in ultra-karaoke-utils ultra-karaoke-video; do
+    tools+=("$HOME/.local/bin/$app" "$DATA/applications/$app.desktop" "$DATA/icons/hicolor/scalable/apps/$app.svg")
+done
+for f in "$BIN" "$DATA/applications/ultra-karaoke.desktop" "$DATA/icons/hicolor/scalable/apps/ultra-karaoke.svg" "${tools[@]}"; do
     if [ -e "$f" ]; then step "Removing $f" rm -f "$f"; fi
 done
 if [ "$DRY" = 0 ]; then

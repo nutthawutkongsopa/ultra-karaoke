@@ -1,0 +1,374 @@
+//! Export the timed lyrics as a karaoke video. The picture is laid out and drawn with the player's
+//! own lyric renderer, so it looks like the stage; ffmpeg lays it over the background and encodes.
+
+use crate::lyrics::{self, Rendered, Renderer, Style};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
+
+pub const W: usize = 1920;
+pub const H: usize = 1080;
+const FPS: f64 = 30.0;
+const MARGIN: f32 = 40.0;
+const GOLD: [u8; 3] = [255, 205, 70];
+
+/// Progress of a long job: a short label and, when known, 0..1.
+pub type Progress<'a> = &'a dyn Fn(&str, f32);
+
+/// A lyric line and the second each of its chars starts, plus one more for the line end.
+pub struct Cue {
+    pub text: String,
+    pub times: Vec<f64>,
+}
+
+impl Cue {
+    fn start(&self) -> f64 {
+        self.times.first().copied().unwrap_or(f64::INFINITY)
+    }
+
+    fn end(&self) -> f64 {
+        self.times.iter().filter(|t| t.is_finite()).fold(0.0, |m: f64, &t| m.max(t))
+    }
+}
+
+/// What is sung: header, lines and the length of a beat (for the count-in).
+pub struct Clip {
+    pub title: String,
+    pub artist: String,
+    pub cues: Vec<Cue>,
+    pub beat: f64,
+}
+
+/// The player's lyric settings.
+#[derive(Clone, PartialEq)]
+pub struct Look {
+    pub style: Style,
+    /// Multiplier on the normal lyric size.
+    pub scale: f32,
+    /// Lines on screen: 1 or 2.
+    pub lines: u8,
+    /// 0 alternate left/right (2 lines), 1 left, 2 center, 3 right.
+    pub align: u8,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { style: Style::default(), scale: 1.0, lines: 2, align: 0 }
+    }
+}
+
+pub enum Background {
+    /// The stage's own gradient.
+    Gradient,
+    Image(PathBuf),
+    Video(PathBuf),
+}
+
+/// One picture on the screen: the first `wipe` columns show the sung colors.
+pub struct Item {
+    image: Rc<Rendered>,
+    x: i32,
+    y: i32,
+    wipe: i32,
+}
+
+/// Lays out and draws frames; keeps the lines it has already rendered.
+pub struct Stage {
+    renderer: Renderer,
+    pub look: Look,
+    cache: HashMap<String, Rc<Rendered>>,
+}
+
+/// A count-in dot, shaped like any other picture.
+fn dot() -> Rendered {
+    let n = 34;
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let d = ((x as f32 - 16.5).powi(2) + (y as f32 - 16.5).powi(2)).sqrt();
+            let a = ((16.0 - d).clamp(0.0, 1.0) * 255.0) as u8;
+            rgba.extend_from_slice(&[GOLD[0], GOLD[1], GOLD[2], a]);
+        }
+    }
+    Rendered { w: n, h: n, unsung: rgba.clone(), sung: rgba, char_x: Vec::new() }
+}
+
+impl Stage {
+    pub fn new(look: Look) -> Self {
+        Stage { renderer: Renderer::new(), look, cache: HashMap::new() }
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        if self.look != look {
+            self.look = look;
+            self.cache.clear();
+        }
+    }
+
+    pub fn families(&mut self) -> Vec<String> {
+        self.renderer.families()
+    }
+
+    fn text(&mut self, key: String, text: &str, px: f32, style: Option<&Style>) -> Rc<Rendered> {
+        let (renderer, look) = (&mut self.renderer, &self.look);
+        self.cache.entry(format!("{key}|{text}")).or_insert_with(|| Rc::new(renderer.render(text, px, W as f32 - 2.0 * MARGIN, style.unwrap_or(&look.style)))).clone()
+    }
+
+    /// What is on screen at second `t`, as the player lays it out.
+    pub fn scene(&mut self, clip: &Clip, t: f64) -> Vec<Item> {
+        let mut items = Vec::new();
+        let cues: Vec<&Cue> = clip.cues.iter().filter(|c| !c.text.trim().is_empty() && c.start().is_finite()).collect();
+        let Some(first) = cues.first().map(|c| c.start()) else { return items };
+
+        // title card, until the singing is about to start
+        if t < first - clip.beat {
+            let title = self.text("title".into(), &clip.title, 100.0, None);
+            let y = (H as f32 * 0.35) as i32 - title.h as i32 / 2;
+            let below = y + title.h as i32;
+            items.push(Item { x: (W as i32 - title.w as i32) / 2, y, wipe: 0, image: title });
+            if !clip.artist.is_empty() {
+                let gold = Style { fill: GOLD, ..self.look.style.clone() };
+                let artist = self.text("artist".into(), &clip.artist, 52.0, Some(&gold));
+                items.push(Item { x: (W as i32 - artist.w as i32) / 2, y: below + 10, wipe: 0, image: artist });
+            }
+        }
+
+        let cur = cues.iter().rposition(|c| c.start() <= t);
+        let base = cur.unwrap_or(0);
+        let one = self.look.lines == 1;
+        // alternate left/right only makes sense with two lines; one line alone is centered
+        let align = if one && self.look.align == 0 { 2 } else { self.look.align };
+        let px = (H as f32 * 0.1 * self.look.scale).clamp(24.0, 160.0);
+        let slot_y = |i: usize| (H as f32 * if one { 0.70 } else if i.is_multiple_of(2) { 0.60 } else { 0.78 }) as i32;
+        let slot_x = |i: usize, w: f32| match align {
+            1 => MARGIN,
+            2 => (W as f32 - w) / 2.0,
+            3 => W as f32 - MARGIN - w,
+            _ if i.is_multiple_of(2) => MARGIN,
+            _ => W as f32 - MARGIN - w,
+        } as i32;
+        let shown = if one {
+            // move on to the next line once this one is fully sung
+            let done = cur.is_some_and(|c| cues[c].end() <= t);
+            vec![if done && base + 1 < cues.len() { base + 1 } else { base }]
+        } else {
+            vec![base, base + 1]
+        };
+        let ms = |s: f64| (s * 1000.0) as u32; // infinity saturates to "never"
+        for i in shown {
+            let Some(cue) = cues.get(i) else { continue };
+            let image = self.text(format!("line{i}"), &cue.text, px, None);
+            let ticks: Vec<u32> = cue.times.iter().map(|&s| ms(s)).collect();
+            let wipe = lyrics::wipe_x(&ticks, &image.char_x, ms(t)) as i32;
+            items.push(Item { x: slot_x(i, image.w as f32), y: slot_y(i), wipe, image });
+        }
+
+        // count-in dots before a line that follows a long instrumental gap
+        let next = cur.map_or(0, |c| c + 1);
+        if let Some(cue) = cues.get(next) {
+            let gap = cue.start() - cur.map_or(0.0, |c| cues[c].end());
+            let left = cue.start() - t;
+            if (cur.is_none() || gap > 8.0 * clip.beat) && left <= 4.0 * clip.beat && left > 0.0 {
+                let image = self.cache.entry("dot".into()).or_insert_with(|| Rc::new(dot())).clone();
+                for d in 0..(left / clip.beat).ceil().min(4.0) as i32 {
+                    items.push(Item { x: slot_x(next, 4.0 * 48.0) + d * 48, y: slot_y(next) - 46, wipe: 0, image: image.clone() });
+                }
+            }
+        }
+        items
+    }
+}
+
+/// Draw `items` onto a cleared `W`×`H` RGBA picture with straight alpha.
+pub fn paint(items: &[Item], out: &mut [u8]) {
+    out.fill(0);
+    for item in items {
+        let image = &*item.image;
+        for y in 0..image.h {
+            let oy = item.y + y as i32;
+            if !(0..H as i32).contains(&oy) {
+                continue;
+            }
+            for x in 0..image.w {
+                let ox = item.x + x as i32;
+                if !(0..W as i32).contains(&ox) {
+                    continue;
+                }
+                let from = if (x as i32) < item.wipe { &image.sung } else { &image.unsung };
+                let s = &from[(y * image.w + x) * 4..][..4];
+                let d = &mut out[(oy as usize * W + ox as usize) * 4..][..4];
+                let (sa, da) = (s[3] as u32, d[3] as u32);
+                if sa == 255 || da == 0 {
+                    d.copy_from_slice(s);
+                } else if sa > 0 {
+                    let a = sa + da * (255 - sa) / 255;
+                    for c in 0..3 {
+                        d[c] = ((s[c] as u32 * sa + d[c] as u32 * da * (255 - sa) / 255) / a) as u8;
+                    }
+                    d[3] = a as u8;
+                }
+            }
+        }
+    }
+}
+
+/// The system font lyrics are drawn with, by family name; also lends egui its Thai glyphs.
+pub fn thai_font(ctx: &egui::Context, db: &cosmic_text::fontdb::Database) -> String {
+    const WANT: [&str; 7] = ["Noto Sans Thai", "Noto Sans Thai UI", "Leelawadee UI", "Leelawadee", "Tahoma", "IBM Plex Sans Thai", "Garuda"];
+    let found = WANT.iter().find_map(|w| db.faces().find(|f| f.families.iter().any(|(n, _)| n == w)).map(|f| (w.to_string(), f.id)));
+    let name = found.as_ref().map_or_else(|| "sans-serif".to_string(), |f| f.0.clone());
+    let Some((data, index)) = found.and_then(|(_, id)| db.with_face_data(id, |d, i| (d.to_vec(), i))) else { return name };
+    let mut fonts = egui::FontDefinitions::default();
+    let mut font = egui::FontData::from_owned(data);
+    font.index = index;
+    fonts.font_data.insert("thai".into(), std::sync::Arc::new(font));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push("thai".into());
+    }
+    ctx.set_fonts(fonts);
+    name
+}
+
+/// The stage's background when no picture is chosen: dark blue at the top to plum at the bottom.
+pub fn gradient(y: usize, h: usize) -> [u8; 3] {
+    let mix = |a: f32, b: f32| (a + (b - a) * y as f32 / h as f32) as u8;
+    [mix(10.0, 40.0), mix(14.0, 8.0), mix(48.0, 60.0)]
+}
+
+/// Stops ffmpeg and drops the unfinished file when the export is cancelled or fails.
+struct Running(Child, PathBuf);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_file(&self.1);
+    }
+}
+
+/// Draw `secs` seconds of `clip` over the background with the given sound (several files are mixed).
+#[allow(clippy::too_many_arguments)]
+pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[PathBuf], secs: f64, work: &Path, out: &Path, progress: Progress) -> Result<(), String> {
+    if !clip.cues.iter().any(|c| !c.text.trim().is_empty() && c.start().is_finite()) {
+        return Err("เพลงนี้ไม่มีเนื้อเพลงที่จับจังหวะไว้".into());
+    }
+    std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
+    let absolute = |p: &Path| std::path::absolute(p).map_err(|e| e.to_string());
+    let out = absolute(out)?;
+    let part = out.with_extension("part.mp4");
+
+    let mut c = Command::new("ffmpeg");
+    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    let fit = match background {
+        Background::Gradient => {
+            let path = work.join("background.png");
+            image::RgbImage::from_fn(W as u32, H as u32, |_, y| image::Rgb(gradient(y as usize, H))).save(&path).map_err(|e| e.to_string())?;
+            c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(path);
+            ""
+        }
+        Background::Image(p) => {
+            c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(absolute(p)?);
+            // cover the screen, dimmed like the stage so the words stay readable
+            "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,drawbox=color=black@0.43:t=fill,"
+        }
+        Background::Video(p) => {
+            c.arg("-i").arg(absolute(p)?);
+            // a picture that ends early holds its last frame to the end of the song
+            "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1,fps=30,tpad=stop=-1:stop_mode=clone,"
+        }
+    };
+    c.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "1920x1080", "-r", "30", "-i", "pipe:0"]);
+    for s in sound {
+        c.arg("-i").arg(absolute(s)?);
+    }
+    let mut graph = format!("[0:v]{fit}setsar=1[bg];[bg][1:v]overlay=eof_action=repeat[v]");
+    let audio = if sound.len() > 1 {
+        let inputs: String = (0..sound.len()).map(|i| format!("[{}:a:0]", i + 2)).collect();
+        graph.push_str(&format!(";{inputs}amix=inputs={}:normalize=0[a]", sound.len()));
+        "[a]"
+    } else {
+        "2:a:0"
+    };
+    c.args(["-filter_complex", &graph, "-map", "[v]", "-map", audio]);
+    c.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]);
+    // the picture sources never end by themselves
+    c.args(["-t", &format!("{secs:.2}"), "-movflags", "+faststart"]).arg(&part);
+
+    let child = c.stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("เรียก ffmpeg ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {e}"))?;
+    let mut running = Running(child, part.clone());
+    let mut errors = running.0.stderr.take().ok_or("ffmpeg: no stderr")?;
+    let errors = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = errors.read_to_string(&mut s);
+        s
+    });
+    let mut stdin = running.0.stdin.take().ok_or("ffmpeg: no stdin")?;
+    let frames = (secs * FPS).ceil() as usize;
+    let mut picture = vec![0u8; W * H * 4];
+    let mut drawn = Vec::new();
+    for n in 0..frames {
+        if n % 15 == 0 {
+            progress("กำลังสร้างวิดีโอ", n as f32 / frames as f32);
+        }
+        let items = stage.scene(clip, n as f64 / FPS);
+        let state: Vec<_> = items.iter().map(|i| (Rc::as_ptr(&i.image), i.x, i.y, i.wipe)).collect();
+        if n == 0 || state != drawn {
+            paint(&items, &mut picture);
+            drawn = state;
+        }
+        if stdin.write_all(&picture).is_err() {
+            break; // ffmpeg stopped: its message says why
+        }
+    }
+    drop(stdin);
+    if !running.0.wait().map_err(|e| e.to_string())?.success() {
+        return Err(format!("ffmpeg: {}", errors.join().unwrap_or_default().trim()));
+    }
+    std::fs::rename(&part, &out).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip() -> Clip {
+        let cue = |text: &str, a: f64, b: f64| Cue { text: text.into(), times: (0..=text.chars().count()).map(|i| a + (b - a) * i as f64 / text.chars().count() as f64).collect() };
+        Clip { title: "เพลง".into(), artist: "x".into(), beat: 0.5, cues: vec![cue("ที่ ab", 10.0, 12.0), cue("cd", 12.0, 14.0), cue("ef", 30.0, 31.0)] }
+    }
+
+    #[test]
+    fn lays_out_like_the_stage() {
+        let mut stage = Stage::new(Look::default());
+        let clip = clip();
+        // before singing: title, artist, the first two lines and four count-in dots
+        assert_eq!(stage.scene(&clip, 0.0).len(), 4);
+        assert_eq!(stage.scene(&clip, 9.0).len(), 4 + 2);
+        let at = stage.scene(&clip, 11.0);
+        assert_eq!(at.len(), 2);
+        assert!(at[0].wipe > 0 && at[1].wipe == 0 && at[0].x == 40 && at[1].x + at[1].image.w as i32 == 1880 && at[0].y < at[1].y);
+        stage.set_look(Look { lines: 1, ..Look::default() });
+        let one = stage.scene(&clip, 11.0);
+        assert!(one.len() == 1 && (one[0].x * 2 + one[0].image.w as i32 - W as i32).abs() <= 1);
+        let mut picture = vec![0u8; W * H * 4];
+        paint(&one, &mut picture);
+        assert!(picture.chunks(4).any(|p| p[3] == 255));
+    }
+
+    /// Real ffmpeg run; skipped where ffmpeg is missing.
+    #[test]
+    fn exports_a_video() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let work = std::env::temp_dir().join(format!("uk-video-{}-{}", std::process::id(), env!("CARGO_PKG_NAME")));
+        std::fs::create_dir_all(&work).unwrap();
+        let tone = work.join("tone.wav");
+        crate::audio::encode(&vec![0.0; 44100 * 2], &tone).unwrap();
+        let out = work.join("out.mp4");
+        export(&mut Stage::new(Look::default()), &clip(), &Background::Gradient, &[tone.clone(), tone], 1.0, &work, &out, &|_, _| {}).unwrap();
+        assert!(out.metadata().unwrap().len() > 1000 && !out.with_extension("part.mp4").exists());
+        let _ = std::fs::remove_dir_all(work);
+    }
+}

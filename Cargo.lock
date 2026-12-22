@@ -4225,7 +4225,7 @@ dependencies = [
 
 [[package]]
 name = "ultra-karaoke"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "cosmic-text",
@@ -4265,6 +4265,28 @@ dependencies = [
  "serde",
  "sha2",
  "ureq",
+]
+
+[[package]]
+name = "ultra-karaoke-video"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "cosmic-text",
+ "cpal",
+ "eframe",
+ "egui",
+ "encoding_rs",
+ "flate2",
+ "image",
+ "libloading",
+ "midir",
+ "midly",
+ "rfd",
+ "rusqlite",
+ "rustysynth",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

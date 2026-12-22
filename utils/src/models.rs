@@ -49,10 +49,20 @@ pub fn dir() -> PathBuf {
     crate::data_dir().join("models")
 }
 
+/// Size as shown to the user.
+pub fn mb(f: &File) -> u64 {
+    (f.size + 500_000) / 1_000_000
+}
+
+/// Already downloaded?
+pub fn ready(f: &File) -> bool {
+    dir().join(f.name).metadata().is_ok_and(|m| m.len() == f.size)
+}
+
 /// Path of a model, downloading it first if needed.
 pub fn ensure(f: &File, progress: Progress) -> Result<PathBuf, String> {
     let path = dir().join(f.name);
-    if path.metadata().is_ok_and(|m| m.len() == f.size) {
+    if ready(f) {
         return Ok(path);
     }
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
@@ -69,7 +79,7 @@ pub fn ensure(f: &File, progress: Progress) -> Result<PathBuf, String> {
         hash.update(&buf[..n]);
         out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         done += n as u64;
-        progress(&format!("กำลังโหลดโมเดล {} ({} MB)", f.name, f.size / 1_000_000), done as f32 / f.size as f32);
+        progress(&format!("กำลังโหลดโมเดล {} ({} MB)", f.name, mb(f)), done as f32 / f.size as f32);
     }
     let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if got != f.sha256 {

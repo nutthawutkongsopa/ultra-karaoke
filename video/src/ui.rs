@@ -1,0 +1,620 @@
+//! One window: search box, results, and the export choices of the picked song.
+
+use crate::library::{self, Mode, Song};
+use crate::prefs::Prefs;
+use crate::video::{self, Background, Clip, Cue, Look, Progress, Stage};
+use crate::{audio, emk, media, ncn, player, theme};
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+
+struct Job {
+    label: String,
+    done: f32,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Msg>,
+}
+
+/// Most results listed at once.
+const LIMIT: usize = 300;
+
+enum Msg {
+    Progress(String, f32),
+    Done(Result<PathBuf, String>),
+}
+
+struct App {
+    db: Connection,
+    query: String,
+    mode: Mode,
+    songs: Vec<Song>,
+    picked: Option<Song>,
+    /// Lyrics and cursor picked by hand for `picked`, instead of the library's.
+    files: Option<(PathBuf, PathBuf)>,
+    /// Lyrics of `picked`, for the preview.
+    clip: Option<Clip>,
+    /// Second of the song shown in the preview.
+    at: f64,
+    stage: Stage,
+    look: Look,
+    families: Vec<String>,
+    /// Keep the sung part: the `Vocal` track, or the MIDI guide melody.
+    vocals: bool,
+    image: Option<PathBuf>,
+    /// The preview picture and what it was drawn from.
+    shot: Option<(f64, Look, egui::TextureHandle)>,
+    background: Option<(Option<PathBuf>, egui::TextureHandle)>,
+    job: Option<Job>,
+    status: (String, bool),
+    /// The last exported file, to open its folder.
+    done: Option<PathBuf>,
+}
+
+/// Everything an export needs, gathered before the job leaves the UI thread.
+struct Order {
+    song: Song,
+    vocals: bool,
+    image: Option<PathBuf>,
+    soundfont: String,
+    look: Look,
+    files: Option<(PathBuf, PathBuf)>,
+    out: PathBuf,
+}
+
+fn work_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("ultra-karaoke-video-{}", std::process::id()))
+}
+
+fn seconds_of(file: &Path) -> Result<f64, String> {
+    let out = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(file)
+        .output()
+        .map_err(|e| format!("เรียก ffprobe ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {e}"))?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| format!("อ่านความยาวของ {} ไม่ได้", file.display()))
+}
+
+fn seconds(ticks: &[u32], secs: impl Fn(u32) -> f64) -> Vec<f64> {
+    ticks.iter().map(|&t| if t == u32::MAX { f64::INFINITY } else { secs(t) }).collect()
+}
+
+/// Cues from a `.lyr` + `.cur` pair; a MIDI song gives the cursor its tempo.
+fn cues_of(lyr: &Path, cur: &Path, midi: Option<&player::Midi>) -> Result<(ncn::Lyr, Vec<Cue>), String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let lyr = ncn::parse_lyr(&read(lyr)?);
+    let ppq = midi.map_or(media::PPQ, |m| m.ppq);
+    let cues = ncn::time_lines(&lyr.lines, &ncn::parse_cur(&read(cur)?, ppq))
+        .into_iter()
+        .map(|l| Cue { times: seconds(&l.ticks, |t| midi.map_or(t as f64 / (media::PPQ as f64 * 2.0), |m| m.secs_at(t))), text: l.text })
+        .collect();
+    Ok((lyr, cues))
+}
+
+/// `[title, artist, key]` header and kind of a file picked by hand.
+fn picked_file(path: &Path, lyr: &Path) -> Result<Song, String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let kind = if matches!(ext.as_str(), "mid" | "midi" | "kar") {
+        "MIDI"
+    } else if media::VIDEO_EXTS.contains(&ext.as_str()) {
+        "VIDEO"
+    } else {
+        "MP3"
+    };
+    let lyr = ncn::parse_lyr(&std::fs::read(lyr).map_err(|e| format!("{}: {e}", lyr.display()))?);
+    let code = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let title = if lyr.title.is_empty() { code.clone() } else { lyr.title };
+    Ok(Song { kind: kind.into(), code, title, artist: lyr.artist, key: lyr.key, path: path.display().to_string(), ..Default::default() })
+}
+
+/// The song's MIDI as a sound file, with the guide melody left out unless wanted.
+fn render_midi(mut midi: Vec<u8>, mute: Option<u8>, soundfont: &str, progress: Progress) -> Result<(PathBuf, f64), String> {
+    use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings};
+    if soundfont.is_empty() {
+        return Err("ยังไม่ได้ตั้ง SoundFont ในตัวเล่น (F12 › ซาวด์ฟ้อนท์)".into());
+    }
+    progress("กำลังสร้างเสียงจาก MIDI", 0.0);
+    if let Some(channel) = mute {
+        let mut smf = midly::Smf::parse(&midi).map_err(|e| format!("MIDI: {e}"))?;
+        for event in smf.tracks.iter_mut().flatten() {
+            if let midly::TrackEventKind::Midi { channel: c, message: midly::MidiMessage::NoteOn { vel, .. } } = &mut event.kind
+                && c.as_int() == channel
+            {
+                *vel = 0.into();
+            }
+        }
+        let mut out = Vec::new();
+        smf.write_std(&mut out).map_err(|e| e.to_string())?;
+        midi = out;
+    }
+    let mut font = std::io::BufReader::new(std::fs::File::open(soundfont).map_err(|e| format!("{soundfont}: {e}"))?);
+    let font = Arc::new(SoundFont::new(&mut font).map_err(|e| format!("SoundFont: {e}"))?);
+    let file = Arc::new(MidiFile::new(&mut midi.as_slice()).map_err(|e| format!("MIDI: {e}"))?);
+    let mut seq = MidiFileSequencer::new(Synthesizer::new(&font, &SynthesizerSettings::new(44100)).map_err(|e| e.to_string())?);
+    seq.play(&file, false);
+    let secs = file.get_length() + 2.0;
+    let n = (secs * 44100.0) as usize;
+    let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+    seq.render(&mut l, &mut r);
+    let both: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
+    std::fs::create_dir_all(work_dir()).map_err(|e| e.to_string())?;
+    let path = work_dir().join("midi.wav");
+    audio::encode(&both, &path)?;
+    Ok((path, secs))
+}
+
+/// Lyrics of a song, and for a MIDI one its bytes and guide-melody channel.
+struct Loaded {
+    clip: Clip,
+    midi: Option<(Vec<u8>, u8)>,
+}
+
+fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, String> {
+    let path = PathBuf::from(&song.path);
+    let clip = |cues, beat| Clip { title: song.title.clone(), artist: song.artist.clone(), cues, beat };
+    if library::is_media(song) {
+        let cues = match files {
+            Some((lyr, cur)) => cues_of(lyr, cur, None)?.1,
+            None => library::media_lines(song).into_iter().map(|l| Cue { times: seconds(&l.ticks, |t| t as f64 / (media::PPQ as f64 * 2.0)), text: l.text }).collect(),
+        };
+        return Ok(Loaded { clip: clip(cues, 0.5), midi: None });
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (cues, beat, vocal_ch, bytes) = match files {
+        Some((lyr, cur)) => {
+            let midi = player::parse_midi(&bytes)?;
+            (cues_of(lyr, cur, Some(&midi))?.1, 60.0 / midi.initial_bpm, 8, bytes)
+        }
+        None => {
+            let l = library::load(song)?;
+            let cues = l.lines.iter().map(|x| Cue { times: seconds(&x.ticks, |t| l.midi.secs_at(t)), text: x.text.clone() }).collect();
+            let bytes = if song.kind == "EMK" { emk::decode(&bytes)?.midi } else { bytes };
+            (cues, 60.0 / l.midi.initial_bpm, l.vocal_ch, bytes)
+        }
+    };
+    Ok(Loaded { clip: clip(cues, beat), midi: Some((bytes, vocal_ch)) })
+}
+
+fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
+    let Order { song, vocals, image, soundfont, look, files, out } = order;
+    let path = PathBuf::from(&song.path);
+    let Loaded { clip, midi } = load(&song, files.as_ref())?;
+    let (sound, secs) = match midi {
+        Some((bytes, vocal_ch)) => {
+            let (wav, secs) = render_midi(bytes, (!vocals).then_some(vocal_ch), &soundfont, progress)?;
+            (vec![wav], secs)
+        }
+        None => {
+            let mut sound = vec![path.clone()];
+            sound.extend(library::vocal_track(&song.path).filter(|_| vocals));
+            (sound, seconds_of(&path)?)
+        }
+    };
+    let background = match image {
+        Some(p) => Background::Image(p),
+        None if song.kind == "VIDEO" => Background::Video(path),
+        None => Background::Gradient,
+    };
+    video::export(&mut Stage::new(look), &clip, &background, &sound, secs, &work_dir(), &out, progress)?;
+    Ok(out)
+}
+
+fn save_look(db: &Connection, look: &Look) {
+    let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
+    let st = &look.style;
+    let v = [st.family.clone(), hex(st.fill), hex(st.outline), hex(st.sung_fill), hex(st.sung_outline), look.scale.to_string(), look.lines.to_string(), look.align.to_string()];
+    library::set_setting(db, "video_look2", &v.join("\n"));
+}
+
+/// The player's own lyric settings.
+fn player_look(db: &Connection) -> Look {
+    let p = Prefs::load(db);
+    Look { style: p.style, scale: p.lyric_scale, lines: p.lyric_lines, align: p.lyric_align }
+}
+
+/// What was last used here, else the player's settings.
+fn load_look(db: &Connection) -> Look {
+    let saved = library::get_setting(db, "video_look2");
+    let v: Vec<&str> = saved.split('\n').collect();
+    let mut look = player_look(db);
+    let [family, fill, outline, sung_fill, sung_outline, scale, lines, align] = v[..] else { return look };
+    look.style.family = family.into();
+    let st = &mut look.style;
+    for (color, hex) in [&mut st.fill, &mut st.outline, &mut st.sung_fill, &mut st.sung_outline].into_iter().zip([fill, outline, sung_fill, sung_outline]) {
+        if let Ok(v) = u32::from_str_radix(hex, 16) {
+            *color = [(v >> 16) as u8, (v >> 8) as u8, v as u8];
+        }
+    }
+    look.scale = scale.parse().unwrap_or(look.scale).clamp(0.5, 2.0);
+    look.lines = lines.parse().unwrap_or(look.lines).clamp(1, 2);
+    look.align = align.parse().unwrap_or(look.align).clamp(0, 3);
+    look
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, db: Connection) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let look = load_look(&db);
+        let mut stage = Stage::new(look.clone());
+        video::thai_font(&cc.egui_ctx, crate::lyrics::Renderer::new().fonts.db_mut());
+        let families = stage.families();
+        let songs = library::search(&db, "", Mode::All, LIMIT);
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, image: None, shot: None, background: None, job: None, status: (String::new(), false), done: None }
+    }
+
+    fn pick(&mut self, song: Song, files: Option<(PathBuf, PathBuf)>) {
+        match load(&song, files.as_ref()) {
+            Ok(l) => {
+                // a moment into the first line shows both colors
+                self.at = l.clip.cues.iter().filter_map(|c| c.times.first()).find(|t| t.is_finite()).map_or(0.0, |t| t + 1.0);
+                self.clip = Some(l.clip);
+                self.status = (String::new(), false);
+            }
+            Err(e) => {
+                self.clip = None;
+                self.status = (e, true);
+            }
+        }
+        (self.picked, self.files, self.shot, self.done) = (Some(song), files, None, None);
+    }
+
+    /// Song, lyrics and cursor chosen one by one, for files outside the library.
+    fn pick_files(&mut self) {
+        let songs: Vec<&str> = media::AUDIO_EXTS.iter().chain(&media::VIDEO_EXTS).copied().chain(["wav", "mid", "midi", "kar"]).collect();
+        let Some(song) = rfd::FileDialog::new().set_title("1/3 ไฟล์เพลง").add_filter("เพลง", &songs).pick_file() else { return };
+        let dir = song.parent().map(Path::to_path_buf).unwrap_or_default();
+        let Some(lyr) = rfd::FileDialog::new().set_title("2/3 ไฟล์เนื้อเพลง .lyr").set_directory(&dir).add_filter("เนื้อเพลง", &["lyr", "LYR"]).pick_file() else { return };
+        let dir = lyr.parent().map(Path::to_path_buf).unwrap_or_default();
+        let Some(cur) = rfd::FileDialog::new().set_title("3/3 ไฟล์ cursor .cur").set_directory(&dir).add_filter("Cursor", &["cur", "CUR"]).pick_file() else { return };
+        match picked_file(&song, &lyr) {
+            Ok(s) => self.pick(s, Some((lyr, cur))),
+            Err(e) => self.status = (e, true),
+        }
+    }
+
+    fn results(&mut self, ui: &mut egui::Ui) {
+        if self.songs.is_empty() {
+            ui.weak(if library::count(&self.db) == 0 { "คลังเพลงว่าง เปิด Ultra Karaoke แล้วสแกนเพลงก่อน" } else { "ไม่พบเพลง ลองคำอื่น หรือกด \"เลือกไฟล์เอง\"" });
+            return;
+        }
+        if self.songs.len() == LIMIT {
+            ui.weak(format!("แสดง {LIMIT} เพลงแรก พิมพ์เพิ่มเพื่อกรอง"));
+        } else {
+            ui.weak(format!("{} เพลง", self.songs.len()));
+        }
+        let row = ui.text_style_height(&egui::TextStyle::Body) + ui.text_style_height(&egui::TextStyle::Small) + 8.0;
+        let mut chosen = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, self.songs.len(), |ui, range| {
+            for song in &self.songs[range] {
+                let on = self.picked.as_ref().is_some_and(|p| p.path == song.path);
+                // painted by hand: a button truncates to one line and would drop the second
+                let (rect, hit) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), row), egui::Sense::click());
+                hit.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &song.title));
+                let look = ui.style().interact_selectable(&hit, on);
+                if on || hit.hovered() || hit.has_focus() {
+                    ui.painter().rect_filled(rect, look.corner_radius, look.weak_bg_fill);
+                }
+                let painter = ui.painter_at(rect.shrink2(egui::Vec2::new(6.0, 0.0)));
+                let font = |s: egui::TextStyle| s.resolve(ui.style());
+                let (main, sub) = if on { (egui::Color32::WHITE, egui::Color32::WHITE) } else { (theme::TEXT, theme::MUTED) };
+                let at = rect.left_top() + egui::Vec2::new(6.0, 3.0);
+                painter.text(at, egui::Align2::LEFT_TOP, &song.title, font(egui::TextStyle::Body), main);
+                let below = at + egui::Vec2::new(0.0, ui.text_style_height(&egui::TextStyle::Body));
+                painter.text(below, egui::Align2::LEFT_TOP, format!("{}  ·  {}  ·  {}", song.artist, song.code, song.kind), font(egui::TextStyle::Small), sub);
+                if hit.clicked() {
+                    chosen = Some(song.clone());
+                }
+            }
+        });
+        if let Some(song) = chosen {
+            self.pick(song, None);
+        }
+    }
+
+    fn preview(&mut self, ui: &mut egui::Ui) {
+        let Some(clip) = &self.clip else {
+            ui.centered_and_justified(|ui| ui.weak("เลือกเพลงจากรายการทางซ้าย เพื่อดูตัวอย่างวิดีโอ"));
+            return;
+        };
+        ui.heading(&clip.title);
+        let kind = self.picked.as_ref().map_or("", |s| s.kind.as_str());
+        let note = if self.files.is_some() { "ไฟล์ที่เลือกเอง" } else { kind };
+        ui.weak(format!("{}  ·  {note}", clip.artist));
+
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(width, width * 9.0 / 16.0), egui::Sense::hover());
+        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+        if self.background.as_ref().is_none_or(|b| b.0 != self.image) {
+            let picture = self.image.as_ref().and_then(|p| image::open(p).ok()).map(|i| {
+                let i = i.resize_to_fill(960, 540, image::imageops::FilterType::Triangle).to_rgb8();
+                let mut c = egui::ColorImage::from_rgb([960, 540], &i);
+                // dimmed as in the video
+                for p in c.pixels_mut() {
+                    *p = egui::Color32::from_rgb((p.r() as u32 * 57 / 100) as u8, (p.g() as u32 * 57 / 100) as u8, (p.b() as u32 * 57 / 100) as u8);
+                }
+                c
+            });
+            let picture = picture.unwrap_or_else(|| {
+                let rgb: Vec<u8> = (0..90).flat_map(|y| video::gradient(y, 90).repeat(2)).collect();
+                egui::ColorImage::from_rgb([2, 90], &rgb)
+            });
+            self.background = Some((self.image.clone(), ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
+        }
+        if self.shot.as_ref().is_none_or(|s| s.0 != self.at || s.1 != self.look) {
+            self.stage.set_look(self.look.clone());
+            let mut picture = vec![0u8; video::W * video::H * 4];
+            video::paint(&self.stage.scene(clip, self.at), &mut picture);
+            let picture = egui::ColorImage::from_rgba_unmultiplied([video::W, video::H], &picture);
+            self.shot = Some((self.at, self.look.clone(), ui.ctx().load_texture("frame", picture, egui::TextureOptions::LINEAR)));
+        }
+        let painter = ui.painter_at(rect);
+        if let Some((_, texture)) = &self.background {
+            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+        }
+        if let Some((.., texture)) = &self.shot {
+            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+        }
+        if kind == "VIDEO" && self.image.is_none() {
+            ui.weak("วิดีโอจริงใช้ภาพจากเพลงเป็นพื้นหลัง (ตัวอย่างไม่แสดง)");
+        }
+
+        let total = clip.cues.iter().flat_map(|c| c.times.iter()).filter(|t| t.is_finite()).fold(0.0, |m: f64, &t| m.max(t)) + 2.0;
+        ui.horizontal(|ui| {
+            ui.monospace(format!("{}:{:02}", self.at as u64 / 60, self.at as u64 % 60));
+            ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(100.0);
+            ui.add(egui::Slider::new(&mut self.at, 0.0..=total).show_value(false));
+        });
+        ui.weak("ลากเพื่อดูตัวอย่างช่วงต่างๆ ของเพลง");
+    }
+
+    fn look_panel(&mut self, ui: &mut egui::Ui) {
+        let before = self.look.clone();
+        egui::Grid::new("look").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("ฟอนต์");
+            let name = |f: &str| if f.is_empty() { "ค่าเริ่มต้น".to_string() } else { f.to_string() };
+            egui::ComboBox::from_id_salt("font").width(220.0).selected_text(name(&self.look.style.family)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.look.style.family, String::new(), "ค่าเริ่มต้น");
+                for f in &self.families {
+                    ui.selectable_value(&mut self.look.style.family, f.clone(), f);
+                }
+            });
+            ui.end_row();
+            ui.label("ขนาด");
+            ui.add(egui::Slider::new(&mut self.look.scale, 0.5..=2.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+            ui.end_row();
+            ui.label("บรรทัด");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.look.lines, 2, "2 บรรทัด");
+                ui.radio_value(&mut self.look.lines, 1, "1 บรรทัด");
+            });
+            ui.end_row();
+            ui.label("จัดวาง");
+            ui.horizontal(|ui| {
+                let two = self.look.lines == 2;
+                if !two && self.look.align == 0 {
+                    self.look.align = 2; // one line alone is centered
+                }
+                for (i, name) in ["สลับข้าง", "ซ้าย", "กลาง", "ขวา"].into_iter().enumerate() {
+                    if ui.add_enabled(two || i > 0, egui::Button::new(name).selected(self.look.align == i as u8)).clicked() {
+                        self.look.align = i as u8;
+                    }
+                }
+            });
+            ui.end_row();
+        });
+        egui::Grid::new("colors").num_columns(3).spacing([24.0, 8.0]).show(ui, |ui| {
+            ui.label("สี");
+            ui.weak("ตัวอักษร");
+            ui.weak("ขอบ");
+            ui.end_row();
+            let st = &mut self.look.style;
+            for (label, fill, outline) in [("ก่อนร้อง", &mut st.fill, &mut st.outline), ("ร้องแล้ว", &mut st.sung_fill, &mut st.sung_outline)] {
+                ui.label(label);
+                ui.color_edit_button_srgb(fill);
+                ui.color_edit_button_srgb(outline);
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("ใช้ค่าจากตัวเล่น").clicked() {
+                self.look = player_look(&self.db);
+            }
+            if ui.button("คืนค่าเดิม").clicked() {
+                self.look = Look::default();
+            }
+        });
+        if self.look != before {
+            save_look(&self.db, &self.look);
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let Some(song) = self.picked.clone() else { return };
+        let name = format!("{} - {}.mp4", song.code, song.title).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let Some(out) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(name).save_file() else { return };
+        let out = out.with_extension("mp4");
+        if std::path::absolute(&out).ok() == std::path::absolute(&song.path).ok() {
+            self.status = ("ห้ามส่งออกทับไฟล์ต้นฉบับ".into(), true);
+            return;
+        }
+        // the player's own SoundFont, else the one in a song folder
+        let mut soundfont = library::get_setting(&self.db, "soundfont");
+        if soundfont.is_empty() {
+            let dirs = library::get_setting(&self.db, "song_dirs");
+            soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
+        }
+        let order = Order { song, vocals: self.vocals, image: self.image.clone(), soundfont, look: self.look.clone(), files: self.files.clone(), out };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        self.job = Some(Job { label: "กำลังเริ่ม".into(), done: 0.0, cancel: cancel.clone(), rx });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let progress = |label: &str, done: f32| {
+                // unwinding drops the running ffmpeg, which stops it
+                if cancel.load(Ordering::Relaxed) {
+                    std::panic::resume_unwind(Box::new(()));
+                }
+                let _ = tx.send(Msg::Progress(label.into(), done));
+                ctx.request_repaint();
+            };
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export(order, &progress))).unwrap_or_else(|_| Err("ยกเลิกแล้ว".into()));
+            let _ = tx.send(Msg::Done(done));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        while let Some(msg) = self.job.as_ref().and_then(|j| j.rx.try_recv().ok()) {
+            match msg {
+                Msg::Progress(label, done) => {
+                    if let Some(j) = &mut self.job {
+                        (j.label, j.done) = (label, done);
+                    }
+                }
+                Msg::Done(result) => {
+                    self.job = None;
+                    self.status = match result {
+                        Ok(out) => {
+                            let message = format!("ส่งออกแล้ว: {}", out.display());
+                            self.done = Some(out);
+                            (message, false)
+                        }
+                        Err(e) => (e, true),
+                    };
+                }
+            }
+        }
+    }
+
+    fn options(&mut self, ui: &mut egui::Ui) {
+        let Some(song) = self.picked.clone() else {
+            ui.weak("ยังไม่ได้เลือกเพลง");
+            return;
+        };
+        theme::section(ui, "เสียง");
+        if !library::is_media(&song) {
+            ui.radio_value(&mut self.vocals, false, "คาราโอเกะ (ปิดทำนองนำ)");
+            ui.radio_value(&mut self.vocals, true, "มีทำนองนำ");
+        } else if library::vocal_track(&song.path).is_some() {
+            ui.radio_value(&mut self.vocals, false, "คาราโอเกะ (ดนตรีอย่างเดียว)");
+            ui.radio_value(&mut self.vocals, true, "มีเสียงร้อง");
+        } else {
+            ui.weak("ใช้เสียงในไฟล์ตามเดิม");
+        }
+        theme::section(ui, "พื้นหลัง");
+        ui.horizontal(|ui| {
+            let plain = if song.kind == "VIDEO" { "วิดีโอของเพลง" } else { "แบบตัวเล่น" };
+            if ui.radio(self.image.is_none(), plain).clicked() {
+                self.image = None;
+            }
+            if ui.radio(self.image.is_some(), "รูปภาพ…").clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
+            {
+                self.image = Some(p);
+            }
+        });
+        if let Some(p) = &self.image {
+            ui.weak(theme::file_name(&p.to_string_lossy()));
+        }
+        theme::section(ui, "เนื้อร้อง");
+        self.look_panel(ui);
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll();
+        let idle = self.job.is_none();
+        egui::Panel::bottom("status").show(ui, |ui| {
+            let mut start = false;
+            ui.horizontal(|ui| match &self.job {
+                Some(job) => {
+                    if ui.button("ยกเลิก").clicked() {
+                        job.cancel.store(true, Ordering::Relaxed);
+                    }
+                    ui.add(egui::ProgressBar::new(job.done).show_percentage().text(job.label.clone()));
+                }
+                None => {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        start = ui.add_enabled(self.clip.is_some(), egui::Button::new("ส่งออกวิดีโอ…").fill(theme::ACCENT)).clicked();
+                        ui.weak("MP4 1080p · คีย์ต้นฉบับ");
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some(dir) = self.done.as_ref().and_then(|p| p.parent())
+                                && ui.button("เปิดโฟลเดอร์").clicked()
+                            {
+                                let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                                let _ = std::process::Command::new(opener).arg(dir).spawn();
+                            }
+                            if self.status.1 {
+                                theme::badge(ui, &self.status.0, theme::DANGER);
+                            } else {
+                                ui.label(&self.status.0);
+                            }
+                        });
+                    });
+                }
+            });
+            if start {
+                self.start(&ui.ctx().clone());
+            }
+        });
+        egui::Panel::left("songs").default_size(340.0).show(ui, |ui| {
+            let mut changed = false;
+            let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
+            let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("ค้นหา รหัส / ชื่อ / ศิลปิน").desired_width(f32::INFINITY).layouter(&mut layout));
+            changed |= search.changed();
+            // ready to type on opening
+            if ui.ctx().memory(|m| m.focused().is_none()) && self.picked.is_none() {
+                search.request_focus();
+            }
+            ui.horizontal_wrapped(|ui| {
+                for mode in [Mode::All, Mode::Code, Mode::Title, Mode::Artist] {
+                    if ui.add(egui::Button::new(mode.label()).selected(self.mode == mode)).clicked() {
+                        self.mode = mode;
+                        changed = true;
+                    }
+                }
+            });
+            if ui.button("เลือกไฟล์เอง…").on_hover_text("ไฟล์เพลง + .lyr + .cur").clicked() {
+                self.pick_files();
+            }
+            if changed {
+                self.songs = library::search(&self.db, &self.query, self.mode, LIMIT);
+            }
+            self.results(ui);
+        });
+        egui::Panel::right("options").default_size(360.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.add_enabled_ui(idle, |ui| self.options(ui));
+                ui.add_space(8.0);
+                ui.weak("เพลงมีลิขสิทธิ์ เจ้าของสิทธิ์อาจบล็อกหรือเคลมคลิปบน YouTube ได้");
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| self.preview(ui));
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(j) = &self.job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        let _ = std::fs::remove_dir_all(work_dir());
+    }
+}
+
+pub fn run() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("Ultra Karaoke Video").with_app_id("ultra-karaoke-video").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-video.png")).unwrap_or_default()).with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 640.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Ultra Karaoke Video",
+        opts,
+        Box::new(|cc| {
+            let data = library::data_dir();
+            let _ = std::fs::create_dir_all(&data);
+            let db = library::open(&data.join("library.db"))?;
+            Ok(Box::new(App::new(cc, db)))
+        }),
+    )
+}

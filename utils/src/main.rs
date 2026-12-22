@@ -20,6 +20,8 @@ mod separate;
 #[allow(dead_code)]
 mod theme;
 mod ui;
+#[allow(dead_code)] // the video app uses all of it
+mod video;
 mod words;
 
 use std::path::{Path, PathBuf};
