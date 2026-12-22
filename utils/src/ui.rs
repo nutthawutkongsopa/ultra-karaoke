@@ -165,8 +165,8 @@ fn render_midi(midi: &Path, soundfont: &str, only: Option<usize>, progress: Prog
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         theme::apply(&cc.egui_ctx);
-        let mut renderer = Renderer::new();
-        video::thai_font(&cc.egui_ctx, renderer.fonts.db_mut());
+        let renderer = Renderer::new();
+        crate::lyrics::ui_font(&cc.egui_ctx);
         let config = std::fs::read_to_string(config_path()).unwrap_or_default();
         let get = |k: &str| config.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
         let (tx, rx) = channel();
@@ -1412,13 +1412,8 @@ mod tests {
 
     #[test]
     fn sara_am_keeps_one_glyph_per_char() {
-        const FONT: &str = "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf";
-        let Ok(data) = std::fs::read(FONT) else { return }; // needs a Thai system font
         let ctx = egui::Context::default();
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("thai".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("thai".into());
-        ctx.set_fonts(fonts);
+        crate::lyrics::ui_font(&ctx);
         let text = "ทำน้ำ|ลำบาก\nำ กขค ซ้ำ";
         let mut out = ctx.run_ui(Default::default(), |ui| {
             for wrap in [30.0, 1000.0] {

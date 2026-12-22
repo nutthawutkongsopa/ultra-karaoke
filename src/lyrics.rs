@@ -14,6 +14,20 @@ pub struct Rendered {
     pub char_x: Vec<f32>,
 }
 
+/// Built in (OFL, `assets/fonts/OFL.txt`), so every machine shows the same Thai and Latin.
+const FONT: &str = "Noto Sans Thai";
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansThai-Regular.ttf");
+
+/// Make it the UI font (lyrics keep their own setting); egui's fonts stay behind it for symbols and emoji.
+pub fn ui_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(FONT.into(), std::sync::Arc::new(egui::FontData::from_static(REGULAR)));
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, FONT.into());
+    // columns of digits stay monospaced, Thai falls through to it
+    fonts.families.entry(egui::FontFamily::Monospace).or_default().push(FONT.into());
+    ctx.set_fonts(fonts);
+}
+
 /// Lyric look: font family ("" = system sans) and RGB colors.
 #[derive(Clone, PartialEq)]
 pub struct Style {

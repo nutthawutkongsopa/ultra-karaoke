@@ -237,7 +237,7 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let look = load_look(&db);
         let mut stage = Stage::new(look.clone());
-        video::thai_font(&cc.egui_ctx, crate::lyrics::Renderer::new().fonts.db_mut());
+        crate::lyrics::ui_font(&cc.egui_ctx);
         let families = stage.families();
         let songs = library::search(&db, "", Mode::All, LIMIT);
         App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, image: None, shot: None, background: None, job: None, status: (String::new(), false), done: None }

@@ -288,23 +288,6 @@ fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
     Ok((player, stream, warn.or(midi_err)))
 }
 
-/// egui has no Thai glyphs; borrow a system Thai font for the UI text.
-fn install_thai_font(ctx: &egui::Context, r: &mut Renderer) {
-    const WANT: [&str; 7] =
-        ["Noto Sans Thai", "Noto Sans Thai UI", "Leelawadee UI", "Leelawadee", "Tahoma", "IBM Plex Sans Thai", "Garuda"];
-    let db = r.fonts.db_mut();
-    let id = WANT.iter().find_map(|w| db.faces().find(|f| f.families.iter().any(|(n, _)| n == w)).map(|f| f.id));
-    let Some((data, index)) = id.and_then(|id| db.with_face_data(id, |d, i| (d.to_vec(), i))) else { return };
-    let mut fonts = egui::FontDefinitions::default();
-    let mut fd = egui::FontData::from_owned(data);
-    fd.index = index;
-    fonts.font_data.insert("thai".into(), Arc::new(fd));
-    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(fam).or_default().push("thai".into());
-    }
-    ctx.set_fonts(fonts);
-}
-
 fn mmss(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -346,8 +329,8 @@ impl App {
         let db = library::open(&db_path).expect("open library db");
         let prefs = Prefs::load(&db);
         crate::i18n::set_english(prefs.english);
-        let mut renderer = Renderer::new();
-        install_thai_font(&cc.egui_ctx, &mut renderer);
+        let renderer = Renderer::new();
+        lyrics::ui_font(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx);
         // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
         library::make_layout(&dir);

@@ -229,3 +229,5 @@ MIT
 icon โปรแกรม (`packaging/linux/ultra-karaoke.svg` และ `.ico`, `assets/app-icon.png`) วาดขึ้นใหม่สำหรับโปรเจกต์นี้
 
 รูปเครื่องดนตรีฝังอยู่ในตัวโปรแกรม: `assets/icons/gen/` (200 รูป: เครื่องดนตรีทั่วไป 118 รูป และเครื่องดนตรีไทย 82 รูป `th_*`) สร้างให้โปรเจกต์นี้ด้วย ChatGPT แล้วตัดเป็นรูปละชิ้นพื้นโปร่งใส ส่วน `assets/icons/*.png` (20 รูป) มาจาก [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT, ดู `assets/icons/LICENSE-fluentui-emoji`)
+
+ฟอนต์ของเมนูและหน้าจอ (ไม่รวมเนื้อร้อง ซึ่งเลือกได้ในตั้งค่า) คือ [Noto Sans Thai](https://github.com/notofonts/thai) สัญญาอนุญาต [SIL OFL 1.1](assets/fonts/OFL.txt)

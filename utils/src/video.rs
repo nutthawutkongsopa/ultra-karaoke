@@ -214,23 +214,6 @@ pub fn paint(items: &[Item], out: &mut [u8]) {
     }
 }
 
-/// The system font lyrics are drawn with, by family name; also lends egui its Thai glyphs.
-pub fn thai_font(ctx: &egui::Context, db: &cosmic_text::fontdb::Database) -> String {
-    const WANT: [&str; 7] = ["Noto Sans Thai", "Noto Sans Thai UI", "Leelawadee UI", "Leelawadee", "Tahoma", "IBM Plex Sans Thai", "Garuda"];
-    let found = WANT.iter().find_map(|w| db.faces().find(|f| f.families.iter().any(|(n, _)| n == w)).map(|f| (w.to_string(), f.id)));
-    let name = found.as_ref().map_or_else(|| "sans-serif".to_string(), |f| f.0.clone());
-    let Some((data, index)) = found.and_then(|(_, id)| db.with_face_data(id, |d, i| (d.to_vec(), i))) else { return name };
-    let mut fonts = egui::FontDefinitions::default();
-    let mut font = egui::FontData::from_owned(data);
-    font.index = index;
-    fonts.font_data.insert("thai".into(), std::sync::Arc::new(font));
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.entry(family).or_default().push("thai".into());
-    }
-    ctx.set_fonts(fonts);
-    name
-}
-
 /// The stage's background when no picture is chosen: dark blue at the top to plum at the bottom.
 pub fn gradient(y: usize, h: usize) -> [u8; 3] {
     let mix = |a: f32, b: f32| (a + (b - a) * y as f32 / h as f32) as u8;
