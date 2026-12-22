@@ -157,7 +157,11 @@ impl Media {
             ("keep-open", "yes"),
             ("audio-display", "no"), // cover art is not a video
             ("volume-max", "150"),
-        ] {
+        ]
+        .into_iter()
+        // CI machines have no sound device, and playback would never start there
+        .chain(cfg!(test).then_some(("ao", "null")))
+        {
             let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
             unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
         }
