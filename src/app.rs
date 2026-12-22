@@ -1,6 +1,7 @@
 //! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke / HandyKaraoke workflow):
 //! type anywhere to search, overlays pop up and hide themselves.
 
+mod manage;
 mod settings;
 
 use crate::i18n::t;
@@ -65,6 +66,8 @@ struct Now {
     song: Song,
     lines: Vec<Line>,
     vocal_ch: u8,
+    /// Where a MIDI song started: the cut's first tick in a medley, else 0.
+    start: u32,
     /// Mixer profile tied to this song ("" = default).
     profile: String,
 }
@@ -100,6 +103,8 @@ pub struct App {
     video: Option<TextureHandle>,
     /// Side `*` goes back to when it turns the guide vocal off again.
     vocal_side: Side,
+    /// Audio track last chosen on a file that has several.
+    audio_track: usize,
     /// Guide vocal percentage of two-track songs while it is on.
     vocal_level: u8,
     _stream: Option<cpal::Stream>,
@@ -112,6 +117,8 @@ pub struct App {
     bg: Bg,
     scan: Option<Scan>,
     show_settings: bool,
+    /// The song list window, while open.
+    manage: Option<manage::Manage>,
     sf_path: String,
     dirs: String,
     on_top_applied: Option<bool>,
@@ -133,7 +140,7 @@ pub struct App {
     devices: Vec<String>,
     ports: Vec<String>,
     /// Delete-song dialog: (song, also delete its files).
-    delete_confirm: Option<(Song, bool)>,
+    delete_confirm: Option<(Vec<Song>, bool)>,
     confirm_exit: bool,
     allow_close: bool,
     about_open: bool,
@@ -363,6 +370,7 @@ impl App {
         }
         let mut app = App {
             show_settings: library::count(&db) == 0,
+            manage: None,
             db,
             db_path,
             prefs,
@@ -383,6 +391,7 @@ impl App {
             media: None,
             video: None,
             vocal_side: Side::Left,
+            audio_track: 1,
             vocal_level: 100,
             _stream: None,
             volume: 0.8,
@@ -520,12 +529,10 @@ impl App {
                 match Media::open(&song.path, track.as_deref().map(|t| (t, level)), self.volume) {
                     Ok(mut m) => {
                         m.set_transpose(song.transpose);
-                        if self.vocal_off && m.vocal.is_none() {
-                            m.set_side(self.vocal_side);
-                        }
+                        m.prefer(if self.vocal_off { self.vocal_side } else { Side::Both }, self.audio_track);
                         self.with_player(|p| p.stop());
                         self.media = Some(m);
-                        self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, profile: String::new() });
+                        self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, start: 0, profile: String::new() });
                         self.detail_until = f64::INFINITY;
                         return;
                     }
@@ -563,7 +570,7 @@ impl App {
                             p.speed = speed;
                         }
                     });
-                    self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch, profile });
+                    self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0), profile });
                     self.detail_until = if self.medley { 0.0 } else { f64::INFINITY }; // title card until the first lyric
                     return;
                 }
@@ -588,6 +595,19 @@ impl App {
         }
         self.close_media();
         self.with_player(|p| p.stop());
+    }
+
+    /// Home: the current song again from its start (of the cut, in a medley).
+    fn restart(&mut self) {
+        let Some(start) = self.now.as_ref().map(|n| n.start) else { return };
+        match &mut self.media {
+            Some(m) => m.seek(0),
+            None => {
+                self.with_player(|p| p.seek(start));
+            }
+        }
+        self.set_playing(true);
+        self.detail_until = f64::INFINITY;
     }
 
     fn close_media(&mut self) {
@@ -639,6 +659,14 @@ impl App {
         self.toast(now, side_label(side));
     }
 
+    /// Switch between the audio tracks of a file that has several (one of them without the vocal).
+    fn set_track(&mut self, n: usize, now: f64) {
+        let Some(m) = &mut self.media else { return };
+        m.set_track(n);
+        self.audio_track = n;
+        self.toast(now, format!("{} {n}", t("แทร็กเสียง")));
+    }
+
     /// The same choices as `*` and `+` / `-`, for people using the mouse or a touch screen.
     fn vocal_menu(&mut self, ui: &mut egui::Ui, now: f64) {
         if let Some(level) = self.media.as_ref().and_then(|m| m.vocal) {
@@ -649,7 +677,17 @@ impl App {
                     ui.close();
                 }
             }
-        } else if let Some(side) = self.media.as_ref().map(|m| m.side) {
+        } else if let Some((side, track, tracks)) = self.media.as_ref().map(|m| (m.side, m.track, m.tracks.clone())) {
+            if tracks.len() > 1 {
+                for (i, name) in tracks.iter().enumerate() {
+                    let label = format!("{} {}  {name}", t("แทร็กเสียง"), i + 1);
+                    if ui.radio(track == i + 1, label.trim_end()).clicked() {
+                        self.set_track(i + 1, now);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+            }
             for s in [Side::Both, Side::Left, Side::Right] {
                 if ui.radio(side == s, side_label(s)).clicked() {
                     self.set_side(s, now);
@@ -673,6 +711,10 @@ impl App {
         if let Some(level) = self.media.as_ref().and_then(|m| m.vocal) {
             let to = if level == 0 { self.vocal_level } else { 0 };
             self.set_vocal(to, now);
+            return;
+        }
+        if let Some(n) = self.media.as_ref().filter(|m| m.tracks.len() > 1).map(|m| m.track % m.tracks.len() + 1) {
+            self.set_track(n, now);
             return;
         }
         if let Some(side) = self.media.as_ref().map(|m| m.side.next()) {
@@ -908,7 +950,8 @@ impl App {
                 };
                 self.toast(now, msg);
             }
-            (Key::F5 | Key::Home, _) => {
+            (Key::Home, _) => self.restart(),
+            (Key::F5, _) => {
                 if self.now.is_none() {
                     self.play_next();
                 } else {
@@ -969,12 +1012,13 @@ impl App {
                 self.sel = self.sel.saturating_sub(1);
                 self.pre_key = 0;
             }
-            (Key::Delete, Overlay::Search) => {
+            // as in HandyKaraoke: Ctrl+Delete deletes, Delete alone lowers the key
+            (Key::Delete, Overlay::Search) if ctrl => {
                 if let Some(s) = self.results.get(self.sel).cloned() {
-                    self.delete_confirm = Some((s, false));
+                    self.delete_confirm = Some((vec![s], false));
                 }
             }
-            (Key::Delete, Overlay::None) => self.change_key(-1, now),
+            (Key::Delete, Overlay::None | Overlay::Search) => self.change_key(-1, now),
             (Key::Tab, Overlay::Search) => {
                 self.mode = self.mode.next();
                 self.research();
@@ -1051,6 +1095,10 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.menu_button(t("เสียงร้อง"), |ui| self.vocal_menu(ui, now));
         ui.separator();
+        if ui.button(t("จัดการรายการเพลง…")).clicked() {
+            self.open_manage();
+            ui.close();
+        }
         if ui.button(format!("{}  F12", t("ตั้งค่า…"))).clicked() {
             self.show_settings = true;
             ui.close();
@@ -1110,11 +1158,18 @@ impl App {
 
     /// Modal dialogs: delete song, exit, about, update available.
     fn dialogs(&mut self, ctx: &egui::Context, now: f64) {
-        if let Some((song, files)) = &mut self.delete_confirm {
+        if let Some((songs, files)) = &mut self.delete_confirm {
             let (mut go, mut cancel) = (false, false);
             egui::Modal::new(egui::Id::unique("delete")).show(ctx, |ui| {
-                ui.heading(t("ลบเพลงนี้ออกจากคลังหรือไม่"));
-                ui.label(format!("{}  {}  —  {}", song.code, song.title, song.artist));
+                match songs.as_slice() {
+                    [song] => {
+                        ui.heading(t("ลบเพลงนี้ออกจากคลังหรือไม่"));
+                        ui.label(format!("{}  {}  —  {}", song.code, song.title, song.artist));
+                    }
+                    _ => {
+                        ui.heading(format!("{} ({} {})", t("ลบเพลงที่เลือกออกจากคลังหรือไม่"), songs.len(), t("เพลง")));
+                    }
+                }
                 ui.checkbox(files, t("ลบไฟล์เพลงออกจากดิสก์ด้วย"));
                 ui.horizontal(|ui| {
                     go = ui.button(t("ลบ")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
@@ -1122,13 +1177,16 @@ impl App {
                 });
             });
             if go {
-                let (song, files) = self.delete_confirm.take().unwrap();
-                let msg = match library::delete_song(&self.db, &song, files) {
-                    Ok(()) => format!("{}: {} {}", t("ลบแล้ว"), song.code, song.title),
-                    Err(e) => format!("{}: {e}", t("ลบไม่สำเร็จ")),
+                let (songs, files) = self.delete_confirm.take().unwrap();
+                let failed: Vec<String> = songs.iter().filter_map(|s| library::delete_song(&self.db, s, files).err()).collect();
+                let msg = match (failed.first(), songs.as_slice()) {
+                    (Some(e), _) => format!("{}: {e}", t("ลบไม่สำเร็จ")),
+                    (None, [song]) => format!("{}: {} {}", t("ลบแล้ว"), song.code, song.title),
+                    (None, _) => format!("{}: {} {}", t("ลบแล้ว"), songs.len(), t("เพลง")),
                 };
                 self.toast(now, msg);
                 self.research();
+                self.refresh_manage();
                 self.overlay_until = now + self.prefs.overlay_secs;
             } else if cancel {
                 self.delete_confirm = None;
@@ -1368,9 +1426,10 @@ impl App {
             t("เทมโป"),
             speed * 100.0,
             t("เสียงร้อง"),
-            match self.media.as_ref().and_then(|m| m.vocal) {
-                Some(level) => format!("{level}%"),
-                None => (if self.vocal_off { t("ปิด") } else { t("เปิด") }).to_string(),
+            match &self.media {
+                Some(Media { vocal: Some(level), .. }) => format!("{level}%"),
+                Some(m) if m.tracks.len() > 1 => format!("{} {}/{}", t("แทร็ก"), m.track, m.tracks.len()),
+                _ => (if self.vocal_off { t("ปิด") } else { t("เปิด") }).to_string(),
             },
             t("ระดับเสียง"),
             self.volume * 100.0,
@@ -1394,29 +1453,36 @@ impl App {
 
         let Some(now) = &self.now else {
             let n = library::count(&self.db);
-            painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
-            painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
-                t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา"), FontId::proportional(28.0), Color32::WHITE);
+            if self.prefs.show_welcome {
+                painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
+                painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
+                    t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา"), FontId::proportional(28.0), Color32::WHITE);
+            }
             if main {
-                painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
-                    format!("{} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
-                        settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู")),
-                    FontId::proportional(18.0), Color32::from_gray(170));
+                if self.prefs.show_welcome {
+                    painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
+                        format!("{} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
+                            settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู")),
+                        FontId::proportional(18.0), Color32::from_gray(170));
+                }
                 self.draw_transport(ui, rect, now_t);
                 self.draw_overlays(ui, rect, now_t);
             }
             return;
         };
-        // without lyrics a media song only shows its title card for the first 5 seconds
-        let no_lyrics = if is_media { media::PPQ * 11 } else { u32::MAX };
-        let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(no_lyrics, Line::start));
+        let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(u32::MAX, Line::start));
+        // MP3 / video show the song info only at the start (Settings), or on Space
+        let asked = now_t < self.detail_until && self.detail_until.is_finite();
+        let info = !is_media || self.prefs.show_info && (tick as f64) < self.prefs.info_secs * f64::from(media::PPQ * 2);
 
         // song header (top-left) + rhythm (bpm, signature, bar, beat dots)
+        if info || asked {
         painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
             FontId::proportional(26.0), Color32::WHITE);
         painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
             format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
             FontId::proportional(18.0), Color32::from_gray(190));
+        }
         if !is_media {
             let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
             let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
@@ -1426,8 +1492,8 @@ impl App {
             }
         }
 
-        // title card: before the first lyric, or on Space
-        if tick < first.saturating_sub(ppq) || now_t < self.detail_until && self.detail_until.is_finite() {
+        // title card: before the first lyric, or on Space (MP3 / video only have the header above)
+        if !is_media && (tick < first.saturating_sub(ppq) || asked) {
             let w = rect.width() * 0.8;
             let c = rect.center() - Vec2::new(0.0, rect.height() * 0.15);
             let tt = self.text_tex(&ctx, "title".into(), &song.title, 72.0, w);
@@ -1436,11 +1502,7 @@ impl App {
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
                 format!("{}   ·   {} {}", song.artist, t("คีย์"), key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 62.0), Align2::CENTER_CENTER,
-                if is_media {
-                    format!("{} {}   ·   {}   ·   {}", t("รหัส"), song.code, song.kind, mmss(duration))
-                } else {
-                    format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration))
-                },
+                format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration)),
                 FontId::proportional(18.0), Color32::from_gray(200));
         }
         if tick >= first && self.detail_until.is_infinite() {
@@ -1596,7 +1658,7 @@ impl App {
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
             let target = (end as f32 * f) as u32;
-            match &self.media {
+            match &mut self.media {
                 Some(m) => m.seek(target),
                 None => {
                     self.with_player(|p| p.seek(target));
@@ -1814,6 +1876,11 @@ impl eframe::App for App {
             if !self.settings_ask && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
             }
+        } else if self.manage.is_some() {
+            // the list window owns the keyboard
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.manage = None;
+            }
         } else if self.overlay == Overlay::None
             && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
             && ctx.input(|i| i.key_pressed(Key::Escape))
@@ -1862,6 +1929,7 @@ impl eframe::App for App {
             }
         }
         self.settings_ui(&ctx);
+        self.manage_ui(&ctx);
         if self.mixer_open
             && let Some(p) = self.player.clone()
         {

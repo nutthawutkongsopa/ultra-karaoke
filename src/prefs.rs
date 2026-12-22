@@ -35,6 +35,11 @@ pub struct Prefs {
     /// Mirror the stage in a second window (for a second monitor / projector).
     pub second_screen: bool,
     pub show_clock: bool,
+    /// Song info over MP3 / video, for this many seconds from the start.
+    /// Title and key hints on the stage while nothing plays.
+    pub show_welcome: bool,
+    pub show_info: bool,
+    pub info_secs: f64,
     /// MIDI input port played live through the synth ("" = none).
     pub midi_in: String,
     /// Output buffer in ms (0 = device default).
@@ -70,6 +75,9 @@ impl Default for Prefs {
             audio_device: String::new(),
             second_screen: false,
             show_clock: true,
+            show_welcome: true,
+            show_info: true,
+            info_secs: 10.0,
             midi_in: String::new(),
             latency_ms: 0,
             keep_played: false,
@@ -127,6 +135,9 @@ impl Prefs {
             audio_device: g("audio_device"),
             second_screen: flag("second_screen", d.second_screen),
             show_clock: flag("show_clock", d.show_clock),
+            show_welcome: flag("show_welcome", d.show_welcome),
+            show_info: flag("show_info", d.show_info),
+            info_secs: num("info_secs", d.info_secs).clamp(3.0, 60.0),
             midi_in: g("midi_in"),
             latency_ms: num("latency_ms", 0.0).clamp(0.0, 500.0) as u32,
             keep_played: flag("keep_played", d.keep_played),
@@ -163,6 +174,9 @@ impl Prefs {
             ("audio_device", self.audio_device.clone()),
             ("second_screen", b(self.second_screen).to_string()),
             ("show_clock", b(self.show_clock).to_string()),
+            ("show_welcome", b(self.show_welcome).to_string()),
+            ("show_info", b(self.show_info).to_string()),
+            ("info_secs", self.info_secs.to_string()),
             ("midi_in", self.midi_in.clone()),
             ("latency_ms", self.latency_ms.to_string()),
             ("keep_played", b(self.keep_played).to_string()),
@@ -200,6 +214,9 @@ mod tests {
         p.lyric_align = 2;
         p.update_hours = 24;
         p.show_vu = false;
+        p.show_welcome = false;
+        p.show_info = false;
+        p.info_secs = 20.0;
         p.synth_separate = false;
         p.synth_on_top = true;
         p.engine.master[1].on = true;

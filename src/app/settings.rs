@@ -8,13 +8,14 @@ use egui::RichText;
 
 pub(super) const TABS: [&str; 9] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
-const SHORTCUTS: [(&str, &str); 24] = [
+const SHORTCUTS: [(&str, &str); 25] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
     ("← →", "เปิดผลการค้นหาล่าสุด (หรือรายชื่อเพลงทั้งหมด) และเลื่อนผลค้นหา"),
     ("Tab", "เปลี่ยนโหมดค้นหา"),
     ("Enter", "เพิ่มเพลงเข้าคิว"),
     ("↑ ↓", "เปิดคิวเพลง"),
-    ("Delete ตอนค้นหา", "ลบเพลงออกจากคลัง"),
+    ("Ctrl + Delete ตอนค้นหา", "ลบเพลงออกจากคลัง"),
+    ("Home", "เริ่มเพลงใหม่"),
     ("Insert / Delete", "ขึ้นคีย์ / ลงคีย์"),
     ("Ctrl + ↑ ↓", "ระดับเสียง"),
     ("Ctrl + ← →", "เทมโป"),
@@ -537,6 +538,14 @@ impl App {
         ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
         theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
+        ui.checkbox(&mut self.prefs.show_welcome, t("แสดงข้อความบนหน้าจอรอเพลง"));
+        ui.checkbox(&mut self.prefs.show_info, t("แสดงข้อมูลเพลงตอนเล่น MP3 / วิดีโอ"));
+        if self.prefs.show_info {
+            ui.horizontal(|ui| {
+                ui.label(t("แสดงนาน"));
+                ui.add(egui::Slider::new(&mut self.prefs.info_secs, 3.0..=60.0).integer().suffix(t(" วินาที")));
+            });
+        }
         ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
         if self.prefs.show_vu {
             ui.horizontal(|ui| {

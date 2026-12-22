@@ -405,7 +405,7 @@ impl App {
 
     fn seek(&mut self, secs: f64) {
         self.held = None;
-        let Some(p) = &self.player else { return };
+        let Some(p) = &mut self.player else { return };
         let secs = secs.max(0.0);
         // mpv drops a seek sent while a file is still starting: repeat until it takes (0.5 s at most)
         for _ in 0..50 {

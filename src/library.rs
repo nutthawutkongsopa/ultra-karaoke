@@ -84,7 +84,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         "CREATE TABLE IF NOT EXISTS songs (id INTEGER PRIMARY KEY, kind TEXT, code TEXT, title TEXT,
            artist TEXT, key TEXT, path TEXT UNIQUE);
          CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
-         CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);",
+         CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);
+         CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);",
     )?;
     Ok(db)
 }
@@ -465,8 +466,20 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
             n += ins.execute(params![s.kind, s.code, s.title, s.artist, s.key, s.path])?;
         }
     }
+    // details fixed by hand win over what the files say
+    tx.execute(
+        "UPDATE songs SET title = e.title, artist = e.artist, key = e.key FROM song_edits e WHERE songs.path = e.path",
+        [],
+    )?;
     tx.commit()?;
     Ok(n)
+}
+
+/// Change a song's title, artist and key; kept across rescans. The song's files are not touched.
+pub fn edit_song(db: &Connection, path: &str, title: &str, artist: &str, key: &str) -> rusqlite::Result<()> {
+    db.execute("INSERT OR REPLACE INTO song_edits (path, title, artist, key) VALUES (?, ?, ?, ?)", [path, title, artist, key])?;
+    db.execute("UPDATE songs SET title = ?2, artist = ?3, key = ?4 WHERE path = ?1", [path, title, artist, key])?;
+    Ok(())
 }
 
 /// Remove a song from the library; with `files`, also delete it from disk (NCN: .mid/.lyr/.cur).
@@ -475,6 +488,7 @@ pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), Stri
     if !files {
         return Ok(());
     }
+    db.execute("DELETE FROM song_edits WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
     let p = Path::new(&song.path);
     let mut paths = vec![p.to_path_buf()];
     if song.kind == "NCN" {
@@ -607,6 +621,22 @@ mod tests {
         let songs = extreme_songs(&root, &AtomicUsize::new(0)).unwrap();
         assert_eq!(songs.iter().map(|s| (s.kind.as_str(), s.title.as_str())).collect::<Vec<_>>(), [("NCN", "T")]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn edits_survive_a_rescan() {
+        let root = std::env::temp_dir().join(format!("uk-edit-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.mp3"), b"x").unwrap();
+        let mut db = open(Path::new(":memory:")).unwrap();
+        scan(&mut db, std::slice::from_ref(&root), &AtomicUsize::new(0)).unwrap();
+        let path = search(&db, "", Mode::All, 10)[0].path.clone();
+        edit_song(&db, &path, "ชื่อใหม่", "ใครสักคน", "Am").unwrap();
+        scan(&mut db, std::slice::from_ref(&root), &AtomicUsize::new(0)).unwrap();
+        let s = &search(&db, "ชื่อใหม่", Mode::All, 10)[0];
+        assert_eq!((s.artist.as_str(), s.key.as_str()), ("ใครสักคน", "Am"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

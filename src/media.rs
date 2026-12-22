@@ -35,6 +35,7 @@ struct RenderParam {
 
 const EVENT_NONE: c_int = 0;
 const EVENT_END_FILE: c_int = 7;
+const EVENT_FILE_LOADED: c_int = 8;
 const END_REASON_ERROR: c_int = 4;
 const RENDER_API_TYPE: c_int = 1;
 const RENDER_BLOCK_FOR_TARGET_TIME: c_int = 12;
@@ -137,6 +138,14 @@ pub struct Media {
     pub side: Side,
     /// Guide vocal level in percent of a two-track song; `None` = a single track.
     pub vocal: Option<u8>,
+    /// Where the current two-track mix starts, in seconds.
+    mix_from: f64,
+    /// Names of the file's audio tracks once it has loaded (empty for a two-track song).
+    pub tracks: Vec<String>,
+    /// The audio track heard, from 1.
+    pub track: usize,
+    /// What to pick once loaded: a side for a one-track file, a track number for the others.
+    prefer: (Side, usize),
     failed: Option<String>,
 }
 
@@ -149,7 +158,7 @@ impl Media {
         if mpv.is_null() {
             return Err("mpv_create failed".into());
         }
-        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, failed: None };
+        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, mix_from: 0.0, tracks: Vec::new(), track: 1, prefer: (Side::Both, 1), failed: None };
         for (k, v) in [
             ("config", "no"),
             ("terminal", "no"),
@@ -183,7 +192,8 @@ impl Media {
             if unsafe { (api.command)(mpv, args.as_ptr()) } < 0 {
                 return Err("mpv: cannot add the vocal track".into());
             }
-            m.set_vocal(level);
+            m.vocal = Some(level.min(100));
+            m.set_mix();
         }
         let file = CString::new(path).map_err(|e| e.to_string())?;
         let args = [c"loadfile".as_ptr(), file.as_ptr(), std::ptr::null()];
@@ -241,8 +251,16 @@ impl Media {
         (self.duration() * TICKS_PER_SEC) as u32
     }
 
-    pub fn seek(&self, tick: u32) {
-        self.set(c"time-pos", &format!("{:.3}", tick as f64 / TICKS_PER_SEC));
+    pub fn seek(&mut self, tick: u32) {
+        self.seek_secs(tick as f64 / TICKS_PER_SEC);
+    }
+
+    fn seek_secs(&mut self, secs: f64) {
+        if self.vocal.is_some() {
+            self.mix_from = secs;
+            self.set_mix();
+        }
+        self.set(c"time-pos", &format!("{secs:.3}"));
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -265,11 +283,51 @@ impl Media {
         self.set(c"af", &filters(self.side, self.transpose));
     }
 
+    /// The last choice of the singer, applied when the file has loaded.
+    pub fn prefer(&mut self, side: Side, track: usize) {
+        self.prefer = (side, track);
+    }
+
+    pub fn set_track(&mut self, n: usize) {
+        self.track = n;
+        self.set(c"aid", &n.to_string());
+    }
+
+    fn loaded(&mut self) {
+        if self.vocal.is_some() {
+            return;
+        }
+        let prop = |i: usize, p: &str| CString::new(format!("track-list/{i}/{p}")).ok().and_then(|n| self.get(&n));
+        let count = self.num(c"track-list/count") as usize;
+        self.tracks = (0..count)
+            .filter(|&i| prop(i, "type").as_deref() == Some("audio"))
+            .map(|i| prop(i, "title").or_else(|| prop(i, "lang")).unwrap_or_default())
+            .collect();
+        let (side, track) = self.prefer;
+        if self.tracks.len() < 2 {
+            if side != Side::Both {
+                self.set_side(side);
+            }
+        } else if (2..=self.tracks.len()).contains(&track) {
+            self.set_track(track);
+        }
+    }
+
     /// Mix the second track under the first at `level` percent.
     pub fn set_vocal(&mut self, level: u8) {
-        let level = level.min(100);
-        self.vocal = Some(level);
-        self.set(c"lavfi-complex", &format!("[aid2]volume={:.2}[v];[aid1][v]amix=inputs=2:normalize=0[ao]", level as f32 / 100.0));
+        self.vocal = Some(level.min(100));
+        // the new mix restarts both tracks, so it has to be told where from
+        self.seek_secs(self.elapsed());
+    }
+
+    /// A video seek lands on a keyframe while the vocal file seeks exactly, and the mix ignores
+    /// timestamps: cut or pad both tracks to start at `mix_from`.
+    fn set_mix(&self) {
+        let Some(level) = self.vocal else { return };
+        // first_pts counts input samples, so the rate is fixed in a step of its own
+        let align = format!("aresample=48000,aresample=48000:async=1:min_hard_comp=0.001:first_pts={}", (self.mix_from * 48000.0).round() as i64);
+        let gain = level as f32 / 100.0;
+        self.set(c"lavfi-complex", &format!("[aid1]{align}[a];[aid2]{align},volume={gain:.2}[v];[a][v]amix=inputs=2:normalize=0[ao]"));
     }
 
     /// The reason playback failed, once mpv has reported one.
@@ -279,6 +337,7 @@ impl Media {
             let e = unsafe { &*(self.api.wait_event)(self.mpv, 0.0) };
             match e.id {
                 EVENT_NONE => return self.failed.clone(),
+                EVENT_FILE_LOADED => self.loaded(),
                 EVENT_END_FILE if !e.data.is_null() => {
                     let end = unsafe { &*(e.data as *const EndFile) };
                     if end.reason == END_REASON_ERROR {
@@ -402,7 +461,31 @@ mod tests {
         let at = two.elapsed();
         wait("still playing after the level change", || two.elapsed() > at + 0.3);
         assert_eq!((two.vocal, two.error()), (Some(0), None));
+        // a seek restarts both tracks of the mix from the same place
+        two.seek(PPQ * 2);
+        assert!(two.get(c"lavfi-complex").unwrap().contains("first_pts=48000"));
+        wait("seek in the mix", || two.elapsed() > 1.1 && two.elapsed() < 3.0);
+        assert_eq!(two.error(), None);
         std::fs::remove_file(path).unwrap();
+
+        // a file with two audio tracks (made with ffmpeg, where there is one)
+        let mka = std::env::temp_dir().join(format!("uk-media-{}.mka", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=4", "-f", "lavfi", "-i", "sine=f=300:d=4", "-map", "0", "-map", "1"])
+            .arg(&mka)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            let mut m = Media::open(mka.to_str().unwrap(), None, 0.0).unwrap();
+            m.prefer(Side::Left, 2);
+            wait("tracks", || m.error().is_none() && m.tracks.len() == 2);
+            wait("second track", || m.get(c"current-tracks/audio/id").as_deref() == Some("2"));
+            // the side is for one-track files only
+            assert_eq!((m.track, m.side), (2, Side::Both));
+            m.set_track(1);
+            wait("first track", || m.get(c"current-tracks/audio/id").as_deref() == Some("1"));
+            std::fs::remove_file(mka).unwrap();
+        }
 
         let mut bad = Media::open("/nonexistent.mp3", None, 0.0).unwrap();
         wait("error", || bad.error().is_some());

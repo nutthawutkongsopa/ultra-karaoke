@@ -199,6 +199,21 @@ const EN: &[(&str, &str)] = &[
     ("ค่าต่ำตอบสนองได้เร็วกว่า เหมาะกับการเล่นคีย์บอร์ด หากเสียงกระตุกให้เพิ่มค่า", "Lower responds faster (e.g. for a keyboard); raise it if audio stutters"),
     ("อัตโนมัติ", "Auto"),
     ("แสดงนาฬิกาบนจอ", "Show clock on screen"),
+    ("แสดงข้อมูลเพลงตอนเล่น MP3 / วิดีโอ", "Show song info while playing MP3 / video"),
+    ("แสดงนาน", "Show for"),
+    ("จัดการรายการเพลง", "Manage songs"),
+    ("จัดการรายการเพลง…", "Manage songs…"),
+    ("ค้นหาด้วยรหัส ชื่อเพลง หรือศิลปิน", "Search by code, title or artist"),
+    ("เลือกทั้งหมดในรายการ", "Select everything listed"),
+    ("ชนิด", "Type"),
+    ("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน และคีย์ หรือติ๊กหลายเพลงเพื่อลบพร้อมกัน", "Click a song to edit its title, artist and key, or tick several to delete them together"),
+    ("ลบเพลงที่เลือก", "Delete selected"),
+    ("ลบเพลงที่เลือกออกจากคลังหรือไม่", "Remove the selected songs from the library?"),
+    ("บันทึกแล้ว", "Saved"),
+    ("บันทึกไม่สำเร็จ", "Could not save"),
+    ("แทร็กเสียง", "Audio track"),
+    ("แทร็ก", "track"),
+    ("แสดงข้อความบนหน้าจอรอเพลง", "Show the text on the waiting screen"),
     ("เก็บเพลงที่เล่นแล้วไว้ในคิว", "Keep played songs in the queue"),
     ("เพลงที่เล่นแล้วจะแสดงเป็นสีจางเหนือรายการคิว เลือกเพลงแล้วกด Enter เพื่อเล่นซ้ำ", "Played songs show dimmed above the queue; select one and press Enter to play it again"),
     ("อัปเดต", "Updates"),
@@ -323,7 +338,8 @@ const EN: &[(&str, &str)] = &[
     ("เปลี่ยนโหมดค้นหา", "Change search mode"),
     ("เพิ่มเพลงเข้าคิว", "Add song to queue"),
     ("เปิดคิวเพลง", "Open the queue"),
-    ("Delete ตอนค้นหา", "Delete while searching"),
+    ("Ctrl + Delete ตอนค้นหา", "Ctrl + Delete while searching"),
+    ("เริ่มเพลงใหม่", "Restart the song"),
     ("ลบเพลงออกจากคลัง", "Remove song from library"),
     ("ขึ้นคีย์ / ลงคีย์", "Key up / down"),
     ("รายละเอียดเพลง (ในคิวตอนเมดเลย์ = ตัดช่วง)", "Song details (in the queue during a medley: edit cut)"),
@@ -437,7 +453,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];
