@@ -96,6 +96,8 @@ pub struct App {
     overlay_until: f64,
     toast: Option<(String, f64)>,
     detail_until: f64,
+    /// Transport buttons are on screen (they stay while the mouse rests on them).
+    controls_up: bool,
     now: Option<Now>,
     player: Option<Arc<Mutex<Player>>>,
     /// The playing MP3 / video song; `None` while a MIDI song (or nothing) is on.
@@ -369,6 +371,7 @@ impl App {
             overlay_until: 0.0,
             toast: None,
             detail_until: 0.0,
+            controls_up: false,
             now: None,
             player: None,
             media: None,
@@ -532,10 +535,11 @@ impl App {
                         (a * bar, b * bar, (self.prefs.medley_bpm / l.midi.initial_bpm).clamp(0.5, 2.0))
                     });
                     let vocal_ch = l.vocal_ch;
-                    // the song's own mixer profile, else the default one (before load, so it seeks with it)
+                    // the song's own mixer profile, else the default one (before load, so it seeks with it);
+                    // synth_keep leaves the current one
                     let profile = library::song_profile(&self.db, &song.path);
                     let want = self.prefs.engine.profiles.iter().position(|p| p.name == profile).unwrap_or(0);
-                    if want != self.prefs.engine.profile {
+                    if !self.prefs.synth_keep && want != self.prefs.engine.profile {
                         let mut cfg = self.prefs.engine.clone();
                         cfg.set_profile(want);
                         let dev = self.prefs.audio_device.clone();
@@ -1487,8 +1491,9 @@ impl App {
             }
         }
 
-        // title card: on Space, or (MIDI) before the first lyric
-        if asked || !is_media && tick < first.saturating_sub(ppq) {
+        // title card: on Space, or at the start for the info time (less when the first lyric comes sooner)
+        let intro = played < self.prefs.info_secs && tick < first.saturating_sub(ppq);
+        if asked || intro {
             let w = rect.width() * 0.8;
             let c = rect.center() - Vec2::new(0.0, rect.height() * 0.15);
             let tt = self.text_tex(&ctx, "title".into(), &song.title, 72.0, w);
@@ -1587,8 +1592,10 @@ impl App {
         };
         let has_song = self.now.is_some();
         let zone = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 80.0), rect.max);
-        // buttons and volume come up on Space only, never on mouse movement
-        let controls = now < self.detail_until && self.detail_until.is_finite();
+        // buttons and volume come up on Space only; the mouse resting on them (or dragging) keeps them up
+        let held = ui.ctx().input(|i| i.pointer.any_down() || i.pointer.hover_pos().is_some_and(|p| zone.contains(p)));
+        let controls = now < self.detail_until && self.detail_until.is_finite() || self.controls_up && held;
+        self.controls_up = controls;
         let row_y = rect.bottom() - 30.0;
 
         let mut x = rect.left() + 24.0;
@@ -1942,7 +1949,7 @@ impl eframe::App for App {
         {
             let mut cfg = self.prefs.engine.clone();
             let mut close = false;
-            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top };
+            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep };
             let icons = &mut self.icons;
             let mut song = self.now.as_ref().map(|n| n.profile.clone());
             let song_before = song.clone();
@@ -1977,8 +1984,8 @@ impl eframe::App for App {
                 library::set_song_profile(&self.db, &n.song.path, &sp);
                 n.profile = sp;
             }
-            if (win.separate, win.on_top) != (self.prefs.synth_separate, self.prefs.synth_on_top) {
-                (self.prefs.synth_separate, self.prefs.synth_on_top) = (win.separate, win.on_top);
+            if (win.separate, win.on_top, win.keep) != (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) {
+                (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) = (win.separate, win.on_top, win.keep);
                 self.prefs.save(&self.db);
             }
             if close {

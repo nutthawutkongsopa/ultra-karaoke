@@ -541,12 +541,11 @@ impl App {
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_welcome, t("แสดงข้อความบนหน้าจอรอเพลง"));
         ui.checkbox(&mut self.prefs.show_info, t("แสดงข้อมูลเพลงมุมซ้ายบนตอนเริ่มเพลง"));
-        if self.prefs.show_info {
-            ui.horizontal(|ui| {
-                ui.label(t("แสดงนาน"));
-                ui.add(egui::Slider::new(&mut self.prefs.info_secs, 3.0..=60.0).integer().suffix(t(" วินาที")));
-            });
-        }
+        // also the length of the title card in the middle, so it stays when the top-left info is off
+        ui.horizontal(|ui| {
+            ui.label(t("เวลาที่ใช้แสดงข้อมูลเพลง"));
+            ui.add(egui::Slider::new(&mut self.prefs.info_secs, 3.0..=60.0).integer().suffix(t(" วินาที")));
+        });
         ui.checkbox(&mut self.prefs.show_progress, t("แสดงแถบความคืบหน้าด้านล่าง (Ctrl+B)"));
         ui.checkbox(&mut self.prefs.show_vu, t("แสดง VU meter บนจอ"));
         if self.prefs.show_vu {

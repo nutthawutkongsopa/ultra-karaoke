@@ -42,6 +42,7 @@ const KEYS: &[(&str, &str)] = &[
     ("lock_melody", "GM program 0-127 forced on the melody (\"\" = off)"),
     ("lock_snare", "snare note 0-127 forced (\"\" = off)"),
     ("synth_separate", "1/0: synth mixer in its own window"),
+    ("synth_keep", "1/0: keep the current mixer profile when the song changes"),
     ("synth_on_top", "1/0: synth mixer window always on top"),
 ];
 

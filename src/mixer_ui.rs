@@ -320,6 +320,8 @@ pub struct SynthWin {
     pub separate: bool,
     /// Keep the own window above other windows.
     pub on_top: bool,
+    /// Keep the current profile when the song changes.
+    pub keep: bool,
 }
 
 /// Mixer: switch profile (options menu on the right), tie the playing song to one.
@@ -350,6 +352,10 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                         ui.close();
                     }
                 }
+                ui.separator();
+                ui.label(t("เมื่อเปลี่ยนเพลง"));
+                ui.radio_value(&mut win.keep, false, t("เลือกโปรไฟล์ตามเพลง"));
+                ui.radio_value(&mut win.keep, true, t("ค้างโปรไฟล์ปัจจุบันไว้"));
                 ui.separator();
                 if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
                     for g in &mut cfg.groups {

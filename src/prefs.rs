@@ -52,6 +52,8 @@ pub struct Prefs {
     pub update_hours: u32,
     /// Synth mixer in its own OS window (else a window inside the stage).
     pub synth_separate: bool,
+    /// A new song leaves the mixer profile as it is, instead of switching to the song's own.
+    pub synth_keep: bool,
     /// Keep the separate synth-mixer window above other windows.
     pub synth_on_top: bool,
 }
@@ -86,6 +88,7 @@ impl Default for Prefs {
             keep_played: false,
             update_hours: 0,
             synth_separate: true,
+            synth_keep: false,
             synth_on_top: false,
         }
     }
@@ -147,6 +150,7 @@ impl Prefs {
             keep_played: flag("keep_played", d.keep_played),
             update_hours: num("update_hours", 0.0).clamp(0.0, 720.0) as u32,
             synth_separate: flag("synth_separate", d.synth_separate),
+            synth_keep: flag("synth_keep", d.synth_keep),
             synth_on_top: flag("synth_on_top", d.synth_on_top),
         }
     }
@@ -187,6 +191,7 @@ impl Prefs {
             ("keep_played", b(self.keep_played).to_string()),
             ("update_hours", self.update_hours.to_string()),
             ("synth_separate", b(self.synth_separate).to_string()),
+            ("synth_keep", b(self.synth_keep).to_string()),
             ("synth_on_top", b(self.synth_on_top).to_string()),
             ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
@@ -224,6 +229,7 @@ mod tests {
         p.show_info = false;
         p.info_secs = 20.0;
         p.synth_separate = false;
+        p.synth_keep = true;
         p.synth_on_top = true;
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());
