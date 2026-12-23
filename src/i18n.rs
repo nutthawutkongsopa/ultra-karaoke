@@ -199,8 +199,11 @@ const EN: &[(&str, &str)] = &[
     ("ค่าต่ำตอบสนองได้เร็วกว่า เหมาะกับการเล่นคีย์บอร์ด หากเสียงกระตุกให้เพิ่มค่า", "Lower responds faster (e.g. for a keyboard); raise it if audio stutters"),
     ("อัตโนมัติ", "Auto"),
     ("แสดงนาฬิกาบนจอ", "Show clock on screen"),
-    ("แสดงข้อมูลเพลงตอนเล่น MP3 / วิดีโอ", "Show song info while playing MP3 / video"),
+    ("แสดงข้อมูลเพลงมุมซ้ายบนตอนเริ่มเพลง", "Show song info (top left) when a song starts"),
     ("แสดงนาน", "Show for"),
+    ("แสดงแถบความคืบหน้าด้านล่าง (Ctrl+B)", "Show the progress bar at the bottom (Ctrl+B)"),
+    ("แถบความคืบหน้า", "Progress bar"),
+    ("แสดง/ซ่อนแถบความคืบหน้า", "Show / hide the progress bar"),
     ("จัดการรายการเพลง", "Manage songs"),
     ("จัดการรายการเพลง…", "Manage songs…"),
     ("ค้นหาด้วยรหัส ชื่อเพลง หรือศิลปิน", "Search by code, title or artist"),
@@ -342,7 +345,7 @@ const EN: &[(&str, &str)] = &[
     ("เริ่มเพลงใหม่", "Restart the song"),
     ("ลบเพลงออกจากคลัง", "Remove song from library"),
     ("ขึ้นคีย์ / ลงคีย์", "Key up / down"),
-    ("รายละเอียดเพลง (ในคิวตอนเมดเลย์ = ตัดช่วง)", "Song details (in the queue during a medley: edit cut)"),
+    ("รายละเอียดเพลง + ปุ่มควบคุม (ในคิวตอนเมดเลย์ = ตัดช่วง)", "Song details + controls (in the queue during a medley: edit cut)"),
     ("โหมดเมดเลย์", "Medley mode"),
     ("เล่น / พัก / หยุด", "Play / pause / stop"),
     ("เพลงก่อนหน้า / เพลงถัดไป", "Previous / next song"),
@@ -436,10 +439,10 @@ const EN: &[(&str, &str)] = &[
     ("ชื่อเพลง", "Title"),
     ("ศิลปิน", "Artist"),
     ("ปุ่มลัด: พิมพ์เพื่อค้นหา · ←→ รายชื่อเพลง · ↑↓ คิวเพลง · Ins/Del คีย์ · Ctrl+↑↓ ระดับเสียง · Ctrl+←→ เทมโป · \
-      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F3 เอฟเฟกต์ · F4 เมดเลย์ · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
+      * เสียงร้องนำ · Space รายละเอียดเพลง · F2 มิกเซอร์ · F3 เอฟเฟกต์ · F4 เมดเลย์ · Ctrl+B แถบความคืบหน้า · F5 เล่น · F6 พัก · F7 หยุด · F8 เพลงก่อน · F9 เพลงถัดไป · \
       F11 เต็มจอ · Ctrl+M K J H L U I O P กลอง",
      "Shortcuts: type to search · ←→ browse · ↑↓ queue · Ins/Del key · Ctrl+↑↓ volume · Ctrl+←→ tempo · \
-      * guide vocal · Space song info · F2 mixer · F3 effects · F4 medley · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
+      * guide vocal · Space song info · F2 mixer · F3 effects · F4 medley · Ctrl+B progress bar · F5 play · F6 pause · F7 stop · F8 previous · F9 next · \
       F11 fullscreen · Ctrl+M K J H L U I O P drums"),
 ];
 

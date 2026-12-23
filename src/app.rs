@@ -924,6 +924,12 @@ impl App {
             (Key::F2, _) => self.mixer_open = !self.mixer_open,
             (Key::F10, _) => self.synth_open = !self.synth_open,
             (Key::F3, _) => self.fx_open = !self.fx_open,
+            (Key::B, _) if ctrl => {
+                self.prefs.show_progress = !self.prefs.show_progress;
+                self.prefs.save(&self.db);
+                let state = if self.prefs.show_progress { t("เปิด") } else { t("ปิด") };
+                self.toast(now, format!("{}: {state}", t("แถบความคืบหน้า")));
+            }
             (Key::F4, _) => {
                 self.medley = !self.medley;
                 let msg = if self.medley {
@@ -1454,29 +1460,35 @@ impl App {
             return;
         };
         let (song, lines, first) = (now.song.clone(), now.lines.clone(), now.lines.first().map_or(u32::MAX, Line::start));
-        // MP3 / video show the song info only at the start (Settings), or on Space
+        // the song info shows only at the start (Settings), or on Space
         let asked = now_t < self.detail_until && self.detail_until.is_finite();
-        let info = !is_media || self.prefs.show_info && (tick as f64) < self.prefs.info_secs * f64::from(media::PPQ * 2);
+        let played = if is_media {
+            f64::from(tick) / f64::from(media::PPQ * 2)
+        } else {
+            let start = now.start; // a medley cut starts mid-song
+            self.with_player(|p| p.secs_since(start)).unwrap_or(0.0)
+        };
+        let info = self.prefs.show_info && played < self.prefs.info_secs;
 
         // song header (top-left) + rhythm (bpm, signature, bar, beat dots)
         if info || asked {
-        painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
-            FontId::proportional(26.0), Color32::WHITE);
-        painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
-            format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
-            FontId::proportional(18.0), Color32::from_gray(190));
-        }
-        if !is_media {
-            let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
-            let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
-            for i in 0..sig.0.min(12) {
-                let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
-                painter.circle_filled(Pos2::new(rg.right() + 18.0 + i as f32 * 16.0, rg.center().y), 5.0, c);
+            painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
+                FontId::proportional(26.0), Color32::WHITE);
+            painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
+                format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
+                FontId::proportional(18.0), Color32::from_gray(190));
+            if !is_media {
+                let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
+                let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
+                for i in 0..sig.0.min(12) {
+                    let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
+                    painter.circle_filled(Pos2::new(rg.right() + 18.0 + i as f32 * 16.0, rg.center().y), 5.0, c);
+                }
             }
         }
 
-        // title card: before the first lyric, or on Space (MP3 / video only have the header above)
-        if !is_media && (tick < first.saturating_sub(ppq) || asked) {
+        // title card: on Space, or (MIDI) before the first lyric
+        if asked || !is_media && tick < first.saturating_sub(ppq) {
             let w = rect.width() * 0.8;
             let c = rect.center() - Vec2::new(0.0, rect.height() * 0.15);
             let tt = self.text_tex(&ctx, "title".into(), &song.title, 72.0, w);
@@ -1484,8 +1496,10 @@ impl App {
             painter.image(id, Rect::from_center_size(c, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
                 format!("{}   ·   {} {}", song.artist, t("คีย์"), key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
+            // media has no tempo or time signature
+            let rhythm = if is_media { String::new() } else { format!("♩ {bpm:.0}   ·   {}/{}   ·   ", sig.0, sig.1) };
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 62.0), Align2::CENTER_CENTER,
-                format!("{} {}   ·   {}   ·   ♩ {bpm:.0}   ·   {}/{}   ·   {}", t("รหัส"), song.code, song.kind, sig.0, sig.1, mmss(duration)),
+                format!("{} {}   ·   {}   ·   {rhythm}{}", t("รหัส"), song.code, song.kind, mmss(duration)),
                 FontId::proportional(18.0), Color32::from_gray(200));
         }
         if tick >= first && self.detail_until.is_infinite() {
@@ -1572,9 +1586,9 @@ impl App {
                 .unwrap_or((0.0, 0.0, 1, None, false)),
         };
         let has_song = self.now.is_some();
-        let pointer = ui.ctx().input(|i| (i.pointer.hover_pos(), i.pointer.time_since_last_movement()));
         let zone = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 80.0), rect.max);
-        let controls = pointer.1 < 3.0 || pointer.0.is_some_and(|p| zone.contains(p));
+        // buttons and volume come up on Space only, never on mouse movement
+        let controls = now < self.detail_until && self.detail_until.is_finite();
         let row_y = rect.bottom() - 30.0;
 
         let mut x = rect.left() + 24.0;
@@ -1621,7 +1635,8 @@ impl App {
                 self.apply_volume();
             }
         }
-        if !has_song {
+        // hidden by Ctrl+B / Settings; Space still brings it up with the buttons, to seek
+        if !has_song || !(self.prefs.show_progress || controls) {
             return;
         }
         // seek bar + time; in a medley the bar shows the cut
@@ -1648,7 +1663,6 @@ impl App {
                 }
             }
         }
-        let _ = now;
     }
 
     fn draw_overlays(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {

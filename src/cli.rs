@@ -25,6 +25,7 @@ const KEYS: &[(&str, &str)] = &[
     ("second_screen", "1/0: show lyrics on a second screen"),
     ("show_clock", "1/0: show the clock"),
     ("show_vu", "1/0: show the VU meter"),
+    ("show_progress", "1/0: show the progress bar at the bottom"),
     ("vu_hold", "VU peak hold in seconds, 0-10"),
     ("bg_path", "background image file or folder (\"\" = none)"),
     ("bg_secs", "seconds per background image, 3-600"),

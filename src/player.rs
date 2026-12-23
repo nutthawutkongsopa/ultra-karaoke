@@ -368,6 +368,11 @@ impl Player {
         self.midi.as_ref().map_or(0, |m| m.end_tick)
     }
 
+    /// Song-time seconds played since `start` (a medley cut's first tick).
+    pub fn secs_since(&self, start: u32) -> f64 {
+        self.elapsed - self.midi.as_ref().map_or(0.0, |m| m.secs_at(start))
+    }
+
     pub fn duration(&self) -> f64 {
         self.midi.as_ref().map_or(0.0, |m| m.duration)
     }

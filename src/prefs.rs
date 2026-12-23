@@ -26,6 +26,8 @@ pub struct Prefs {
     pub style: Style,
     pub locks: Locks,
     pub show_vu: bool,
+    /// Seek bar and time along the bottom of the stage.
+    pub show_progress: bool,
     /// Seconds the VU peak marker holds.
     pub vu_hold: f64,
     /// Buses, FX, SoundFont map and MIDI out (JSON in the settings table).
@@ -70,6 +72,7 @@ impl Default for Prefs {
             style: Style::default(),
             locks: Locks::default(),
             show_vu: true,
+            show_progress: true,
             vu_hold: 1.5,
             engine: EngineCfg::default(),
             audio_device: String::new(),
@@ -130,6 +133,7 @@ impl Prefs {
             },
             locks: Locks { bass: patch("lock_bass"), drums: patch("lock_drums"), melody: patch("lock_melody"), snare: patch("lock_snare") },
             show_vu: flag("show_vu", d.show_vu),
+            show_progress: flag("show_progress", d.show_progress),
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
             engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
             audio_device: g("audio_device"),
@@ -169,6 +173,7 @@ impl Prefs {
             ("lock_drums", self.locks.drums.map_or(String::new(), |p| p.to_string())),
             ("lock_melody", self.locks.melody.map_or(String::new(), |p| p.to_string())),
             ("show_vu", b(self.show_vu).to_string()),
+            ("show_progress", b(self.show_progress).to_string()),
             ("vu_hold", self.vu_hold.to_string()),
             ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
@@ -214,6 +219,7 @@ mod tests {
         p.lyric_align = 2;
         p.update_hours = 24;
         p.show_vu = false;
+        p.show_progress = false;
         p.show_welcome = false;
         p.show_info = false;
         p.info_secs = 20.0;
