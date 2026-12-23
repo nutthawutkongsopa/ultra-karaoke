@@ -14,7 +14,7 @@ pub enum Kind {
 impl Kind {
     pub fn of(path: &Path) -> Option<Kind> {
         let ext = path.extension()?.to_string_lossy().to_lowercase();
-        if matches!(ext.as_str(), "mid" | "midi" | "kar") {
+        if matches!(ext.as_str(), "mid" | "midi" | "kar" | "emk") {
             Some(Kind::Midi)
         } else if crate::media::AUDIO_EXTS.contains(&ext.as_str()) || ext == "wav" {
             Some(Kind::Audio)
@@ -101,16 +101,40 @@ pub fn set_start(words: &mut [Word], i: usize, secs: f64) {
     }
 }
 
-/// Tap mode: word `i` starts now. Later words still holding earlier times move out of its way.
+/// Move a word's end, between its own start and the next word's.
+pub fn set_end(words: &mut [Word], i: usize, secs: f64) {
+    let start = words[i].start;
+    let high = words.get(i + 1).map(|w| w.start).filter(|&s| s >= 0.0).unwrap_or(f64::MAX);
+    words[i].end = secs.clamp((start + 0.05).min(high.max(start)), high.max(start));
+}
+
+/// Stretch each picked word's end to where the next word starts; words without both times are
+/// skipped. Returns how many changed.
+pub fn join_next(words: &mut [Word], picked: &[usize]) -> usize {
+    let mut changed = 0;
+    for &i in picked {
+        let Some(next) = words.get(i + 1).map(|w| w.start).filter(|&s| s >= 0.0) else { continue };
+        if let Some(w) = words.get_mut(i).filter(|w| w.start >= 0.0 && w.end != next) {
+            w.end = next.max(w.start);
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// Tap mode: the word a tap at `now` records. Words already timed are left alone, so it is the first
+/// untimed word of the gap that `now` falls in; `None` inside a recorded stretch.
+pub fn next_tap(words: &[Word], now: f64) -> Option<usize> {
+    (0..words.len()).find(|&i| {
+        words[i].start < 0.0
+            && (i == 0 || (words[i - 1].start >= 0.0 && words[i - 1].start < now))
+            && words[i..].iter().find(|w| w.start >= 0.0).is_none_or(|w| now < w.start)
+    })
+}
+
+/// Tap mode: word `i` starts now.
 /// `held`: the word before was the last one tapped, so it lasted right up to this tap.
 pub fn tap(words: &mut [Word], i: usize, now: f64, held: bool) {
-    for (k, w) in words.iter_mut().enumerate().skip(i + 1) {
-        let at = now + 0.4 * (k - i) as f64;
-        if w.start < 0.0 || w.start >= at {
-            break;
-        }
-        (w.start, w.end) = (at, w.end.max(at + 0.4));
-    }
     set_start(words, i, now);
     let next = words.get(i + 1).map(|w| w.start).filter(|&s| s >= 0.0).unwrap_or(f64::MAX);
     words[i].end = words[i].end.max(now + 0.4).min(next.max(words[i].start));
@@ -373,16 +397,42 @@ mod tests {
     }
 
     #[test]
-    fn tapping_past_old_times() {
-        let (_, mut w) = timed("a b c d", &[(1.0, 1.5), (1.5, 2.0), (2.0, 2.5), (9.0, 9.5)]);
-        tap(&mut w, 0, 5.0, false);
-        assert_eq!(w.iter().map(|w| w.start).collect::<Vec<_>>(), [5.0, 5.4, 5.8, 9.0]);
-        assert!(w.windows(2).all(|p| p[0].start <= p[0].end && p[0].end <= p[1].start + 1e-9));
-        let (_, mut w) = words_of("a b");
-        tap(&mut w, 0, 2.0, false);
-        assert_eq!((w[0].start, w[0].end, w[1].start), (2.0, 2.4, -1.0));
-        tap(&mut w, 1, 7.0, true); // held all the way to the next tap
-        assert_eq!((w[0].end, w[1].start), (7.0, 7.0));
+    fn end_stays_between_its_start_and_the_next_word() {
+        let (_, mut w) = timed("a b", &[(1.0, 2.0), (3.0, 4.0)]);
+        set_end(&mut w, 0, 2.5);
+        assert_eq!(w[0].end, 2.5);
+        set_end(&mut w, 0, 9.0);
+        assert_eq!(w[0].end, 3.0);
+        set_end(&mut w, 0, 0.0);
+        assert_eq!(w[0].end, 1.05);
+        set_end(&mut w, 1, 9.0);
+        assert_eq!(w[1].end, 9.0);
+    }
+
+    #[test]
+    fn joining_picked_words_to_the_next() {
+        let (_, mut w) = timed("a b c", &[(1.0, 1.5), (3.0, 3.5), (5.0, 5.5)]);
+        assert_eq!(join_next(&mut w, &[0, 1, 2, 9]), 2);
+        assert_eq!(w.iter().map(|w| w.end).collect::<Vec<_>>(), [3.0, 5.0, 5.5]);
+        w[1].start = -1.0;
+        w[0].end = 2.0;
+        assert_eq!(join_next(&mut w, &[0, 1]), 0);
+    }
+
+    #[test]
+    fn tapping_fills_gaps_only() {
+        let w = |start: f64| Word { text: "a".into(), line: 0, start, end: if start < 0.0 { -1.0 } else { start + 0.5 } };
+        // two gaps: word 1, and words 3..5
+        let mut words = vec![w(1.0), w(-1.0), w(5.0), w(-1.0), w(-1.0)];
+        assert_eq!(next_tap(&words, 0.5), None); // before the first recorded word
+        assert_eq!(next_tap(&words, 3.0), Some(1));
+        assert_eq!(next_tap(&words, 5.2), Some(3));
+        tap(&mut words, 3, 7.0, false);
+        assert_eq!(next_tap(&words, 6.0), None); // behind what was just recorded
+        assert_eq!(next_tap(&words, 8.0), Some(4));
+        tap(&mut words, 4, 8.0, true);
+        assert_eq!((words[3].end, words[2].start), (8.0, 5.0));
+        assert_eq!(next_tap(&[w(-1.0)], 0.0), Some(0));
     }
 
     #[test]

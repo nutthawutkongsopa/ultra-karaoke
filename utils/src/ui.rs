@@ -1,11 +1,14 @@
 //! The window: pick a song, remove vocals, type lyrics, time them, save for Ultra Karaoke.
 
 use crate::lyrics::{self, Renderer, Style};
+use crate::library;
 use crate::media::Media;
 use crate::models::{self, Progress};
+use crate::workfile::{self, Work};
 use crate::project::{self, Info, Kind, Word};
 use crate::{align, audio, data_dir, separate, theme, video, words};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,9 +47,37 @@ enum Ask {
     Open(PathBuf),
     Close,
     Align,
-    Save,
+    /// Overwrite files of an export.
+    Save(Dest),
     /// A model has to be fetched before this can run.
     Download(fn(&mut App)),
+}
+
+const BROWSE_LIMIT: usize = 200;
+
+/// Where an export goes.
+#[derive(Clone)]
+enum Dest {
+    /// The player's folder layout under the root, and into its library.
+    Library,
+    /// Song, `.lyr` and `.cur` side by side in a folder.
+    Files(PathBuf),
+}
+
+/// Shift+click marks everything from `sel` to `i`, Ctrl+click adds or removes `i`.
+fn mark(marked: &mut BTreeSet<usize>, sel: usize, i: usize, shift: bool) {
+    if shift {
+        marked.clear();
+        marked.extend(sel.min(i)..=sel.max(i));
+        return;
+    }
+    // the word already selected is part of what Ctrl+click builds on
+    if marked.is_empty() {
+        marked.insert(sel);
+    }
+    if !marked.remove(&i) {
+        marked.insert(i);
+    }
 }
 
 struct Export {
@@ -55,8 +86,24 @@ struct Export {
     image: Option<PathBuf>,
 }
 
+/// The "open from the library" window.
+struct Browse {
+    db: rusqlite::Connection,
+    query: String,
+    found: Vec<library::Song>,
+}
+
 struct App {
     ctx: egui::Context,
+    browse: Option<Browse>,
+    /// The word selected when playback was paused: the timeline stays there until another is picked.
+    rest: Option<usize>,
+    /// Words picked together (Shift / Ctrl+click), to clear their timing.
+    marked: BTreeSet<usize>,
+    /// The file that was opened (`input` is what was unpacked from it, for an EMK).
+    source: PathBuf,
+    /// The `.ukproj` this work is saved in.
+    project_file: Option<PathBuf>,
     input: Option<(PathBuf, Kind)>,
     midi: Option<project::Midi>,
     channel: usize,
@@ -65,6 +112,8 @@ struct App {
     root: String,
     soundfont: String,
     model: separate::Model,
+    /// Take the backing vocals out too, not only the lead.
+    cut_chorus: bool,
     /// The download question was just answered with yes.
     agreed: bool,
     /// Instrumental and vocal files of the current song.
@@ -172,6 +221,11 @@ impl App {
         let (tx, rx) = channel();
         App {
             ctx: cc.egui_ctx.clone(),
+            browse: None,
+            rest: None,
+            marked: BTreeSet::new(),
+            source: PathBuf::new(),
+            project_file: None,
             input: None,
             midi: None,
             channel: 8,
@@ -180,6 +234,7 @@ impl App {
             root: get("root").unwrap_or_else(|| data_dir().to_string_lossy().into_owned()),
             soundfont: get("soundfont").unwrap_or_default(),
             model: separate::Model::Fast,
+            cut_chorus: true,
             agreed: false,
             stems: None,
             separated: false,
@@ -250,6 +305,7 @@ impl App {
     fn undo(&mut self) {
         let Some((text, words)) = self.undo.pop() else { return };
         self.held = None;
+        self.marked.clear();
         self.lines = project::words_of(&text).0;
         (self.text, self.words) = (text, words);
         self.sel = self.sel.min(self.words.len().saturating_sub(1));
@@ -295,9 +351,29 @@ impl App {
     }
 
     fn load(&mut self, path: PathBuf) {
+        if !workfile::is(&path) {
+            return self.load_song(path, None);
+        }
+        match workfile::read(&path) {
+            Ok(work) => self.load_song(work.source.clone(), Some((path, work))),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn load_song(&mut self, path: PathBuf, saved_work: Option<(PathBuf, Work)>) {
         let Some(kind) = Kind::of(&path) else { return self.fail("ชนิดไฟล์นี้ยังไม่รองรับ") };
+        // an EMK is a MIDI song, its lyrics and timing in one file: unpacked, the rest is the same as NCN
+        let emk = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("emk")) {
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| crate::emk::decode(&b)) {
+                Ok(e) if !matches!(e.info("TYPE"), "" | "MIDI") => return self.fail(format!("EMK ชนิด {} ยังไม่รองรับ (เฉพาะ MIDI)", e.info("TYPE"))),
+                Ok(e) => Some(e),
+                Err(e) => return self.fail(e),
+            }
+        } else {
+            None
+        };
         let midi = match kind {
-            Kind::Midi => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| project::Midi::parse(&b)) {
+            Kind::Midi => match emk.as_ref().map_or_else(|| std::fs::read(&path).map_err(|e| e.to_string()), |e| Ok(e.midi.clone())).and_then(|b| project::Midi::parse(&b)) {
                 Ok(m) => Some(m),
                 Err(e) => return self.fail(e),
             },
@@ -310,10 +386,39 @@ impl App {
         (self.text, self.tap, self.track, self.sel, self.intro) = (String::new(), false, Track::Original, 0, false);
         self.lines.clear();
         self.words.clear();
+        self.marked.clear();
         self.undo.clear();
         self.solo = None;
         self.code = stem.clone();
-        self.info = Info { title: stem, artist: String::new(), key: String::new() };
+        self.info = Info { title: stem.clone(), artist: String::new(), key: String::new() };
+        let opened = path.clone();
+        let path = match &emk {
+            Some(e) => {
+                if !e.info("TITLE").is_empty() {
+                    self.info = Info { title: e.info("TITLE").into(), artist: e.info("ARTIST").into(), key: e.info("KEY").into() };
+                }
+                if let Ok(ch @ 1..=16) = e.info("VOCAL_CHANNEL").parse::<usize>() {
+                    self.channel = ch - 1;
+                }
+                let mid = temp_dir().join(format!("{stem}.mid"));
+                let written = std::fs::create_dir_all(temp_dir())
+                    .and_then(|()| std::fs::write(&mid, &e.midi))
+                    .and_then(|()| std::fs::write(mid.with_extension("lyr"), &e.lyric))
+                    .and_then(|()| std::fs::write(mid.with_extension("cur"), &e.cursor));
+                if let Err(e) = written {
+                    return self.fail(e.to_string());
+                }
+                mid
+            }
+            None => path,
+        };
+        // a library song keeps its names and is saved back into its own library
+        if let Some(song) = library::open(&data_dir().join("library.db")).ok().and_then(|db| library::find(&db, &opened)) {
+            self.info = Info { title: song.title, artist: song.artist, key: song.key };
+            if let Some(root) = library::root_of(&opened) {
+                self.root = root.to_string_lossy().into_owned();
+            }
+        }
         if let Some(v) = project::companion(&path, "Vocal", &crate::media::AUDIO_EXTS) {
             self.stems = Some((path.clone(), v));
         }
@@ -322,10 +427,14 @@ impl App {
         };
         let existing = beside("Lyrics", "lyr").zip(beside("Cursor", "cur"));
         self.input = Some((path.clone(), kind));
-        self.say(format!("เปิด {}", path.display()));
+        self.say(format!("เปิด {}", opened.display()));
         self.saved = self.doc();
         if kind != Kind::Midi {
             self.load_player(false);
+        }
+        (self.source, self.project_file) = (opened, None);
+        if let Some((file, work)) = saved_work {
+            return self.restore(file, work);
         }
         if let Some((lyr, cur)) = existing {
             let midi_path = (kind == Kind::Midi).then_some(path);
@@ -342,6 +451,69 @@ impl App {
                     app.say("โหลดเนื้อเพลงและจังหวะเดิมแล้ว");
                 }))
             });
+        }
+    }
+
+    /// Put a project's work back on its freshly opened song.
+    fn restore(&mut self, file: PathBuf, work: Work) {
+        if work.separated {
+            let from = workfile::tracks(&file);
+            let to = (temp_dir().join("instrumental.mp3"), temp_dir().join("vocals.mp3"));
+            let copied = std::fs::create_dir_all(temp_dir()).and_then(|()| std::fs::copy(&from.0, &to.0)).and_then(|_| std::fs::copy(&from.1, &to.1));
+            match copied {
+                Ok(_) => (self.stems, self.separated) = (Some(to), true),
+                Err(e) => return self.fail(format!("ไม่พบแทร็กที่แยกไว้ของโปรเจกต์: {e}")),
+            }
+        }
+        (self.root, self.code, self.channel) = (work.root, work.code, work.channel.min(15));
+        self.info = Info { title: work.title, artist: work.artist, key: work.key };
+        let (lines, mut words) = project::words_of(&work.text);
+        for (w, (start, end)) in words.iter_mut().zip(work.times) {
+            (w.start, w.end) = (start, end);
+        }
+        (self.text, self.lines, self.words) = (work.text, lines, words);
+        self.say(format!("เปิดโปรเจกต์ {}", file.display()));
+        self.project_file = Some(file);
+        self.saved = self.doc();
+        if self.separated {
+            self.load_player(false);
+        }
+    }
+
+    /// Ctrl+S: write the work, finished or not, into its project file (asked for the first time).
+    fn save_project(&mut self) {
+        if self.input.is_none() || self.job.is_some() {
+            return;
+        }
+        let file = match &self.project_file {
+            Some(f) => f.clone(),
+            None => {
+                let dir = data_dir().join("projects");
+                let _ = std::fs::create_dir_all(&dir);
+                let name = format!("{}.{}", self.code, workfile::EXT);
+                let Some(f) = rfd::FileDialog::new().set_directory(&dir).set_file_name(name).add_filter("โปรเจกต์", &[workfile::EXT]).save_file() else { return };
+                if workfile::is(&f) { f } else { f.with_added_extension(workfile::EXT) }
+            }
+        };
+        let work = Work {
+            source: self.source.clone(),
+            root: self.root.clone(),
+            code: self.code.clone(),
+            title: self.info.title.clone(),
+            artist: self.info.artist.clone(),
+            key: self.info.key.clone(),
+            text: self.text.clone(),
+            times: self.words.iter().map(|w| (w.start, w.end)).collect(),
+            channel: self.channel,
+            separated: self.separated,
+        };
+        match workfile::write(&file, &work, self.stems.as_ref().filter(|_| self.separated)) {
+            Ok(()) => {
+                self.say(format!("บันทึกโปรเจกต์แล้ว: {}", file.display()));
+                self.project_file = Some(file);
+                self.saved = self.doc();
+            }
+            Err(e) => self.fail(e),
         }
     }
 
@@ -417,6 +589,63 @@ impl App {
         }
     }
 
+    /// Put the selected word's start (or end) at `secs`.
+    fn place(&mut self, secs: f64, end: bool) {
+        let i = self.sel;
+        let Some(timed) = self.words.get(i).map(|w| w.start >= 0.0) else { return };
+        if end && !timed {
+            return self.fail("คำนี้ยังไม่มีจุดเริ่ม กด Ctrl+คลิกซ้ายวางจุดเริ่มก่อน");
+        }
+        self.remember();
+        self.marked.clear();
+        if end {
+            project::set_end(&mut self.words, i, secs);
+        } else if timed {
+            project::set_start(&mut self.words, i, secs);
+        } else {
+            project::tap(&mut self.words, i, secs, false); // an untimed word gets a length too
+        }
+        self.intro = false;
+    }
+
+    /// Space / ⏸: stop where the song is, not back at the word selected before playing.
+    fn pause(&mut self) {
+        let now = self.now();
+        self.toggle();
+        // while recording the selection is the next word to time
+        if !self.tap
+            && let Some(i) = self.words.iter().rposition(|w| w.start >= 0.0 && w.start <= now)
+        {
+            (self.sel, self.intro, self.scroll_to_sel) = (i, false, true);
+        }
+        self.rest = Some(self.sel);
+    }
+
+    /// Space while recording: time the next word at this point, leaving recorded ones as they are.
+    fn tap_now(&mut self) {
+        let (now, n) = (self.now(), self.words.len());
+        if let Some(i) = project::next_tap(&self.words, now) {
+            self.remember();
+            let held = i > 0 && self.held == Some(i - 1);
+            project::tap(&mut self.words, i, now, held);
+            (self.held, self.scroll_to_sel) = (Some(i), true);
+            self.sel = (i + 1).min(n - 1);
+            if self.words.iter().all(|w| w.start >= 0.0) {
+                self.say("คำสุดท้ายแล้ว กด Space อีกครั้งเมื่อร้องจบ");
+            }
+            return;
+        }
+        // one more tap ends the word still being sung
+        let ended = self.held.is_some();
+        self.release();
+        if self.words.iter().all(|w| w.start >= 0.0) {
+            self.tap = false;
+            self.say("เคาะครบทุกคำแล้ว");
+        } else if !ended {
+            self.say("ช่วงนี้บันทึกจังหวะแล้ว เล่นต่อถึงช่วงที่ยังว่างแล้วกด Space (ล้างจังหวะก่อนถ้าจะบันทึกใหม่)");
+        }
+    }
+
     fn toggle(&mut self) {
         if self.player.is_none() {
             return self.load_player(true);
@@ -452,6 +681,7 @@ impl App {
 
     fn set_text(&mut self, text: String) {
         self.held = None;
+        self.marked.clear();
         let (lines, mut new) = project::words_of(&text);
         project::carry_times(&self.words, &mut new);
         (self.text, self.lines, self.words) = (text, lines, new);
@@ -476,7 +706,9 @@ impl App {
             separate::Model::Fast => &models::MDX,
             separate::Model::Best => &models::MELBAND,
         };
-        if !self.may_download(&[file], App::separate) {
+        let cut_chorus = self.cut_chorus;
+        let files: &[&models::File] = if cut_chorus { &[file] } else { &[file, &models::KARA] };
+        if !self.may_download(files, App::separate) {
             return;
         }
         self.player = None; // its file may be replaced
@@ -484,7 +716,7 @@ impl App {
         self.spawn(true, move |progress| {
             progress("กำลังอ่านไฟล์เสียง", 0.0);
             let mix = separate::planar(&audio::decode(&input, 44100, 2)?);
-            let (inst, vocals) = separate::separate(model, &mix, progress)?;
+            let (inst, vocals) = separate::separate(model, &mix, cut_chorus, progress)?;
             std::fs::create_dir_all(temp_dir()).map_err(|e| e.to_string())?;
             let out = (temp_dir().join("instrumental.mp3"), temp_dir().join("vocals.mp3"));
             progress("กำลังบันทึกเสียง", 1.0);
@@ -558,7 +790,7 @@ impl App {
     }
 
     /// Write the song into `root` in the layout Ultra Karaoke reads.
-    fn save(&mut self, overwrite: bool) {
+    fn export_song(&mut self, dest: Dest, overwrite: bool) {
         let Some((input, kind)) = self.input.clone() else { return self.fail("เลือกไฟล์เพลงก่อน") };
         if !project::valid_code(&self.code) {
             return self.fail("รหัสเพลงใช้เป็นชื่อไฟล์ไม่ได้");
@@ -576,7 +808,10 @@ impl App {
             Kind::Video if self.separated && !["mp4", "mkv", "mov", "avi", "mpg", "mpeg"].contains(&ext.as_str()) => "mkv".to_string(),
             _ => ext.clone(),
         };
-        let file = |folder: &str, ext: &str| project::target(&root, kind, folder, &self.code, ext);
+        let file = |folder: &str, ext: &str| match &dest {
+            Dest::Library => project::target(&root, kind, folder, &self.code, ext),
+            Dest::Files(dir) => dir.join(format!("{}.{ext}", self.code)),
+        };
         let song = file("Song", &song_ext);
         let vocal = file("Vocal", "mp3");
         let (lyr_path, cur_path) = (file("Lyrics", "lyr"), file("Cursor", "cur"));
@@ -586,20 +821,35 @@ impl App {
             let ext = s.1.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             (s.1.clone(), file("Vocal", &ext))
         });
-        let carried = carried.filter(|(from, to)| !same(from, to));
-        let replaced: Vec<String> = [Some(&song).filter(|s| stems.is_some() || !same(&input, s)), stems.as_ref().map(|_| &vocal), carried.as_ref().map(|c| &c.1), Some(&lyr_path), Some(&cur_path)]
+        // the three files of an export have no place for the vocal track
+        let library = matches!(dest, Dest::Library);
+        let carried = carried.filter(|(from, to)| library && !same(from, to));
+        let replaced: Vec<String> = [Some(&song).filter(|s| stems.is_some() || !same(&input, s)), stems.as_ref().filter(|_| library).map(|_| &vocal), carried.as_ref().map(|c| &c.1), Some(&lyr_path), Some(&cur_path)]
             .into_iter()
             .flatten()
             .filter(|p| p.exists())
             .map(|p| p.display().to_string())
             .collect();
         if !replaced.is_empty() && !overwrite {
-            self.ask = Some((Ask::Save, "เขียนทับไฟล์เดิม?", replaced.join("\n")));
+            self.ask = Some((Ask::Save(dest), "เขียนทับไฟล์เดิม?", replaced.join("\n")));
             return;
         }
         self.player = None;
         self.save_config();
-        let overwritten = stems.is_some() && same(&input, &song);
+        let overwritten = library && stems.is_some() && same(&input, &song);
+        let entry = library::Song {
+            kind: match kind {
+                Kind::Audio => "MP3",
+                Kind::Video => "VIDEO",
+                Kind::Midi => "NCN",
+            }
+            .into(),
+            code: self.code.clone(),
+            title: self.info.title.clone(),
+            artist: self.info.artist.clone(),
+            key: self.info.key.clone(),
+            path: song.to_string_lossy().into_owned(),
+        };
         self.spawn(false, move |progress| {
             progress("กำลังบันทึก", 0.5);
             let mkdir = |p: &Path| std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| e.to_string());
@@ -618,11 +868,15 @@ impl App {
                     let part = song.with_extension(format!("part.{song_ext}"));
                     audio::replace_audio(&input, inst, &part)?;
                     std::fs::rename(&part, &song).map_err(|e| e.to_string())?;
-                    copy(voc, &vocal)?;
+                    if library {
+                        copy(voc, &vocal)?;
+                    }
                 }
                 (Some((inst, voc)), _) => {
                     copy(inst, &song)?;
-                    copy(voc, &vocal)?;
+                    if library {
+                        copy(voc, &vocal)?;
+                    }
                 }
                 (None, _) if same(&input, &song) => {}
                 (None, Kind::Audio) if ext == "wav" => {
@@ -636,24 +890,34 @@ impl App {
             }
             write(&lyr_path, &lyr)?;
             write(&cur_path, &cur)?;
+            if library {
+                library::add(&data_dir().join("library.db"), &entry)?;
+            }
             Ok(Box::new(move |app: &mut App| {
                 if overwritten {
                     (app.stems, app.separated) = (Some((song.clone(), vocal)), false);
                 }
-                app.saved = app.doc();
+                // three files leave the vocal track behind: the work still counts as unsaved
+                if library {
+                    app.saved = app.doc();
+                }
                 app.load_player(false);
-                app.say(format!("บันทึกแล้ว: {} (กดสแกนเพลงใน Ultra Karaoke)", song.display()));
+                let done = if library { "เข้าคลังแล้ว" } else { "ส่งออก 3 ไฟล์แล้ว" };
+                app.say(format!("{done}: {}", song.display()));
             }))
         });
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.job.is_some() || self.ask.is_some() || self.export.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.job.is_some() || self.ask.is_some() || self.export.is_some() || self.browse.is_some() {
             return;
         }
         let pressed = |k| ctx.input(|i| i.key_pressed(k));
         let shift = ctx.input(|i| i.modifiers.shift);
         let n = self.words.len();
+        if ctx.input(|i| i.modifiers.command) && pressed(Key::S) {
+            self.save_project();
+        }
         if ctx.input(|i| i.modifiers.command) && pressed(Key::Z) {
             self.undo();
         }
@@ -662,27 +926,16 @@ impl App {
             if self.tap && self.playing() {
                 self.intro = false;
             }
-            if self.tap && n > 0 && self.held == Some(n - 1) && self.sel == n - 1 && self.playing() {
-                // one more tap ends the last word
-                self.release();
-                self.tap = false;
-                self.say("เคาะครบทุกคำแล้ว");
-            } else if self.tap && self.sel < n && self.playing() {
-                let now = self.now();
-                self.remember();
-                let held = self.sel > 0 && self.held == Some(self.sel - 1);
-                project::tap(&mut self.words, self.sel, now, held);
-                (self.held, self.scroll_to_sel) = (Some(self.sel), true);
-                if self.sel + 1 < n {
-                    self.sel += 1;
-                } else {
-                    self.say("คำสุดท้ายแล้ว กด Space อีกครั้งเมื่อร้องจบ");
-                }
+            if self.tap && n > 0 && self.playing() {
+                self.tap_now();
+            } else if self.playing() {
+                self.pause();
             } else {
                 self.toggle();
             }
         }
         if pressed(Key::Escape) {
+            self.marked.clear();
             self.tap = false;
         }
         for (key, d) in [(Key::ArrowUp, -1isize), (Key::ArrowDown, 1)] {
@@ -720,9 +973,57 @@ impl App {
     }
 
     fn pick_song(&mut self) {
-        let all: Vec<&str> = crate::media::AUDIO_EXTS.iter().chain(&crate::media::VIDEO_EXTS).copied().chain(["wav", "mid", "midi", "kar"]).collect();
+        let all: Vec<&str> = crate::media::AUDIO_EXTS.iter().chain(&crate::media::VIDEO_EXTS).copied().chain(["wav", "mid", "midi", "kar", "emk", workfile::EXT]).collect();
         if let Some(p) = rfd::FileDialog::new().add_filter("เพลง", &all).pick_file() {
             self.open(p);
+        }
+    }
+
+    fn browse_library(&mut self) {
+        match library::open(&data_dir().join("library.db")) {
+            Ok(db) => {
+                let found = library::search(&db, "", BROWSE_LIMIT);
+                self.browse = Some(Browse { db, query: String::new(), found });
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn browse_dialog(&mut self, ctx: &egui::Context) {
+        let Some(browse) = &mut self.browse else { return };
+        let mut picked = None;
+        let modal = egui::Modal::new(egui::Id::unique("browse")).show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.heading("เปิดจากคลังเพลง");
+            let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
+            let field = ui.add(egui::TextEdit::singleline(&mut browse.query).hint_text("รหัส / ชื่อเพลง / ศิลปิน").desired_width(f32::INFINITY).layouter(&mut layout));
+            if field.changed() {
+                browse.found = library::search(&browse.db, &browse.query, BROWSE_LIMIT);
+            }
+            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                picked = browse.found.first().map(|s| s.path.clone());
+            } else if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            egui::ScrollArea::vertical().max_height(420.0).auto_shrink(false).show(ui, |ui| {
+                for s in &browse.found {
+                    let artist = if s.artist.is_empty() { "-" } else { &s.artist };
+                    if ui.selectable_label(false, format!("{}   {}   ·   {artist}   ·   {}", s.code, s.title, s.kind)).clicked() {
+                        picked = Some(s.path.clone());
+                    }
+                }
+            });
+            ui.weak(match browse.found.len() {
+                0 => "ไม่พบเพลง".to_string(),
+                BROWSE_LIMIT => format!("แสดง {BROWSE_LIMIT} เพลงแรก พิมพ์เพิ่มเพื่อกรอง"),
+                n => format!("พบ {n} เพลง"),
+            });
+        });
+        if let Some(path) = picked {
+            self.browse = None;
+            self.open(path.into());
+        } else if modal.should_close() {
+            self.browse = None;
         }
     }
 
@@ -758,7 +1059,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Ask::Align => self.auto_align(true),
-            Ask::Save => self.save(true),
+            Ask::Save(dest) => self.export_song(dest, true),
             Ask::Download(then) => {
                 self.agreed = true;
                 then(self);
@@ -885,12 +1186,22 @@ impl App {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.input.is_some() {
-                        if ui.add(egui::Button::new("บันทึกเพลง").fill(theme::ACCENT)).clicked() {
-                            self.save(false);
+                        if ui.add(egui::Button::new("บันทึกโปรเจกต์").fill(theme::ACCENT)).on_hover_text("Ctrl+S").clicked() {
+                            self.save_project();
                         }
-                        if ui.button("ส่งออกวิดีโอ…").clicked() {
-                            self.export = Some(Export { vocals: false, image: None });
-                        }
+                        ui.menu_button("ส่งออก", |ui| {
+                            if ui.button("วิดีโอ…").clicked() {
+                                self.export = Some(Export { vocals: false, image: None });
+                            }
+                            if ui.button("3 ไฟล์ (เพลง .lyr .cur)…").clicked()
+                                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                            {
+                                self.export_song(Dest::Files(dir), false);
+                            }
+                            if ui.button("เข้าคลัง").clicked() {
+                                self.export_song(Dest::Library, false);
+                            }
+                        });
                         if self.dirty() {
                             ui.colored_label(theme::GOLD, "ยังไม่ได้บันทึก");
                         }
@@ -915,6 +1226,9 @@ impl App {
             if ui.button("เปิดไฟล์เพลง…").clicked() {
                 self.pick_song();
             }
+            if ui.button("เปิดจากคลัง…").clicked() {
+                self.browse_library();
+            }
             match &self.input {
                 Some((p, k)) => ui.label(format!("{}  ·  {}", p.file_name().unwrap_or_default().to_string_lossy(), match k {
                     Kind::Audio => "เสียง",
@@ -932,7 +1246,7 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            ui.label("บันทึกลงโฟลเดอร์หลัก");
+            ui.label("โฟลเดอร์คลังเพลง");
             let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
             ui.add(egui::TextEdit::singleline(&mut self.root).desired_width(420.0).layouter(&mut layout));
             if ui.button("เลือก…").clicked()
@@ -948,8 +1262,9 @@ impl App {
         let kind = self.input.as_ref().map(|i| i.1);
         if matches!(kind, Some(Kind::Audio | Kind::Video)) {
             ui.heading("1. แยกเสียงร้อง");
-            ui.radio_value(&mut self.model, separate::Model::Fast, "เร็ว (MDX-Net, โมเดล 59 MB)");
-            ui.radio_value(&mut self.model, separate::Model::Best, "คุณภาพ (Mel-Band RoFormer, 495 MB, ช้าและใช้ RAM ~8 GB)");
+            ui.radio_value(&mut self.model, separate::Model::Fast, "เน้นความเร็ว");
+            ui.radio_value(&mut self.model, separate::Model::Best, "เน้นคุณภาพ").on_hover_text("ช้ากว่าหลายเท่า และใช้ RAM ประมาณ 8 GB");
+            ui.checkbox(&mut self.cut_chorus, "ตัดคอรัส").on_hover_text("ไม่ติ๊ก = ตัดเฉพาะเสียงร้องนำ เก็บคอรัสไว้ในดนตรี");
             ui.horizontal(|ui| {
                 if ui.button("แยกเสียงร้อง").clicked() {
                     self.separate();
@@ -1021,35 +1336,128 @@ impl App {
         });
     }
 
+    /// The words an action applies to: the marked ones, else the selected one.
+    fn picked(&self) -> Vec<usize> {
+        if self.marked.is_empty() { vec![self.sel] } else { self.marked.iter().copied().collect() }
+    }
+
+    fn join_next(&mut self) {
+        let picked = self.picked();
+        self.remember();
+        match project::join_next(&mut self.words, &picked) {
+            0 => self.say("ไม่มีคำที่ต้องปรับ (ต้องมีจังหวะทั้งคำที่เลือกและคำถัดไป)"),
+            n => self.say(format!("ปรับจุดจบ {n} คำแล้ว (Ctrl+Z เลิกทำ)")),
+        }
+    }
+
+    /// Take times back off words, to tap them again.
+    fn clear_menu(&mut self, ui: &mut egui::Ui) {
+        let timed = self.words.iter().any(|w| w.start >= 0.0);
+        ui.add_enabled_ui(timed, |ui| {
+            ui.menu_button("ล้างจังหวะ", |ui| {
+                let picked = self.picked();
+                if ui.button(format!("คำที่เลือก ({} คำ)", picked.len())).on_hover_text("เลือกหลายคำ: Shift+คลิก เป็นช่วง · Ctrl+คลิก ทีละคำ").clicked() {
+                    self.clear_times(&picked);
+                }
+                if ui.button("ตั้งแต่คำที่เลือกจนจบ").clicked() {
+                    self.clear_times(&(picked[0]..self.words.len()).collect::<Vec<_>>());
+                }
+                if ui.button("ทั้งเพลง").clicked() {
+                    self.clear_times(&(0..self.words.len()).collect::<Vec<_>>());
+                }
+            });
+        });
+    }
+
+    /// Untime the words (ascending), select the first and go back to the word before it, ready to tap (Ctrl+Z undoes).
+    fn clear_times(&mut self, picked: &[usize]) {
+        let Some(&first) = picked.first().filter(|&&i| i < self.words.len()) else { return };
+        self.remember();
+        for &i in picked {
+            if let Some(w) = self.words.get_mut(i) {
+                (w.start, w.end) = (-1.0, -1.0);
+            }
+        }
+        self.marked.clear();
+        self.sel = first;
+        (self.intro, self.scroll_to_sel) = (first == 0, true);
+        if self.playing() {
+            self.toggle();
+        }
+        let back = self.words[..first].iter().rev().find(|w| w.start >= 0.0).map_or(0.0, |w| w.start);
+        self.seek(back);
+        self.say("ล้างจังหวะแล้ว กด ⏺ แล้วเคาะใหม่ได้ (Ctrl+Z เลิกทำ)");
+    }
+
+    /// A click on word `i` with Shift or Ctrl marks it; a plain click drops the marks. True when it marked.
+    fn mark_click(&mut self, ui: &egui::Ui, i: usize) -> bool {
+        let m = ui.input(|i| i.modifiers);
+        if !(m.shift || m.command) {
+            self.marked.clear();
+            return false;
+        }
+        mark(&mut self.marked, self.sel, i, m.shift);
+        true
+    }
+
+    /// Play, pause, stop and record (tap mode: the lyric timing is recorded with Space), as one button group.
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        let playing = self.playing();
+        // no nested row: it would sit lower than the buttons beside the group
+        let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 1.0);
+            let button = |ui: &mut egui::Ui, icon: egui::RichText, on: bool, tip: &str| {
+            ui.add(egui::Button::new(icon).selected(on).min_size(Vec2::new(36.0, 0.0))).on_hover_text(tip).clicked()
+        };
+        if button(ui, "▶".into(), playing, "เล่น (Space)") && !playing {
+            self.toggle();
+        }
+        if button(ui, "⏸".into(), false, "พัก (Space)") && playing {
+            self.pause();
+        }
+        if button(ui, "⏹".into(), false, "หยุด กลับไปต้นเพลง") {
+            if playing {
+                self.toggle();
+            }
+            self.tap = false;
+            self.seek(0.0);
+        }
+        let record = egui::RichText::new("⏺").color(egui::Color32::from_rgb(235, 70, 70));
+        if button(ui, record, self.tap, "บันทึกจังหวะ (โหมดเคาะ)") && !self.words.is_empty() {
+            self.tap = !self.tap;
+            if self.tap {
+                if self.player.is_none() {
+                    self.load_player(false);
+                }
+                // a first take starts from the top, a later one wherever the song is
+                if self.words.iter().all(|w| w.start < 0.0) {
+                    (self.sel, self.intro, self.scroll_to_sel) = (0, true, true);
+                    self.seek(0.0);
+                }
+            }
+        }
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.add_space(gap - 1.0);
+    }
+
     fn timing_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("3. ปาดเนื้อ");
         ui.horizontal_wrapped(|ui| {
             if ui.button("ปาดเนื้ออัตโนมัติ").clicked() {
                 self.auto_align(false);
             }
-            let label = if self.playing() { "พัก" } else { "เล่น" };
-            if ui.button(label).clicked() {
-                self.toggle();
-            }
-            if ui.add(egui::Button::new("โหมดเคาะ").selected(self.tap)).clicked() && !self.words.is_empty() {
-                self.tap = !self.tap;
-                if self.tap {
-                    if self.player.is_none() {
-                        self.load_player(false);
-                    }
-                    if self.sel == 0 {
-                        (self.intro, self.scroll_to_sel) = (true, true);
-                        self.seek(0.0);
-                    }
-                }
-            }
+            self.transport(ui);
             if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("เลิกทำ")).on_hover_text("Ctrl+Z").clicked() {
                 self.undo();
+            }
+            self.clear_menu(ui);
+            let tip = "ยืดจุดจบของคำที่เลือกไปชนจุดเริ่มของคำถัดไป\nเลือกหลายคำ: Shift+คลิก เป็นช่วง · Ctrl+คลิก ในรายการคำ";
+            if ui.add_enabled(self.words.iter().any(|w| w.start >= 0.0), egui::Button::new("ชนคำถัดไป")).on_hover_text(tip).clicked() {
+                self.join_next();
             }
             if ui.add(egui::Button::new("ซ่อนเนื้อเพลง").selected(self.hide_lyrics)).clicked() {
                 self.hide_lyrics = !self.hide_lyrics;
             }
-            ui.weak("คีย์ลัด ⓘ").on_hover_text("Space เล่น/พัก\n↑ ↓ เลือกคำ\n← → เลื่อนคำ 0.05 วิ (กด Shift = 0.5 วิ)\nEnter ฟังจากคำนี้\nCtrl+Z เลิกทำ\nลากคำบนแถบเวลาได้");
+            ui.weak("คีย์ลัด ⓘ").on_hover_text("Space เล่น/พัก\nShift / Ctrl+คลิก เลือกหลายคำ (Esc ยกเลิก)\n↑ ↓ เลือกคำ\n← → เลื่อนคำ 0.05 วิ (กด Shift = 0.5 วิ)\nEnter ฟังจากคำนี้\nCtrl+Z เลิกทำ\nลากคำบนแถบเวลาได้\nบนแถบเวลา: Ctrl+คลิกซ้าย วางจุดเริ่มของคำที่เลือก · Ctrl+คลิกขวา วางจุดจบ");
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("ความเร็ว");
@@ -1101,7 +1509,7 @@ impl App {
             }
         });
         if self.tap {
-            let hint = if self.intro { "โหมดเคาะ (intro): Space เริ่มเล่น แล้วกด Space เมื่อคำแรกเริ่มร้อง · Esc ออก" } else { "โหมดเคาะ: กด Space ตามจังหวะร้อง · Esc ออก" };
+            let hint = if self.intro { "โหมดเคาะ (intro): Space เริ่มเล่น แล้วกด Space เมื่อคำแรกเริ่มร้อง · Esc ออก" } else { "โหมดเคาะ: กด Space ตามจังหวะร้อง (คำที่บันทึกแล้วไม่ถูกแก้) · Esc ออก" };
             ui.colored_label(theme::GOLD, hint);
         }
         self.seek_bar(ui);
@@ -1133,7 +1541,7 @@ impl App {
         let current = self.current();
         let now = self.now();
         let playing = self.playing();
-        let center = if playing { now } else { self.words.get(self.sel).map(|w| w.start).filter(|&s| s >= 0.0 && !self.intro).unwrap_or(now) };
+        let center = if playing || self.rest == Some(self.sel) { now } else { self.words.get(self.sel).map(|w| w.start).filter(|&s| s >= 0.0 && !self.intro).unwrap_or(now) };
         let from = self.drag.map_or((center - self.window * 0.4).max(0.0), |d| d.2);
         let window = self.window;
         let x = |t: f64| rect.left() + ((t - from) / window) as f32 * rect.width();
@@ -1148,14 +1556,20 @@ impl App {
         let visible = |w: &Word| w.start >= 0.0 && w.end >= from && w.start <= from + window;
         for (i, w) in self.words.iter().enumerate().filter(|(_, w)| visible(w)) {
             let r = block(w);
-            let fill = if current == Some(i) { theme::ACCENT } else { theme::NAVY_3 };
+            let fill = if current == Some(i) {
+                theme::ACCENT
+            } else if self.marked.contains(&i) {
+                theme::GOLD.gamma_multiply(0.45)
+            } else {
+                theme::NAVY_3
+            };
             painter.rect_filled(r, CornerRadius::same(4), fill);
             painter.line_segment([r.left_top(), r.left_bottom()], Stroke::new(2.0, theme::GOLD));
             painter.text(r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, &w.text, FontId::proportional(15.0), Color32::WHITE);
         }
         painter.line_segment([Pos2::new(x(now), rect.top()), Pos2::new(x(now), rect.bottom())], Stroke::new(2.0, theme::DANGER));
         if !self.words.iter().any(|w| w.start >= 0.0) {
-            let note = if self.words.is_empty() { "ใส่เนื้อเพลงในช่อง \"เนื้อเพลง\" ก่อน" } else { "ยังไม่มีจังหวะ: กดปาดเนื้ออัตโนมัติ หรือเปิดโหมดเคาะ" };
+            let note = if self.words.is_empty() { "ใส่เนื้อเพลงในช่อง \"เนื้อเพลง\" ก่อน" } else { "ยังไม่มีจังหวะ: กดปาดเนื้ออัตโนมัติ หรือกดปุ่ม ⏺" };
             painter.text(rect.center(), Align2::CENTER_CENTER, note, FontId::proportional(16.0), theme::GOLD);
         }
 
@@ -1163,8 +1577,14 @@ impl App {
             let hit = |w: &Word| visible(w) && block(w).expand2(Vec2::new(4.0, 0.0)).contains(pos);
             // the last (topmost) block under the pointer
             let found = self.words.iter().rposition(hit);
-            if resp.drag_started() || resp.clicked() {
-                if let Some(i) = found {
+            // Ctrl+click puts the selected word's start here, Ctrl+right-click its end
+            let ctrl = ui.input(|i| i.modifiers.command);
+            if ctrl && (resp.clicked() || resp.secondary_clicked() || resp.drag_started_by(egui::PointerButton::Primary)) {
+                self.place(time(pos.x), resp.secondary_clicked());
+            } else if !ctrl && (resp.drag_started() || resp.clicked()) {
+                if let Some(i) = found
+                    && !self.mark_click(ui, i)
+                {
                     (self.sel, self.intro) = (i, false);
                     self.scroll_to_sel = true;
                     // only the last word of a line has an end of its own to drag
@@ -1174,7 +1594,7 @@ impl App {
                         self.remember();
                         self.drag = Some((i, by_end, from));
                     }
-                } else if resp.clicked() {
+                } else if found.is_none() && resp.clicked() {
                     self.seek(time(pos.x));
                 }
             }
@@ -1289,11 +1709,18 @@ impl App {
                             theme::TEXT
                         };
                         let tip = if w.start < 0.0 { "ยังไม่มีจังหวะ".to_string() } else { format!("{:.2} – {:.2} วิ", w.start, w.end) };
-                        let resp = ui.selectable_label(current == Some(i), egui::RichText::new(&w.text).size(18.0).color(color)).on_hover_text(tip);
+                        let resp = {
+                            let marked = self.marked.contains(&i);
+                            let mut text = egui::RichText::new(&w.text).size(18.0).color(color);
+                            if marked {
+                                text = text.background_color(theme::GOLD.gamma_multiply(0.45));
+                            }
+                            ui.selectable_label(current == Some(i), text).on_hover_text(tip)
+                        };
                         if scroll == Some(i) {
                             resp.scroll_to_me(Some(egui::Align::Center));
                         }
-                        if resp.clicked() {
+                        if resp.clicked() && !self.mark_click(ui, i) {
                             (self.sel, self.intro) = (i, false);
                             let start = self.words[i].start;
                             if start >= 0.0 {
@@ -1352,6 +1779,9 @@ impl eframe::App for App {
                     if ui.add(egui::Button::new("เปิดไฟล์เพลง…").fill(theme::ACCENT)).clicked() {
                         self.pick_song();
                     }
+                    if ui.button("เปิดจากคลัง…").clicked() {
+                        self.browse_library();
+                    }
                     ui.weak("หรือลากไฟล์มาวาง · MP3 / วิดีโอ / MIDI");
                 });
             });
@@ -1369,6 +1799,7 @@ impl eframe::App for App {
                 ui.add_enabled_ui(idle, |ui| self.timing_panel(ui));
             });
         }
+        self.browse_dialog(&ctx);
         self.question(&ctx);
         self.export_dialog(&ctx);
         if self.playing() {
@@ -1409,6 +1840,19 @@ pub fn run(file: Option<PathBuf>) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mark_ranges_and_toggles() {
+        let mut m = BTreeSet::new();
+        mark(&mut m, 4, 2, true);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [2, 3, 4]);
+        mark(&mut m, 4, 3, false);
+        mark(&mut m, 4, 7, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [2, 4, 7]);
+        m.clear();
+        mark(&mut m, 1, 5, false);
+        assert_eq!(m.iter().copied().collect::<Vec<_>>(), [1, 5]);
+    }
 
     #[test]
     fn sara_am_keeps_one_glyph_per_char() {

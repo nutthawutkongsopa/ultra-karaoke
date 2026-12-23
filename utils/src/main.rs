@@ -4,9 +4,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod align;
 mod audio;
+#[path = "../../src/emk.rs"]
+#[allow(dead_code)]
+mod emk;
 #[path = "../../src/lyrics.rs"]
 #[allow(dead_code)]
 mod lyrics;
+mod library;
 mod models;
 #[path = "../../src/media.rs"]
 #[allow(dead_code)]
@@ -23,6 +27,7 @@ mod ui;
 #[allow(dead_code)] // the video app uses all of it
 mod video;
 mod words;
+mod workfile;
 
 use std::path::{Path, PathBuf};
 
@@ -43,10 +48,10 @@ fn cli(args: &[String]) -> Result<(), String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["split", text] => println!("{}", words::Splitter::new(&show)?.split(text)?),
-        ["separate", input, out] | ["separate", input, out, "--best"] => {
-            let model = if args.len() == 4 { separate::Model::Best } else { separate::Model::Fast };
+        ["separate", input, out, ref flags @ ..] if flags.iter().all(|f| matches!(*f, "--best" | "--keep-chorus")) => {
+            let model = if flags.contains(&"--best") { separate::Model::Best } else { separate::Model::Fast };
             let mix = separate::planar(&audio::decode(Path::new(input), 44100, 2)?);
-            let (inst, vocals) = separate::separate(model, &mix, &show)?;
+            let (inst, vocals) = separate::separate(model, &mix, !flags.contains(&"--keep-chorus"), &show)?;
             audio::encode(&separate::interleave(&inst), &Path::new(out).join("instrumental.mp3"))?;
             audio::encode(&separate::interleave(&vocals), &Path::new(out).join("vocals.mp3"))?;
         }
@@ -61,7 +66,7 @@ fn cli(args: &[String]) -> Result<(), String> {
                 println!("{a:7.2} {b:7.2}  {}", w.text);
             }
         }
-        _ => return Err("usage: ultra-karaoke-utils [split <text> | separate <audio> <out dir> [--best] | align <vocals> <lyrics.txt>]".into()),
+        _ => return Err("usage: ultra-karaoke-utils [split <text> | separate <audio> <out dir> [--best] [--keep-chorus] | align <vocals> <lyrics.txt>]".into()),
     }
     eprintln!();
     Ok(())

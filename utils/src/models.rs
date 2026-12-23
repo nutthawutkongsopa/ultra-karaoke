@@ -17,6 +17,13 @@ pub const MDX: File = File {
     sha256: "3c4b5b9b05090fdf238f38ba5046813982d50e2a652e9cb3324ea79720c3c9c8",
     size: 59074342,
 };
+/// UVR MDX-Net Karaoke 2: takes the lead vocal out and leaves the backing vocals.
+pub const KARA: File = File {
+    name: "mdx-kara2.onnx",
+    url: "https://huggingface.co/seanghay/uvr_models/resolve/6f4fc0cfb0717c9033ffed12471a53008f145b20/UVR_MDXNET_KARA_2.onnx",
+    sha256: "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4",
+    size: 52786726,
+};
 pub const MELBAND: File = File {
     name: "melband-vocals.onnx",
     url: "https://huggingface.co/nyatori/mel-band-roformer-vocals-onnx/resolve/a4bf2639781cafb8b9f91bbda55c3ec625131695/melband_roformer_vocals_fp16_fused.onnx",

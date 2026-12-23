@@ -18,9 +18,25 @@ pub enum Model {
 /// Planar stereo: `[left, right]`.
 pub type Stereo = [Vec<f32>; 2];
 
-pub fn separate(model: Model, mix: &Stereo, progress: Progress) -> Result<(Stereo, Stereo), String> {
+/// Returns (music, vocals). Without `cut_chorus` only the lead counts as vocals: a second pass takes
+/// the backing vocals out of the vocal stem and puts them back into the music.
+pub fn separate(model: Model, mix: &Stereo, cut_chorus: bool, progress: Progress) -> Result<(Stereo, Stereo), String> {
+    let (mut music, vocals) = first_pass(model, mix, progress)?;
+    if cut_chorus {
+        return Ok((music, vocals));
+    }
+    let session = models::session(&models::KARA, progress)?;
+    // the model's "instrumental" is everything but the lead, which here is the backing vocals
+    let (backing, lead) = mdx(&vocals, session, KARA2, "กำลังแยกคอรัส", progress)?;
+    for (m, b) in music.iter_mut().zip(&backing) {
+        m.iter_mut().zip(b).for_each(|(m, b)| *m += b);
+    }
+    Ok((music, lead))
+}
+
+fn first_pass(model: Model, mix: &Stereo, progress: Progress) -> Result<(Stereo, Stereo), String> {
     match model {
-        Model::Fast => mdx(mix, models::session(&models::MDX, progress)?, progress),
+        Model::Fast => mdx(mix, models::session(&models::MDX, progress)?, HQ4, "กำลังแยกเสียงร้อง", progress),
         Model::Best => melband(mix, models::session(&models::MELBAND, progress)?, progress),
     }
 }
@@ -80,11 +96,17 @@ impl Stft {
 
 const MDX_NFFT: usize = 5120;
 const MDX_HOP: usize = 1024;
-const MDX_BINS: usize = 2560;
 const MDX_FRAMES: usize = 256;
-const MDX_COMPENSATE: f32 = 1.019;
+/// What differs between the MDX-Net models: frequency bins used and the output gain.
+#[derive(Clone, Copy)]
+struct Mdx {
+    bins: usize,
+    compensate: f32,
+}
+const HQ4: Mdx = Mdx { bins: 2560, compensate: 1.019 };
+const KARA2: Mdx = Mdx { bins: 2048, compensate: 1.065 };
 
-fn mdx(mix: &Stereo, mut session: Session, progress: Progress) -> Result<(Stereo, Stereo), String> {
+fn mdx(mix: &Stereo, mut session: Session, Mdx { bins, compensate }: Mdx, label: &str, progress: Progress) -> Result<(Stereo, Stereo), String> {
     let stft = Stft::new(MDX_NFFT, MDX_HOP);
     let chunk = MDX_HOP * (MDX_FRAMES - 1);
     // the edges of every window are thrown away (UVR's "trim")
@@ -101,33 +123,33 @@ fn mdx(mix: &Stereo, mut session: Session, progress: Progress) -> Result<(Stereo
     let mut inst: Stereo = [Vec::with_capacity(n + pad), Vec::with_capacity(n + pad)];
     let steps = (n + pad) / gen_len;
     for step in 0..steps {
-        progress("กำลังแยกเสียงร้อง", step as f32 / steps as f32);
+        progress(label, step as f32 / steps as f32);
         let start = step * gen_len;
         // planes: left re, left im, right re, right im
-        let mut input = vec![0.0f32; 4 * MDX_BINS * MDX_FRAMES];
+        let mut input = vec![0.0f32; 4 * bins * MDX_FRAMES];
         for c in 0..2 {
             for (t, frame) in stft.forward(&padded[c][start..start + chunk]).iter().enumerate() {
-                for f in 3..MDX_BINS {
-                    input[(2 * c * MDX_BINS + f) * MDX_FRAMES + t] = frame[f].re;
-                    input[((2 * c + 1) * MDX_BINS + f) * MDX_FRAMES + t] = frame[f].im;
+                for f in 3..bins {
+                    input[(2 * c * bins + f) * MDX_FRAMES + t] = frame[f].re;
+                    input[((2 * c + 1) * bins + f) * MDX_FRAMES + t] = frame[f].im;
                 }
             }
         }
-        let tensor = Tensor::from_array(([1, 4, MDX_BINS, MDX_FRAMES], input)).map_err(|e| e.to_string())?;
+        let tensor = Tensor::from_array(([1, 4, bins, MDX_FRAMES], input)).map_err(|e| e.to_string())?;
         let out = session.run(ort::inputs!["input" => tensor]).map_err(|e| e.to_string())?;
         let (_, data) = out["output"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
         for c in 0..2 {
             let frames: Vec<Vec<Complex<f32>>> = (0..MDX_FRAMES)
                 .map(|t| {
                     let mut v = vec![Complex::new(0.0, 0.0); MDX_NFFT / 2 + 1];
-                    for f in 0..MDX_BINS {
-                        v[f] = Complex::new(data[(2 * c * MDX_BINS + f) * MDX_FRAMES + t], data[((2 * c + 1) * MDX_BINS + f) * MDX_FRAMES + t]);
+                    for f in 0..bins {
+                        v[f] = Complex::new(data[(2 * c * bins + f) * MDX_FRAMES + t], data[((2 * c + 1) * bins + f) * MDX_FRAMES + t]);
                     }
                     v
                 })
                 .collect();
             let wave = stft.inverse(&frames);
-            inst[c].extend(wave[trim..chunk - trim].iter().map(|s| s * MDX_COMPENSATE));
+            inst[c].extend(wave[trim..chunk - trim].iter().map(|s| s * compensate));
         }
     }
     inst.iter_mut().for_each(|c| c.truncate(n));
