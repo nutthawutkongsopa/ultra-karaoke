@@ -2,6 +2,7 @@
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use crate::engine::{EngineCfg, FxState, Speaker};
+use crate::rhythm::{self, Hit, Rhythm};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::sync::Arc;
 
@@ -24,13 +25,62 @@ pub struct Midi {
     pub duration: f64,
     /// First time signature (numerator, denominator), 4/4 when absent.
     pub time_sig: (u32, u32),
-    /// Tempo at the start of the song.
-    pub initial_bpm: f64,
+    /// Markers, e.g. the sections of a style file: `Main A`, `Fill In AA`.
+    pub markers: Vec<(u32, String)>,
+}
+
+/// The song after the current one in a medley: the audio thread starts it itself, on the beat.
+pub struct Next {
+    pub midi: Midi,
+    /// The cut, in ticks.
+    pub start: u32,
+    pub end: u32,
+    pub transpose: i32,
+    pub vocal_ch: u8,
 }
 
 impl Midi {
+    /// No notes: a clock to play a rhythm alone.
+    pub fn silent(bpm: f64) -> Self {
+        Midi { ppq: rhythm::PPQ, events: vec![(0, Ev::Tempo((60e6 / bpm) as u32))], syllables: Vec::new(), end_tick: 0, duration: 0.0, time_sig: (4, 4), markers: Vec::new() }
+    }
+
+    /// Play the whole song at one tempo (medley), dropping its own tempo changes.
+    pub fn single_tempo(&mut self, bpm: f64) {
+        self.events.retain(|e| !matches!(e.1, Ev::Tempo(_)));
+        self.events.insert(0, (0, Ev::Tempo((60e6 / bpm) as u32)));
+        self.duration = self.secs_at(self.end_tick);
+    }
+
     pub fn bar_ticks(&self) -> u32 {
         self.ppq * 4 * self.time_sig.0 / self.time_sig.1.max(1)
+    }
+
+    /// Notes on the drum channel: (tick, note, velocity).
+    pub fn drum_hits(&self) -> Vec<(u32, u8, u8)> {
+        let hit = |&(t, ev): &(u32, Ev)| match ev {
+            Ev::Msg { ch: DRUMS, cmd: 0x90, d1, d2 } if d2 > 0 => Some((t, d1, d2)),
+            _ => None,
+        };
+        self.events.iter().filter_map(hit).collect()
+    }
+
+    /// Drum kit and volume in force at `tick`.
+    pub fn drum_setup(&self, tick: u32) -> (u8, u8) {
+        let mut st = (0, SONG_CH.vol);
+        for &(_, ev) in self.events.iter().take_while(|e| e.0 <= tick) {
+            match ev {
+                Ev::Msg { ch: DRUMS, cmd: 0xC0, d1, .. } => st.0 = d1,
+                Ev::Msg { ch: DRUMS, cmd: 0xB0, d1: 7, d2 } => st.1 = d2,
+                _ => {}
+            }
+        }
+        st
+    }
+
+    pub fn bpm_at(&self, tick: u32) -> f64 {
+        let tempo = |e: &(u32, Ev)| if let Ev::Tempo(us) = e.1 { Some(60e6 / us as f64) } else { None };
+        self.events.iter().take_while(|e| e.0 <= tick).filter_map(tempo).last().unwrap_or(120.0)
     }
 
     /// Song-time seconds at `tick` (tempo map, normal speed).
@@ -54,7 +104,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     let Timing::Metrical(ppq) = smf.header.timing else { return Err("MIDI: SMPTE timing not supported".into()) };
     let mut events = Vec::new();
     let (mut text, mut lyric) = (Vec::new(), Vec::new());
-    let mut time_sig = None;
+    let (mut time_sig, mut markers) = (None, Vec::new());
     for track in &smf.tracks {
         let mut t = 0u32;
         for e in track {
@@ -80,6 +130,7 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
                 TrackEventKind::Meta(MetaMessage::TimeSignature(n, d, ..)) if time_sig.is_none() && n > 0 => {
                     time_sig = Some((n as u32, 1u32 << d.min(6)));
                 }
+                TrackEventKind::Meta(MetaMessage::Marker(b)) => markers.push((t, String::from_utf8_lossy(b).trim().to_string())),
                 TrackEventKind::Meta(MetaMessage::Text(b)) => text.push((t, b.to_vec())),
                 TrackEventKind::Meta(MetaMessage::Lyric(b)) => lyric.push((t, b.to_vec())),
                 _ => {}
@@ -90,13 +141,8 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     let end_tick = events.last().map_or(0, |e| e.0);
     let mut syllables = if lyric.len() > text.len() { lyric } else { text };
     syllables.sort_by_key(|s| s.0);
-    let initial_bpm = events
-        .iter()
-        .take_while(|e| e.0 == 0)
-        .find_map(|e| if let Ev::Tempo(us) = e.1 { Some(60e6 / us as f64) } else { None })
-        .unwrap_or(120.0);
     let time_sig = time_sig.unwrap_or((4, 4));
-    let mut m = Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick, duration: 0.0, time_sig, initial_bpm };
+    let mut m = Midi { ppq: ppq.as_int() as u32, events, syllables, end_tick, duration: 0.0, time_sig, markers };
     m.duration = m.secs_at(end_tick);
     Ok(m)
 }
@@ -140,6 +186,15 @@ struct SongCh {
 }
 
 const SONG_CH: SongCh = SongCh { vol: 100, pan: 64, reverb: 40, chorus: 0, program: 0, bank: 0 };
+
+/// A `Rhythm` ready to play.
+struct Loop {
+    kit: u8,
+    vol: u8,
+    len: f64,
+    events: Vec<Hit>,
+    fills: Vec<Vec<Hit>>,
+}
 
 /// One synthesizer instance: plays the channels routed to `bus` with SoundFont `sf`.
 struct Slot {
@@ -193,11 +248,23 @@ pub struct Player {
     us_per_qn: f64,
     pub playing: bool,
     pub transpose: i32,
-    pub speed: f64,
+    /// BPM added to the song's own tempo, through all its tempo changes.
+    pub bpm_add: f64,
     /// Song-time seconds played (follows seek; scaled by speed).
     pub elapsed: f64,
     /// Medley cut: treat the song as finished at this tick.
     pub stop_at: Option<u32>,
+    /// Drum loop that replaces the song's own drums.
+    rhythm: Option<Loop>,
+    /// Tick the loop counts from: 0, or a medley cut's start.
+    rhythm_from: u32,
+    /// Loop position played so far, in rhythm ticks since `rhythm_from`.
+    rhythm_pos: f64,
+    /// Fill playing or waiting for the bar line: (which, first and last loop position).
+    fill: Option<(usize, f64, f64)>,
+    next: Option<Next>,
+    /// `next` has started; cleared by `take_swapped`.
+    swapped: bool,
     muted: Option<u8>,
     left: [f32; BLOCK],
     right: [f32; BLOCK],
@@ -239,9 +306,15 @@ impl Player {
             us_per_qn: 500_000.0,
             playing: false,
             transpose: 0,
-            speed: 1.0,
+            bpm_add: 0.0,
             elapsed: 0.0,
             stop_at: None,
+            rhythm: None,
+            rhythm_from: 0,
+            rhythm_pos: 0.0,
+            fill: None,
+            next: None,
+            swapped: false,
             muted: None,
             left: [0.0; BLOCK],
             right: [0.0; BLOCK],
@@ -344,6 +417,9 @@ impl Player {
 
     pub fn load(&mut self, midi: Midi) {
         self.stop_at = None;
+        self.rhythm_from = 0;
+        self.next = None;
+        self.swapped = false;
         self.used = 0;
         self.midi = Some(midi);
         self.seek(0);
@@ -352,8 +428,159 @@ impl Player {
 
     pub fn stop(&mut self) {
         self.midi = None;
+        self.next = None;
+        self.swapped = false;
         self.playing = false;
         self.reset_synths();
+    }
+
+    /// Line up (or clear) the next medley song. False when the previous one has just started
+    /// and `take_swapped` has not seen it yet.
+    pub fn set_next(&mut self, next: Option<Next>) -> bool {
+        if !self.swapped {
+            self.next = next;
+        }
+        !self.swapped
+    }
+
+    /// True once after the lined-up song has started.
+    pub fn take_swapped(&mut self) -> bool {
+        std::mem::take(&mut self.swapped)
+    }
+
+    /// Drum loop to play instead of the songs' drums (None = theirs); takes effect at once.
+    pub fn set_rhythm(&mut self, r: Option<&Rhythm>) {
+        self.rhythm = r.map(|r| Loop { kit: r.kit, vol: r.vol, len: f64::from(r.len()), events: r.events(0), fills: (1..=rhythm::FILLS).map(|p| r.events(p)).collect() });
+        self.switch_drums();
+    }
+
+    /// Count the drum loop's bars from tick `from` of the current song.
+    pub fn rhythm_from(&mut self, from: u32) {
+        self.rhythm_from = from;
+        self.switch_drums();
+    }
+
+    /// The loop and where it counts from, if it plays in this song (4/4 only).
+    fn active_loop(&self) -> Option<(&Loop, u32)> {
+        let fits = self.midi.as_ref().is_some_and(|m| m.bar_ticks() == m.ppq * 4);
+        self.rhythm.as_ref().filter(|_| fits).map(|l| (l, self.rhythm_from))
+    }
+
+    fn loop_pos(&self, from: u32, tick: f64) -> f64 {
+        (tick - f64::from(from)) * f64::from(rhythm::PPQ) / f64::from(self.ppq())
+    }
+
+    /// Give channel 10 to the loop, or back to the song with the kit and controllers it has by now.
+    fn switch_drums(&mut self) {
+        for k in 0..128 {
+            if self.route[DRUMS as usize][k] != NO_SLOT {
+                self.send(DRUMS, 0x80, k as u8, 0);
+            }
+        }
+        self.song[DRUMS as usize] = SONG_CH;
+        self.fill = None;
+        if let Some((l, from)) = self.active_loop() {
+            let (kit, vol, pos) = (l.kit, l.vol, self.loop_pos(from, self.tick));
+            (self.song[DRUMS as usize].program, self.song[DRUMS as usize].vol) = (kit, vol);
+            self.rhythm_pos = pos;
+        } else if let Some(m) = self.midi.take() {
+            for &(_, ev) in &m.events[..self.idx] {
+                if matches!(ev, Ev::Msg { ch: DRUMS, cmd, .. } if cmd != 0x80 && cmd != 0x90) {
+                    self.dispatch(ev);
+                }
+            }
+            self.midi = Some(m);
+        }
+        self.apply(DRUMS);
+    }
+
+    /// Play the loop's events up to `tick`.
+    fn run_rhythm(&mut self, tick: f64) {
+        let Some((l, from)) = self.active_loop() else { return };
+        let (a, b) = (self.rhythm_pos, self.loop_pos(from, tick));
+        let (start, end) = self.fill.map_or((f64::MAX, f64::MAX), |f| (f.1, f.2));
+        let main = |e: &&Hit| {
+            let t = f64::from(e.0);
+            let at = t + ((a - t) / l.len).ceil() * l.len;
+            at < b && (e.2 == 0 || !(start..end).contains(&at)) // silent under a fill
+        };
+        let mut due: Vec<_> = l.events.iter().filter(main).copied().collect();
+        if let Some((n, ..)) = self.fill {
+            let bar = end - f64::from(rhythm::BAR);
+            let on = |e: &&Hit| (a.max(start)..b).contains(&(bar + f64::from(e.0)));
+            due.extend(l.fills[n].iter().filter(on));
+        }
+        if a > end + f64::from(rhythm::CELL) {
+            self.fill = None; // its last note-offs are out
+        }
+        self.rhythm_pos = b.max(a);
+        for (_, d1, d2) in due {
+            self.dispatch(Ev::Msg { ch: DRUMS, cmd: 0x90, d1, d2 });
+        }
+    }
+
+    /// Play fill `n` (0-based) from here to the bar line, or through the next bar when less than a
+    /// beat is left. An empty one plays the first that isn't. False when no drum loop is playing
+    /// or it has no fills.
+    pub fn play_fill(&mut self, n: usize) -> bool {
+        let Some((l, _)) = self.active_loop().filter(|_| self.playing) else { return false };
+        let filled = |i: &usize| !l.fills[*i].is_empty();
+        let Some(n) = Some(n).filter(filled).or_else(|| (0..l.fills.len()).find(filled)) else { return false };
+        let (pos, bar) = (self.rhythm_pos, f64::from(rhythm::BAR));
+        let line = ((pos / bar).floor() + 1.0) * bar;
+        self.fill = Some(if line - pos < f64::from(rhythm::PPQ) { (n, line, line + bar) } else { (n, pos, line) });
+        true
+    }
+
+    /// Where the drum loop is: the fill being played, and ticks into the loop.
+    pub fn rhythm_at(&self) -> (Option<usize>, u32) {
+        let fill = self.fill.filter(|f| (f.1..f.2).contains(&self.rhythm_pos)).map(|f| f.0);
+        (fill, self.rhythm_pos.max(0.0) as u32)
+    }
+
+    /// End the current song at the next bar line and go on with the lined-up one.
+    /// False when that can't happen (nothing lined up, or paused).
+    pub fn next_at_bar(&mut self) -> bool {
+        let Some(m) = self.midi.as_ref().filter(|_| self.playing && self.next.is_some()) else { return false };
+        let bar = m.bar_ticks().max(1);
+        let end = (self.tick() / bar + 1) * bar;
+        self.stop_at = Some(self.stop_at.map_or(end, |e| e.min(end)));
+        true
+    }
+
+    /// Start the lined-up song without silencing the synths: held notes get their normal release.
+    fn start_next(&mut self) {
+        let (Some(n), Some(m), Some(end)) = (self.next.take(), &self.midi, self.stop_at) else { return };
+        // the part of this block past the cut belongs to the new song
+        let block = BLOCK as f64 / self.sample_rate;
+        let over = ((self.tick - end as f64) * self.us_per_qn / 1e6 / m.ppq as f64 / self.speed()).clamp(0.0, block);
+        for ch in 0..16 {
+            for slot in &mut self.slots {
+                slot.synth.note_off_all_channel(ch as i32, false);
+            }
+            // controllers (pedal, bend, expression), then RPN bend range and tuning, back to default
+            for (cc, v) in [(121, 0), (0, 0), (101, 0), (100, 0), (6, 2), (38, 0), (100, 1), (6, 64), (38, 0), (100, 2), (6, 64), (101, 127), (100, 127)] {
+                self.send(ch, 0xB0, cc, v);
+            }
+        }
+        self.route = [[NO_SLOT; 128]; 16];
+        self.all_notes_off_hw();
+        self.used = 0;
+        self.transpose = n.transpose.clamp(-12, 12);
+        self.melody_ch = n.vocal_ch;
+        self.muted = self.muted.map(|_| n.vocal_ch);
+        self.bpm_add = 0.0;
+        self.stop_at = Some(n.end);
+        self.midi = Some(n.midi);
+        // a fill waiting for this bar line opens the new song
+        let cut = self.loop_pos(self.rhythm_from, end as f64);
+        let fill = self.fill.filter(|f| f.1 >= cut - 0.5).map(|f| (f.0, 0.0, f.2 - f.1));
+        self.rhythm_from = n.start;
+        self.chase(n.start, false);
+        self.fill = fill;
+        self.elapsed += over;
+        self.tick += over * 1e6 / self.us_per_qn * self.ppq() as f64;
+        self.swapped = true;
     }
 
     pub fn tick(&self) -> u32 {
@@ -387,9 +614,22 @@ impl Player {
         self.muted = ch;
     }
 
-    /// Current tempo including the speed factor.
+    /// Current tempo, with what the user added.
     pub fn bpm(&self) -> f64 {
-        60e6 / self.us_per_qn * self.speed
+        let own = 60e6 / self.us_per_qn;
+        if self.bpm_add == 0.0 { own } else { (own + self.bpm_add).clamp(20.0, 250.0) }
+    }
+
+    /// Song seconds per real second.
+    fn speed(&self) -> f64 {
+        self.bpm() * self.us_per_qn / 60e6
+    }
+
+    /// Go `d` BPM up or down, within 20 to 250 (as HandyKaraoke).
+    pub fn change_bpm(&mut self, d: f64) {
+        if (20.0..=250.0).contains(&(60e6 / self.us_per_qn + self.bpm_add + d)) {
+            self.bpm_add += d;
+        }
     }
 
     pub fn time_sig(&self) -> (u32, u32) {
@@ -583,6 +823,11 @@ impl Player {
     /// Jump to `target`: replay every non-note event before it so programs/CCs/tempo match.
     pub fn seek(&mut self, target: u32) {
         self.reset_synths();
+        self.chase(target, true);
+    }
+
+    /// `pedal`: replay the sustain pedal too (it would hold the previous medley song's notes).
+    fn chase(&mut self, target: u32, pedal: bool) {
         self.song = [SONG_CH; 16];
         self.us_per_qn = 500_000.0;
         self.idx = 0;
@@ -594,6 +839,7 @@ impl Player {
             match ev {
                 Ev::Tempo(us) => self.us_per_qn = us as f64,
                 Ev::Msg { cmd, .. } if cmd == 0x80 || cmd == 0x90 => {}
+                Ev::Msg { cmd: 0xB0, d1: 64, .. } if !pedal => {}
                 ev => self.dispatch(ev),
             }
             self.idx += 1;
@@ -601,6 +847,9 @@ impl Player {
         self.elapsed = m.secs_at(target);
         self.midi = Some(m);
         self.tick = target as f64;
+        if self.active_loop().is_some() {
+            self.switch_drums();
+        }
         self.apply_all();
     }
 
@@ -656,15 +905,23 @@ impl Player {
     fn render_block(&mut self) {
         if self.playing && self.midi.is_some() {
             let ppq = self.ppq() as f64;
-            let dt = BLOCK as f64 / self.sample_rate * self.speed;
+            let dt = BLOCK as f64 / self.sample_rate * self.speed();
             self.tick += dt * 1e6 / self.us_per_qn * ppq;
             self.elapsed += dt;
+            let looped = self.active_loop().is_some();
             while let Some(&(t, ev)) = self.midi.as_ref().and_then(|m| m.events.get(self.idx)) {
-                if t as f64 > self.tick {
+                if t as f64 > self.tick || self.stop_at.is_some_and(|e| t >= e) {
                     break;
                 }
-                self.dispatch(ev);
+                if !(looped && matches!(ev, Ev::Msg { ch: DRUMS, .. })) {
+                    self.dispatch(ev);
+                }
                 self.idx += 1;
+            }
+            self.run_rhythm(self.stop_at.map_or(self.tick, |e| self.tick.min(e as f64)));
+            // its first events go out with the next block, so this one can release the old notes
+            if self.stop_at.is_some_and(|e| self.tick >= e as f64) {
+                self.start_next();
             }
         }
         self.mix();
@@ -785,6 +1042,150 @@ mod tests {
         assert!(energy(Some(8)) > 1.0);
     }
 
+    /// Single-track SMF with `events` as raw track bytes, 96 ticks per quarter.
+    fn smf_of(events: &[&[u8]]) -> Vec<u8> {
+        let trk = [events.concat(), vec![0x00, 0xFF, 0x2F, 0x00]].concat();
+        let mut f = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+        f.extend((trk.len() as u32).to_be_bytes());
+        f.extend(trk);
+        f
+    }
+
+    #[test]
+    fn medley_single_tempo() {
+        // tempo doubles at beat 1; the note ends at beat 2
+        let mut m = parse_midi(&smf_of(&[&[0x60, 0xFF, 0x51, 0x03, 0x03, 0xD0, 0x90], &[0x60, 0x90, 60, 100]])).unwrap();
+        assert!((m.duration - 0.75).abs() < 1e-9);
+        m.single_tempo(60.0);
+        assert!((m.duration - 2.0).abs() < 1e-9);
+    }
+
+    /// The next song starts on the beat, the old notes ring out, and its state is the song's own.
+    #[test]
+    fn medley_seam() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let mut p = Player::new(vec![sf], 44100, EngineCfg::default()).unwrap();
+        // pedal down, bent, note 60 held past the cut; note 61 lies exactly on the cut (bar 1)
+        let mut a = parse_midi(&smf_of(&[&[0x00, 0xB0, 64, 127], &[0x00, 0xE0, 0, 100], &[0x00, 0x90, 60, 100], &[0x83, 0x00, 0x90, 61, 100]])).unwrap();
+        a.single_tempo(120.0);
+        let next = || {
+            // program 40 and a pedal before the cut at bar 1; note 72 on it
+            let mut b = parse_midi(&smf_of(&[&[0x00, 0xC0, 40], &[0x00, 0xB0, 64, 127], &[0x83, 0x00, 0x90, 72, 100], &[0x60, 0x80, 72, 0]])).unwrap();
+            b.single_tempo(120.0);
+            Next { midi: b, start: 384, end: 768, transpose: 2, vocal_ch: 3 }
+        };
+        // BPM added stays through a tempo change (120 to 60 BPM), and keeps to 20-250
+        p.load(parse_midi(&smf_of(&[&[0, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20], &[0x60, 0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40]])).unwrap());
+        p.change_bpm(30.0);
+        assert_eq!(p.bpm(), 150.0);
+        p.seek(200);
+        assert_eq!((p.bpm(), p.speed()), (90.0, 1.5));
+        (0..200).for_each(|_| p.change_bpm(-1.0));
+        assert_eq!(p.bpm(), 20.0);
+        p.bpm_add = 0.0;
+        p.load(a);
+        p.stop_at = Some(384);
+        p.set_mute(Some(8));
+        assert!(p.set_next(Some(next())));
+        let has = |p: &Player, k: u8| p.sent.iter().any(|m| m[1] == 0x90 && m[2] == k);
+        let mut buf = [0f32; 2 * BLOCK];
+        let mut blocks = 0;
+        while !has(&p, 74) {
+            // transposed by 2
+            p.fill(&mut buf, 2);
+            blocks += 1;
+            assert!(blocks < 2000);
+            if p.swapped && !has(&p, 74) {
+                assert!(buf.iter().any(|s| s.abs() > 1e-4), "tail was cut off");
+            }
+        }
+        let expect = 2.0 * 44100.0 / BLOCK as f64; // one bar at 120 BPM
+        assert!((blocks as f64 - expect).abs() <= 2.0, "{blocks} blocks, expected {expect}");
+        assert!(!has(&p, 61), "a note on the cut line was played");
+        assert_eq!((p.program(0), p.melody_ch, p.muted, p.stop_at), (40, 3, Some(3), Some(768)));
+        assert!(!p.set_next(None)); // the app has not noticed yet
+        assert!(p.take_swapped() && !p.take_swapped());
+
+        // skipping waits for the bar line, and needs a song lined up and playing
+        assert!(!p.next_at_bar());
+        p.set_next(Some(next()));
+        p.stop_at = Some(384 * 4);
+        assert!(p.next_at_bar());
+        assert_eq!(p.stop_at, Some(768));
+        p.playing = false;
+        assert!(!p.next_at_bar());
+    }
+
+    /// A rhythm takes over the drums of a song and nothing else; off, the song's drums return.
+    #[test]
+    fn rhythm_replaces_drums() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let mut p = Player::new(vec![sf], 44100, EngineCfg::default()).unwrap();
+        // kit 8, then a snare and a piano note on every beat of 2 bars
+        let beat: &[&[u8]] = &[&[0, 0x99, 38, 100], &[0, 0x90, 60, 100], &[0x60, 0x99, 38, 0]];
+        let song = |head: &[u8]| {
+            let mut ev = vec![head, &[0, 0xC9, 8][..]];
+            (0..8).for_each(|_| ev.extend(beat));
+            parse_midi(&smf_of(&ev)).unwrap()
+        };
+        let mut r = Rhythm::of("t", [0, 6, 8, 14].map(|c| (c * rhythm::CELL, 36, 100)).to_vec());
+        r.kit = 16;
+        r.fills[1] = (0..16).map(|c| (c * rhythm::CELL, 47, 100)).collect(); // fill 2: a tom on every 16th
+        let count = |p: &Player, ch: u8, k: u8| p.sent.iter().filter(|m| m[0] == ch && m[1] == 0x90 && m[2] == k && m[3] > 0).count();
+        let mut one_bar = vec![0f32; 2 * 44100 * 2 - 2 * BLOCK * 4]; // a hair under 2 s: one bar at 120 BPM
+
+        p.set_rhythm(Some(&r));
+        p.load(song(&[]));
+        p.fill(&mut one_bar, 2);
+        assert_eq!((count(&p, 9, 36), count(&p, 9, 38), count(&p, 0, 60), p.program(9)), (4, 0, 4, 16));
+
+        // a fill pressed half-way through the bar takes the rest of it, then the loop is back
+        p.load(song(&[]));
+        let mut half = vec![0f32; 2 * 44100];
+        p.fill(&mut half, 2);
+        assert!(p.play_fill(3)); // empty: plays the first one there is, fill 2
+        assert_eq!(p.fill.unwrap().0, 1);
+        p.sent.clear();
+        p.fill(&mut half, 2);
+        assert_eq!((count(&p, 9, 47), count(&p, 9, 36)), (8, 0));
+        p.sent.clear();
+        p.fill(&mut half, 2);
+        assert_eq!((count(&p, 9, 47), count(&p, 9, 36)), (0, 2));
+        assert_eq!(p.rhythm_at().0, None);
+        // pressed in the last beat it waits, and plays the whole next bar
+        p.fill(&mut vec![0f32; 2 * 33000], 2);
+        assert!(p.play_fill(1));
+        assert_eq!(p.rhythm_at().0, None);
+        p.sent.clear();
+        p.fill(&mut one_bar, 2);
+        assert!(count(&p, 9, 47) >= 12);
+
+        p.load(song(&[]));
+        p.fill(&mut one_bar, 2);
+        p.set_rhythm(None); // switched off while playing
+        p.sent.clear();
+        p.fill(&mut one_bar, 2);
+        assert_eq!((count(&p, 9, 36), count(&p, 9, 38), p.program(9)), (0, 4, 8));
+
+        // seeking keeps the loop on the beat; 3/4 songs keep their own drums
+        p.set_rhythm(Some(&r));
+        p.seek(384);
+        p.sent.clear();
+        p.fill(&mut one_bar, 2);
+        assert_eq!((count(&p, 9, 36), p.program(9)), (4, 16));
+        // alone, without a song
+        p.load(Midi::silent(120.0));
+        p.sent.clear();
+        p.fill(&mut one_bar, 2);
+        assert_eq!((count(&p, 9, 36), count(&p, 0, 60), p.program(9)), (4, 0, 16));
+        p.load(song(&[0, 0xFF, 0x58, 4, 3, 2, 24, 8]));
+        p.sent.clear();
+        p.fill(&mut one_bar, 2);
+        assert_eq!((count(&p, 9, 36), count(&p, 9, 38)), (0, 4));
+    }
+
     #[test]
     fn mixer_overrides() {
         let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
@@ -887,7 +1288,6 @@ mod tests {
         assert!((m.duration - 0.5).abs() < 1e-9); // 96 ticks @ 120 BPM
         assert!((m.secs_at(48) - 0.25).abs() < 1e-9);
         assert_eq!((m.time_sig, m.bar_ticks()), ((4, 4), 384));
-        assert!((m.initial_bpm - 120.0).abs() < 1e-9);
     }
 
     /// Loudness reference for tuning against HandyKaraoke (BASSMIDI); run by hand:

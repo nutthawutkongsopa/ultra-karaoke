@@ -85,6 +85,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
            artist TEXT, key TEXT, path TEXT UNIQUE);
          CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
          CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);
+         CREATE TABLE IF NOT EXISTS song_cuts (path TEXT PRIMARY KEY, cut TEXT);
          CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);",
     )?;
     Ok(db)
@@ -110,6 +111,21 @@ pub fn set_song_profile(db: &Connection, path: &str, profile: &str) {
     } else {
         db.execute("INSERT OR REPLACE INTO song_profiles (path, profile) VALUES (?, ?)", [path, profile])
     };
+}
+
+/// The medley cut saved for a song, as (start bar, end bar), 0-based, end exclusive.
+pub fn song_cut(db: &Connection, path: &str) -> Option<(u32, u32)> {
+    let s: String = db.query_row("SELECT cut FROM song_cuts WHERE path = ?", [path], |r| r.get(0)).ok()?;
+    let (a, b) = s.split_once('-')?;
+    a.parse().ok().zip(b.parse().ok()).filter(|(a, b)| a < b)
+}
+
+pub fn set_song_cut(db: &Connection, path: &str, cut: Option<(u32, u32)>) -> rusqlite::Result<()> {
+    match cut {
+        Some((a, b)) => db.execute("INSERT OR REPLACE INTO song_cuts (path, cut) VALUES (?, ?)", [path, &format!("{a}-{b}")]),
+        None => db.execute("DELETE FROM song_cuts WHERE path = ?", [path]),
+    }
+    .map(|_| ())
 }
 
 /// Keep songs tied to a profile when it is renamed ("" `to` = it was deleted).
@@ -144,6 +160,7 @@ pub fn export_settings(db: &Connection) -> rusqlite::Result<String> {
         "version": 1,
         "settings": settings,
         "song_profiles": pairs("SELECT path, profile FROM song_profiles ORDER BY path")?,
+        "song_cuts": pairs("SELECT path, cut FROM song_cuts ORDER BY path")?,
     });
     Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
 }
@@ -170,6 +187,11 @@ pub fn import_settings(db: &mut Connection, json: &str) -> Result<(), String> {
     for (path, val) in map("song_profiles") {
         if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
             tx.execute("INSERT OR REPLACE INTO song_profiles (path, profile) VALUES (?, ?)", [&path, s]).map_err(|e| e.to_string())?;
+        }
+    }
+    for (path, val) in map("song_cuts") {
+        if let Some(s) = val.as_str() {
+            tx.execute("INSERT OR REPLACE INTO song_cuts (path, cut) VALUES (?, ?)", [&path, s]).map_err(|e| e.to_string())?;
         }
     }
     tx.commit().map_err(|e| e.to_string())
@@ -489,6 +511,7 @@ pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), Stri
         return Ok(());
     }
     db.execute("DELETE FROM song_edits WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
+    set_song_cut(db, &song.path, None).map_err(|e| e.to_string())?;
     let p = Path::new(&song.path);
     let mut paths = vec![p.to_path_buf()];
     if song.kind == "NCN" {
@@ -582,12 +605,16 @@ mod tests {
         set_setting(&db, "lyric_lines", "1");
         set_setting(&db, "scanned_dirs", "/x");
         set_song_profile(&db, "/a.emk", "ลูกทุ่ง");
+        set_song_cut(&db, "/a.emk", Some((8, 24))).unwrap();
         let json = export_settings(&db).unwrap();
         assert!(!json.contains("scanned_dirs"));
         let mut other = open(Path::new(":memory:")).unwrap();
         set_song_profile(&other, "/b.emk", "สากล");
         import_settings(&mut other, &json).unwrap();
         assert_eq!(get_setting(&other, "lyric_lines"), "1");
+        assert_eq!((song_cut(&other, "/a.emk"), song_cut(&other, "/b.emk")), (Some((8, 24)), None));
+        set_song_cut(&other, "/a.emk", None).unwrap();
+        assert_eq!(song_cut(&other, "/a.emk"), None);
         assert_eq!((song_profile(&other, "/a.emk").as_str(), song_profile(&other, "/b.emk").as_str()), ("ลูกทุ่ง", "สากล"));
         assert!(import_settings(&mut other, "{\"settings\":{}}").is_err());
         assert!(import_settings(&mut other, "not json").is_err());

@@ -4,6 +4,7 @@ use crate::library::{get_setting, set_setting};
 use crate::lyrics::Style;
 use crate::engine::EngineCfg;
 use crate::player::Locks;
+use crate::rhythm::{self, Rhythm};
 use rusqlite::Connection;
 
 #[derive(Clone, PartialEq)]
@@ -17,6 +18,11 @@ pub struct Prefs {
     pub bg_path: String,
     pub bg_secs: f64,
     pub medley_bpm: f64,
+    /// MIDI songs play `rhythms[rhythm]` instead of the songs' own drums.
+    pub rhythm_on: bool,
+    pub rhythm: usize,
+    /// Never empty.
+    pub rhythms: Vec<Rhythm>,
     /// Multiplier on the automatic lyric size.
     pub lyric_scale: f32,
     /// Lyric lines on stage: 1 or 2.
@@ -68,6 +74,9 @@ impl Default for Prefs {
             bg_path: String::new(),
             bg_secs: 15.0,
             medley_bpm: 120.0,
+            rhythm_on: false,
+            rhythm: 0,
+            rhythms: rhythm::builtin(),
             lyric_scale: 1.0,
             lyric_lines: 2,
             lyric_align: 0,
@@ -116,6 +125,7 @@ impl Prefs {
         };
         let col = |k: &str, def: [u8; 3]| unhex(&g(k)).unwrap_or(def);
         let patch = |k: &str| g(k).parse::<u8>().ok().filter(|&p| p < 128);
+        let rhythms = rhythm::parse(&g("rhythms")).ok().filter(|v| !v.is_empty()).unwrap_or(d.rhythms);
         Prefs {
             english: flag("lang_en", d.english),
             overlay_secs: num("overlay_secs", d.overlay_secs).clamp(2.0, 30.0),
@@ -124,6 +134,9 @@ impl Prefs {
             bg_path: g("bg_path"),
             bg_secs: num("bg_secs", d.bg_secs).clamp(3.0, 600.0),
             medley_bpm: num("medley_bpm", d.medley_bpm).clamp(40.0, 240.0),
+            rhythm_on: flag("rhythm_on", d.rhythm_on),
+            rhythm: (num("rhythm", 0.0) as usize).min(rhythms.len() - 1),
+            rhythms,
             lyric_scale: num("lyric_scale", d.lyric_scale as f64).clamp(0.5, 2.0) as f32,
             lyric_lines: num("lyric_lines", d.lyric_lines as f64).clamp(1.0, 2.0) as u8,
             lyric_align: num("lyric_align", d.lyric_align as f64).clamp(0.0, 3.0) as u8,
@@ -165,6 +178,9 @@ impl Prefs {
             ("bg_path", self.bg_path.clone()),
             ("bg_secs", self.bg_secs.to_string()),
             ("medley_bpm", self.medley_bpm.to_string()),
+            ("rhythm_on", b(self.rhythm_on).to_string()),
+            ("rhythm", self.rhythm.to_string()),
+            ("rhythms", serde_json::to_string(&self.rhythms).unwrap_or_default()),
             ("lyric_scale", self.lyric_scale.to_string()),
             ("lyric_lines", self.lyric_lines.to_string()),
             ("lyric_align", self.lyric_align.to_string()),
@@ -210,6 +226,10 @@ mod tests {
         assert!(Prefs::load(&db) == Prefs::default());
         let mut p = Prefs { english: true, overlay_secs: 8.0, bg_path: "/pics".into(), medley_bpm: 132.0, ..Default::default() };
         p.style.fill = [1, 2, 255];
+        p.rhythm_on = true;
+        p.rhythms[0].hits.push((360, 36, 90));
+        p.rhythms.push(Rhythm::of("ของฉัน", Vec::new()));
+        p.rhythm = p.rhythms.len() - 1;
         p.style.family = "Noto Sans Thai".into();
         p.engine.groups[4].strip.gain = 0.5;
         p.engine.groups[0].icon = "piano.png".into();
@@ -238,5 +258,7 @@ mod tests {
         assert!(Prefs::load(&db) == p);
         set_setting(&db, "lyric_fill", "nonsense");
         assert_eq!(Prefs::load(&db).style.fill, Style::default().fill);
+        set_setting(&db, "rhythms", "[]");
+        assert_eq!(Prefs::load(&db).rhythms, rhythm::builtin());
     }
 }

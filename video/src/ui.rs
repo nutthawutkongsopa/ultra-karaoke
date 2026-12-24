@@ -164,13 +164,13 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
     let (cues, beat, vocal_ch, bytes) = match files {
         Some((lyr, cur)) => {
             let midi = player::parse_midi(&bytes)?;
-            (cues_of(lyr, cur, Some(&midi))?.1, 60.0 / midi.initial_bpm, 8, bytes)
+            (cues_of(lyr, cur, Some(&midi))?.1, 60.0 / midi.bpm_at(0), 8, bytes)
         }
         None => {
             let l = library::load(song)?;
             let cues = l.lines.iter().map(|x| Cue { times: seconds(&x.ticks, |t| l.midi.secs_at(t)), text: x.text.clone() }).collect();
             let bytes = if song.kind == "EMK" { emk::decode(&bytes)?.midi } else { bytes };
-            (cues, 60.0 / l.midi.initial_bpm, l.vocal_ch, bytes)
+            (cues, 60.0 / l.midi.bpm_at(0), l.vocal_ch, bytes)
         }
     };
     Ok(Loaded { clip: clip(cues, beat), midi: Some((bytes, vocal_ch)) })

@@ -16,6 +16,7 @@ mod media;
 mod ncn;
 mod player;
 mod prefs;
+mod rhythm;
 mod theme;
 mod update;
 

@@ -2,6 +2,7 @@
 //! type anywhere to search, overlays pop up and hide themselves.
 
 mod manage;
+mod rhythms;
 mod settings;
 
 use crate::i18n::t;
@@ -10,8 +11,9 @@ use crate::lyrics::{self, Renderer, Style};
 use crate::media::{self, Media, Side};
 use crate::ncn::Line;
 use crate::engine::EngineCfg;
-use crate::player::Player;
+use crate::player::{Midi, Next, Player};
 use crate::prefs::Prefs;
+use crate::rhythm::Rhythm;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Key, Modifiers, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
 use rusqlite::Connection;
@@ -72,6 +74,18 @@ struct Now {
     profile: String,
 }
 
+/// Something played while no song is.
+#[derive(Clone, Copy, PartialEq)]
+enum Preview {
+    /// The rhythm alone, from the stage or its window.
+    Rhythm,
+    /// The medley cut being set in the song list.
+    Cut,
+}
+
+/// What a lined-up medley song was prepared from; a change means preparing it again.
+type NextKey = (String, Option<(u32, u32)>, i32, f64);
+
 /// Background image / slideshow state.
 #[derive(Default)]
 struct Bg {
@@ -113,6 +127,12 @@ pub struct App {
     volume: f32,
     vocal_off: bool,
     medley: bool,
+    /// The queue's first song, already handed to the player (None inside: it can't be).
+    next: Option<(NextKey, Option<Now>)>,
+    preview: Option<Preview>,
+    /// What the player's drum loop was last set to.
+    rhythm_sent: Option<Rhythm>,
+    rhythm_win: Option<rhythms::RhythmWin>,
     renderer: Renderer,
     families: Vec<String>,
     tex: HashMap<String, Tex>,
@@ -383,6 +403,10 @@ impl App {
             volume: 0.8,
             vocal_off: false,
             medley: false,
+            next: None,
+            preview: None,
+            rhythm_sent: None,
+            rhythm_win: None,
             renderer,
             families: Vec::new(),
             tex: HashMap::new(),
@@ -455,6 +479,9 @@ impl App {
     fn restart_audio(&mut self) {
         self._stream = None;
         self.player = None;
+        self.next = None;
+        self.preview = None;
+        self.rhythm_sent = None;
         if self.sf_path.is_empty() {
             self.toast(0.0, t("ยังไม่ได้เลือกซาวด์ฟ้อนท์ (.sf2) กด F12 เพื่อตั้งค่า"));
             return;
@@ -498,13 +525,110 @@ impl App {
         self.dirs.lines().map(str::trim).find(|d| !d.is_empty()).map_or_else(library::data_dir, PathBuf::from)
     }
 
-    fn play_next(&mut self) {
+    /// Move the current song to the history.
+    fn retire_now(&mut self) {
         if let Some(n) = self.now.take() {
             self.history.push(n.song);
             if self.history.len() > 200 {
                 self.history.remove(0);
             }
         }
+    }
+
+    /// Medley cut in bars: set in the queue, else saved for the song, else worked out.
+    fn cut_of(&self, song: &Song, l: &library::Loaded) -> (u32, u32) {
+        song.cut.or_else(|| library::song_cut(&self.db, &song.path)).unwrap_or_else(|| default_cut(&l.lines, &l.midi))
+    }
+
+    /// Tempo as `147 BPM (+7)`. `change`: BPM added, or the speed of MP3/video, whose BPM is not known.
+    fn tempo_label(&self, change: f64, bpm: f64) -> String {
+        let midi = self.now.is_some() || self.preview.is_some();
+        let tempo = t("เทมโป");
+        match &self.media {
+            Some(_) => format!("{tempo} {:.0}%", change * 100.0),
+            None if !midi => format!("{tempo} -"),
+            None if change.round() == 0.0 => format!("{tempo} {bpm:.0} BPM"),
+            None => format!("{tempo} {bpm:.0} BPM ({change:+.0})"),
+        }
+    }
+
+    fn stop_preview(&mut self) {
+        if self.preview.take().is_some() && self.now.is_none() {
+            self.with_player(|p| p.stop());
+        }
+    }
+
+    /// Read a MIDI song; in a medley at the common tempo, with its cut as (start, end) ticks.
+    fn prepare(&self, song: Song) -> Result<(Midi, Now, Option<(u32, u32)>), String> {
+        let mut l = library::load(&song)?;
+        let cut = self.medley.then(|| {
+            l.midi.single_tempo(self.prefs.medley_bpm);
+            let bar = l.midi.bar_ticks().max(1);
+            let (a, b) = self.cut_of(&song, &l);
+            (a * bar, b * bar)
+        });
+        let profile = library::song_profile(&self.db, &song.path);
+        Ok((l.midi, Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0), profile }, cut))
+    }
+
+    /// Switch to the song's own mixer profile, else the default one; synth_keep and a medley leave the current one.
+    fn use_profile(&mut self, profile: &str) {
+        let want = self.prefs.engine.profiles.iter().position(|p| p.name == profile).unwrap_or(0);
+        if !self.prefs.synth_keep && !self.medley && want != self.prefs.engine.profile {
+            let mut cfg = self.prefs.engine.clone();
+            cfg.set_profile(want);
+            let dev = self.prefs.audio_device.clone();
+            self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, 0.0);
+        }
+    }
+
+    /// Medley: keep the queue's first song lined up in the player, so it can start on the beat.
+    fn sync_next(&mut self) {
+        let song = self.queue.first().filter(|s| self.medley && self.now.is_some() && self.media.is_none() && !library::is_media(s));
+        let Some(song) = song else {
+            if self.next.is_some() && self.with_player(|p| p.set_next(None)).unwrap_or(true) {
+                self.next = None;
+            }
+            return;
+        };
+        let key: NextKey = (song.path.clone(), song.cut, song.transpose, self.prefs.medley_bpm);
+        if self.next.as_ref().is_some_and(|n| n.0 == key) {
+            return;
+        }
+        // an unreadable song is reported by play_next when its turn comes
+        let (next, now) = match self.prepare(song.clone()) {
+            Ok((midi, now, Some((start, end)))) => (Some(Next { midi, start, end, transpose: now.song.transpose, vocal_ch: now.vocal_ch }), Some(now)),
+            _ => (None, None),
+        };
+        if self.with_player(|p| p.set_next(next)).unwrap_or(false) {
+            self.next = Some((key, now));
+        }
+    }
+
+    /// The player went on to the lined-up song by itself: catch up with it.
+    fn adopt_next(&mut self) {
+        let Some((_, Some(now))) = self.next.take() else { return };
+        self.retire_now();
+        self.tex.clear();
+        if self.queue.first().is_some_and(|s| s.path == now.song.path) {
+            self.queue.remove(0);
+        }
+        self.now = Some(now);
+        self.detail_until = 0.0;
+    }
+
+    /// Go to the next queued song; in a medley, at the next bar line.
+    fn skip(&mut self) {
+        self.sync_next();
+        if !self.with_player(Player::next_at_bar).unwrap_or(false) {
+            self.play_next();
+        }
+    }
+
+    fn play_next(&mut self) {
+        self.next = None;
+        self.preview = None;
+        self.retire_now();
         self.tex.clear();
         self.close_media();
         while !self.queue.is_empty() {
@@ -526,42 +650,28 @@ impl App {
                 }
                 continue;
             }
-            match library::load(&song) {
-                Ok(l) => {
-                    let (t, mute) = (song.transpose, self.vocal_off.then_some(l.vocal_ch));
-                    let cut = self.medley.then(|| {
-                        let bar = l.midi.bar_ticks().max(1);
-                        let (a, b) = song.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
-                        (a * bar, b * bar, (self.prefs.medley_bpm / l.midi.initial_bpm).clamp(0.5, 2.0))
-                    });
-                    let vocal_ch = l.vocal_ch;
-                    // the song's own mixer profile, else the default one (before load, so it seeks with it);
-                    // synth_keep leaves the current one
-                    let profile = library::song_profile(&self.db, &song.path);
-                    let want = self.prefs.engine.profiles.iter().position(|p| p.name == profile).unwrap_or(0);
-                    if !self.prefs.synth_keep && want != self.prefs.engine.profile {
-                        let mut cfg = self.prefs.engine.clone();
-                        cfg.set_profile(want);
-                        let dev = self.prefs.audio_device.clone();
-                        self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, 0.0);
-                    }
+            let title = song.title.clone();
+            match self.prepare(song) {
+                Ok((midi, now, cut)) => {
+                    self.use_profile(&now.profile); // before load, so it seeks with it
+                    let mute = self.vocal_off.then_some(now.vocal_ch);
                     self.with_player(|p| {
-                        p.melody_ch = vocal_ch;
-                        p.load(l.midi);
-                        p.set_transpose(t);
+                        p.melody_ch = now.vocal_ch;
+                        p.load(midi);
+                        p.set_transpose(now.song.transpose);
                         p.set_mute(mute);
-                        p.speed = 1.0;
-                        if let Some((start, end, speed)) = cut {
+                        p.bpm_add = 0.0;
+                        if let Some((start, end)) = cut {
                             p.seek(start);
                             p.stop_at = Some(end);
-                            p.speed = speed;
+                            p.rhythm_from(start);
                         }
                     });
-                    self.now = Some(Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0), profile });
+                    self.now = Some(now);
                     self.detail_until = if self.medley { 0.0 } else { f64::INFINITY }; // title card until the first lyric
                     return;
                 }
-                Err(e) => self.toast(0.0, format!("{}: {e}", song.title)),
+                Err(e) => self.toast(0.0, format!("{title}: {e}")),
             }
         }
         self.with_player(|p| p.stop());
@@ -581,6 +691,7 @@ impl App {
             self.history.push(n.song);
         }
         self.close_media();
+        self.preview = None;
         self.with_player(|p| p.stop());
     }
 
@@ -832,7 +943,7 @@ impl App {
         let Some(s) = self.sel_queue().and_then(|i| self.queue.get(i)) else { return };
         let Ok(l) = library::load(s) else { return };
         let bars = l.midi.end_tick / l.midi.bar_ticks().max(1) + 1;
-        let (a, b) = s.cut.unwrap_or_else(|| default_cut(&l.lines, &l.midi));
+        let (a, b) = self.cut_of(s, &l);
         self.overlay = Overlay::Medley(a.min(bars - 1), b.min(bars), bars);
     }
 
@@ -934,6 +1045,8 @@ impl App {
                 let state = if self.prefs.show_progress { t("เปิด") } else { t("ปิด") };
                 self.toast(now, format!("{}: {state}", t("แถบความคืบหน้า")));
             }
+            (Key::Enter, _) if ctrl => self.toggle_solo(now),
+            (Key::R, _) if ctrl => self.toggle_rhythm(now),
             (Key::F4, _) => {
                 self.medley = !self.medley;
                 let msg = if self.medley {
@@ -953,9 +1066,9 @@ impl App {
             }
             (Key::F6, _) => self.toggle_pause(),
             (Key::F7, _) => self.stop(),
-            (Key::End, _) => self.play_next(), // skip to the next queued song
+            (Key::End, _) => self.skip(), // skip to the next queued song
             (Key::F8, _) => self.play_previous(),
-            (Key::F9, _) => self.play_next(),
+            (Key::F9, _) => self.skip(),
             (Key::Space, Overlay::None) => self.detail_until = now + 4.0,
             (Key::Space, Overlay::Playlist) if self.medley => self.edit_medley(),
             (Key::S, Overlay::Playlist) if ctrl => self.save_playlist(now),
@@ -970,19 +1083,19 @@ impl App {
             }
             (Key::ArrowUp | Key::ArrowDown, _) if ctrl => self.ctrl_updown(if key == Key::ArrowUp { 1 } else { -1 }, now),
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) if ctrl => {
-                let d = if key == Key::ArrowRight { 0.05 } else { -0.05 };
+                let d = if key == Key::ArrowRight { 1.0 } else { -1.0 };
                 let speed = match &mut self.media {
                     Some(m) => {
-                        m.set_speed((m.speed + d).clamp(0.5, 1.5));
-                        Some(m.speed)
+                        m.set_speed((m.speed + d * 0.05).clamp(0.5, 1.5));
+                        Some((m.speed, 0.0))
                     }
                     None => self.with_player(|p| {
-                        p.speed = (p.speed + d).clamp(0.5, 1.5);
-                        p.speed
+                        p.change_bpm(d);
+                        (p.bpm_add, p.bpm())
                     }),
                 };
-                if let Some(s) = speed {
-                    self.toast(now, format!("{} {:.0}%", t("เทมโป"), s * 100.0));
+                if let Some((s, bpm)) = speed {
+                    self.toast(now, self.tempo_label(s, bpm));
                 }
             }
             (Key::Insert, _) => self.change_key(1, now),
@@ -1064,7 +1177,7 @@ impl App {
                 };
                 self.queue.insert(0, s);
                 self.overlay = Overlay::None;
-                self.play_next();
+                self.skip();
             }
             _ => {}
         }
@@ -1092,6 +1205,7 @@ impl App {
             self.open_manage();
             ui.close();
         }
+        ui.menu_button(t("จังหวะ"), |ui| self.rhythm_menu(ui));
         if ui.button(format!("{}  F12", t("ตั้งค่า…"))).clicked() {
             self.show_settings = true;
             ui.close();
@@ -1406,18 +1520,17 @@ impl App {
             // no beat grid: the lyric clock stands in for ticks
             Some(m) => (m.tick(), m.playing(), m.transpose, m.speed, m.duration(), media::PPQ, 120.0, (4, 4), (0, 0)),
             None => self
-                .with_player(|p| (p.tick(), p.playing, p.transpose, p.speed, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat()))
-                .unwrap_or((0, false, 0, 1.0, 0.0, 96, 120.0, (4, 4), (0, 0))),
+                .with_player(|p| (p.tick(), p.playing, p.transpose, p.bpm_add, p.duration(), p.ppq(), p.bpm(), p.time_sig(), p.bar_beat()))
+                .unwrap_or((0, false, 0, 0.0, 0.0, 96, 120.0, (4, 4), (0, 0))),
         };
 
         // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
         if main {
         let clock = if self.prefs.show_clock { format!("{}      ", chrono::Local::now().format("%H:%M")) } else { String::new() };
         let mut status = format!(
-            "{clock}{} {transpose:+}   {} {:.0}%   {} {}   {} {:.0}",
+            "{clock}{} {transpose:+}   {}   {} {}   {} {:.0}",
             t("คีย์"),
-            t("เทมโป"),
-            speed * 100.0,
+            self.tempo_label(speed, bpm),
             t("เสียงร้อง"),
             match &self.media {
                 Some(Media { vocal: Some(level), .. }) => format!("{level}%"),
@@ -1429,6 +1542,12 @@ impl App {
         );
         if self.medley {
             status += &format!("   {} ♩{:.0}", t("เมดเลย์"), self.prefs.medley_bpm);
+        }
+        if self.prefs.rhythm_on && !is_media {
+            status += &format!("   {} {}", t("จังหวะ"), self.rhythm_label());
+            if let Some(n) = self.with_player(|p| p.rhythm_at().0).flatten() {
+                status += &format!(" · {} {}", t("ท่อนส่ง"), n + 1);
+            }
         }
         if self.now.is_some() && !playing {
             status += &format!("   ⏸ {}", t("พัก"));
@@ -1446,13 +1565,33 @@ impl App {
 
         let Some(now) = &self.now else {
             let n = library::count(&self.db);
-            if self.prefs.show_welcome {
+            let solo = self.preview == Some(Preview::Rhythm);
+            if solo {
+                let c = rect.center() - Vec2::new(0.0, 60.0);
+                let fill = self.with_player(|p| p.rhythm_at().0).flatten();
+                let part = fill.map_or(t("จังหวะหลัก").to_string(), |n| format!("{} {}", t("ท่อนส่ง"), n + 1));
+                let name = self.prefs.rhythms[self.prefs.rhythm].name.clone();
+                let tt = self.text_tex(&ctx, "rhythm".into(), &name, 72.0, rect.width() * 0.8);
+                let (id, size) = (tt.unsung.id(), tt.size / ppp);
+                painter.image(id, Rect::from_center_size(c - Vec2::new(0.0, 80.0), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                painter.text(c, Align2::CENTER_CENTER, format!("♩ {bpm:.0}   ·   {part}"), FontId::proportional(28.0), GOLD);
+                for i in 0..4 {
+                    let col = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
+                    painter.circle_filled(c + Vec2::new((i as f32 - 1.5) * 44.0, 50.0), 13.0, col);
+                }
+                if main {
+                    painter.text(c + Vec2::new(0.0, 105.0), Align2::CENTER_CENTER, t("Ctrl+1–4 ท่อนส่ง   ·   Ctrl+←→ ความเร็ว   ·   F6 พัก   ·   Ctrl+Enter หยุด"),
+                        FontId::proportional(18.0), Color32::from_gray(190));
+                }
+            }
+            let welcome = self.prefs.show_welcome && !solo;
+            if welcome {
                 painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
                 painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
                     t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา"), FontId::proportional(28.0), Color32::WHITE);
             }
             if main {
-                if self.prefs.show_welcome {
+                if welcome {
                     painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
                         format!("{} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
                             settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู")),
@@ -1626,7 +1765,7 @@ impl App {
                 self.stop();
             }
             if button(Icon::Next, t("เพลงถัดไป (F9)")) {
-                self.play_next();
+                self.skip();
             }
             x += 8.0;
             // volume, right-aligned
@@ -1852,6 +1991,11 @@ impl eframe::App for App {
             };
             self.toast(now, msg);
         }
+        if self.with_player(Player::take_swapped).unwrap_or(false) {
+            self.adopt_next();
+        }
+        self.sync_next();
+        self.sync_rhythm();
         let done = match &mut self.media {
             Some(m) => {
                 let done = m.done();
@@ -1862,12 +2006,18 @@ impl eframe::App for App {
             }
             None => self.with_player(|p| p.done()).unwrap_or(false),
         };
+        if done && self.preview == Some(Preview::Cut) {
+            self.stop_preview();
+        }
         if done && self.now.is_some() {
             if self.prefs.auto_next || self.medley {
                 self.play_next();
             } else {
                 self.stop();
             }
+        }
+        if let Some(n) = ctx.input_mut(|i| rhythms::take_fill_key(&mut i.events)) {
+            self.play_fill(n, now);
         }
         let modal = self.delete_confirm.is_some() || self.confirm_exit || self.about_open || self.update_offer.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -1883,7 +2033,11 @@ impl eframe::App for App {
         } else if self.manage.is_some() {
             // the list window owns the keyboard
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                self.manage = None;
+                self.close_manage();
+            }
+        } else if self.rhythm_win.is_some() {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.close_rhythms();
             }
         } else if self.overlay == Overlay::None
             && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
@@ -1934,6 +2088,7 @@ impl eframe::App for App {
         }
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);
+        self.rhythms_ui(&ctx);
         if self.mixer_open
             && let Some(p) = self.player.clone()
         {
@@ -2006,7 +2161,7 @@ impl eframe::App for App {
                 self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }
         }
-        if self.now.is_some() || self.scan.is_some() {
+        if self.now.is_some() || self.scan.is_some() || self.preview.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast/slideshow timers

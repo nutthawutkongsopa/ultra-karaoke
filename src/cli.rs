@@ -20,6 +20,9 @@ const KEYS: &[(&str, &str)] = &[
     ("keep_played", "1/0: keep played songs in the queue"),
     ("overlay_secs", "seconds before the search box and queue hide, 2-30"),
     ("medley_bpm", "medley tempo, 40-240"),
+    ("rhythm_on", "1/0: play a drum rhythm instead of the songs' own drums"),
+    ("rhythm", "which rhythm, as its position in `rhythms`, from 0"),
+    ("rhythms", "JSON list of drum rhythms: name, bars, bpm, kit, vol, hits [tick (480 per beat), GM drum note, velocity], fills (4 one-bar lists of hits)"),
     ("update_hours", "hours between update checks, 0 = never, max 720"),
     ("on_top", "1/0: main window always on top"),
     ("second_screen", "1/0: show lyrics on a second screen"),
@@ -100,12 +103,15 @@ fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
             if *key == "engine" {
                 serde_json::from_str::<EngineCfg>(&value).map_err(|e| format!("engine: invalid JSON: {e}"))?;
             }
+            if *key == "rhythms" {
+                crate::rhythm::parse(&value).map_err(|e| format!("rhythms: invalid JSON: {e}"))?;
+            }
             let value = value.trim_end_matches('\n');
             set_setting(db, key, value);
             Prefs::load(db).save(db); // stores clamped/normalized values, so `show` prints what the app will use
             bump(db);
             let stored = show(db, key);
-            if *key != "engine" && !same(&stored, value) {
+            if !matches!(*key, "engine" | "rhythms") && !same(&stored, value) {
                 eprintln!("note: \"{value}\" was out of range or invalid; stored \"{stored}\"");
             }
             Ok(stored)
@@ -175,6 +181,7 @@ mod tests {
         assert_eq!(get_setting(&db, "settings_rev"), "1");
         assert!(run(&mut db, &["set", "nope", "1"]).is_err());
         assert!(run(&mut db, &["set", "engine", "{broken"]).is_err());
+        assert!(run(&mut db, &["set", "rhythms", "{broken"]).is_err());
         let engine = run(&mut db, &["get", "engine"]).unwrap();
         assert!(run(&mut db, &["set", "engine", &engine]).is_ok());
         assert!(run(&mut db, &["song-profile", "/a.emk", "ไม่มีโปรไฟล์นี้"]).is_err());

@@ -30,6 +30,8 @@ mod ncn;
 mod player;
 #[path = "../../src/prefs.rs"]
 mod prefs;
+#[path = "../../src/rhythm.rs"]
+mod rhythm;
 #[path = "../../src/theme.rs"]
 mod theme;
 mod ui;
