@@ -1,13 +1,14 @@
 //! MIDI sequencer + SoundFont synth, driven from the audio callback.
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
-use crate::engine::{EngineCfg, FxState, Speaker};
+use crate::engine::{EngineCfg, FxSlot, FxState, Speaker};
 use crate::rhythm::{self, Hit, Rhythm};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+use crate::vst::Plugin;
 use std::sync::Arc;
 
 const DRUMS: u8 = 9;
-const BLOCK: usize = 64;
+pub const BLOCK: usize = 64;
 
 #[derive(Clone, Copy)]
 enum Ev {
@@ -147,6 +148,44 @@ pub fn parse_midi(bytes: &[u8]) -> Result<Midi, String> {
     Ok(m)
 }
 
+/// Presets of a SoundFont file as (bank, program, name), sorted. Reads only its header, not the samples.
+pub fn presets(path: &str) -> std::io::Result<Vec<(u16, u8, String)>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut head = [0; 12];
+    f.read_exact(&mut head)?; // RIFF, size, sfbk
+    let mut v = Vec::new();
+    let mut chunk = [0; 8];
+    while f.read_exact(&mut chunk).is_ok() {
+        let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        match &chunk[..4] {
+            b"LIST" => {
+                let mut kind = [0; 4];
+                f.read_exact(&mut kind)?;
+                if &kind != b"pdta" {
+                    f.seek(SeekFrom::Current(i64::from(size) - 4))?;
+                }
+            }
+            b"phdr" => {
+                let mut b = Vec::new();
+                f.take(size.into()).read_to_end(&mut b)?;
+                let recs = b.chunks_exact(38);
+                let n = recs.len().saturating_sub(1); // the last one only marks the end
+                v.extend(recs.take(n).map(|r| {
+                    let name: String = r[..20].iter().take_while(|c| **c != 0).map(|&c| if (9..=126).contains(&c) { c as char } else { '?' }).collect();
+                    (u16::from_le_bytes([r[22], r[23]]), r[20], name)
+                }));
+                break;
+            }
+            _ => {
+                f.seek(SeekFrom::Current(size.into()))?;
+            }
+        }
+    }
+    v.sort();
+    Ok(v)
+}
+
 /// Synth output gain. The vendored rustysynth lets loud presets reach +4 dB (as BASSMIDI does);
 /// this pulls the whole mix back to HandyKaraoke's overall level (measured on the same song).
 const SYNTH_GAIN: f32 = 0.37;
@@ -196,11 +235,32 @@ struct Loop {
     fills: Vec<Vec<Hit>>,
 }
 
-/// One synthesizer instance: plays the channels routed to `bus` with SoundFont `sf`.
+/// One synthesizer instance: plays the channels routed to `bus` with SoundFont `sf`,
+/// or only synth-mixer group `group`, which has effects of its own.
 struct Slot {
     bus: usize,
     sf: usize,
+    group: Option<usize>,
+    fx: Vec<FxState>,
+    /// Plays instead of `synth`, which stays as the fallback for a plugin that does not load.
+    vsti: Option<Arc<Plugin>>,
     synth: Synthesizer,
+}
+
+impl Slot {
+    fn msg(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
+        match &self.vsti {
+            Some(p) => p.midi([cmd | ch, d1, d2]),
+            None => self.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32),
+        }
+    }
+
+    fn notes_off(&mut self, ch: u8, immediate: bool) {
+        match &self.vsti {
+            Some(p) => p.notes_off(ch),
+            None => self.synth.note_off_all_channel(ch as i32, immediate),
+        }
+    }
 }
 
 struct BusRt {
@@ -209,7 +269,18 @@ struct BusRt {
     fx: Vec<FxState>,
 }
 
+/// Run the effects of a chain that are switched on.
+fn run_fx(fx: &mut [FxState], slots: &[FxSlot], l: &mut [f32], r: &mut [f32]) {
+    for (fx, slot) in fx.iter_mut().zip(slots) {
+        if slot.on {
+            fx.run(&slot.params, l, r);
+        }
+    }
+}
+
 const NO_SLOT: u8 = u8::MAX;
+/// Controller not set by the song.
+const UNSET: u8 = u8::MAX;
 
 pub struct Player {
     soundfonts: Vec<Arc<SoundFont>>,
@@ -219,6 +290,11 @@ pub struct Player {
     master_fx: Vec<FxState>,
     /// Which slot a sounding note went to, so its note-off follows it.
     route: [[u8; 128]; 16],
+    /// Controllers and pitch bend per channel, for a plugin instrument the channel changes to.
+    cc: [[u8; 120]; 16],
+    bend: [[u8; 2]; 16],
+    /// Group whose plugin instrument a melodic channel plays now.
+    vsti_ch: [Option<usize>; 16],
     midi_outs: Vec<(String, midir::MidiOutputConnection)>,
     volume: f32,
     pub strips: [Strip; 16],
@@ -284,6 +360,9 @@ impl Player {
             buses: Vec::new(),
             master_fx: Vec::new(),
             route: [[NO_SLOT; 128]; 16],
+            cc: [[UNSET; 120]; 16],
+            bend: [[0, 64]; 16],
+            vsti_ch: [None; 16],
             midi_outs: Vec::new(),
             volume: 1.0,
             strips: [Strip::default(); 16],
@@ -332,21 +411,22 @@ impl Player {
         }
         let sr = self.sample_rate as f32;
         let n_sf = self.soundfonts.len();
-        let used = cfg.used_soundfonts(n_sf);
+        let states = |fx: &[FxSlot]| fx.iter().map(|f| FxState::new(f, sr)).collect();
         let mut slots = Vec::new();
-        for bus in 0..cfg.buses.len() {
-            for &sf in &used {
-                let mut synth = Synthesizer::new(&self.soundfonts[sf], &SynthesizerSettings::new(sr as i32)).map_err(|e| e.to_string())?;
-                synth.set_master_volume(SYNTH_GAIN); // overall level is applied once, after the mix
-                slots.push(Slot { bus, sf, synth });
-            }
+        for (bus, sf, group) in cfg.synths(n_sf) {
+            let mut synth = Synthesizer::new(&self.soundfonts[sf], &SynthesizerSettings::new(sr as i32)).map_err(|e| e.to_string())?;
+            synth.set_master_volume(SYNTH_GAIN); // overall level is applied once, after the mix
+            let vsti = group.and_then(|g| cfg.groups[g].vsti.as_ref()).and_then(|v| crate::vst::get(v.id));
+            slots.push(Slot { bus, sf, group, fx: group.map_or_else(Vec::new, |g| states(&cfg.groups[g].fx)), vsti, synth });
         }
+        // plugins outlive their slots: release what the old ones hold
+        self.slots.iter_mut().for_each(|s| (0..16).for_each(|ch| s.notes_off(ch, true)));
         self.buses = cfg
             .buses
             .iter()
-            .map(|b| BusRt { l: [0.0; BLOCK], r: [0.0; BLOCK], fx: b.fx.iter().map(|f| FxState::new(f.kind, sr)).collect() })
+            .map(|b| BusRt { l: [0.0; BLOCK], r: [0.0; BLOCK], fx: states(&b.fx) })
             .collect();
-        self.master_fx = cfg.master.iter().map(|f| FxState::new(f.kind, sr)).collect();
+        self.master_fx = states(&cfg.master);
         self.slots = slots;
         self.bus_peaks = vec![0.0; cfg.buses.len()];
         self.cfg = cfg;
@@ -359,10 +439,17 @@ impl Player {
 
     /// Update FX parameters / gains / speakers without rebuilding synths (same shape required).
     pub fn tweak(&mut self, cfg: EngineCfg) -> Result<(), String> {
+        let n_sf = self.soundfonts.len();
+        let same_fx = |a: &[FxSlot], b: &[FxSlot]| a.iter().map(FxSlot::shape).eq(b.iter().map(FxSlot::shape));
+        let synths = cfg.synths(n_sf);
         let same_shape = cfg.buses.len() == self.cfg.buses.len()
-            && cfg.buses.iter().zip(&self.cfg.buses).all(|(a, b)| a.channels == b.channels && a.fx.iter().map(|f| f.kind).eq(b.fx.iter().map(|f| f.kind)))
-            && cfg.master.iter().map(|f| f.kind).eq(self.cfg.master.iter().map(|f| f.kind))
-            && cfg.used_soundfonts(self.soundfonts.len()) == self.cfg.used_soundfonts(self.soundfonts.len())
+            && cfg.buses.iter().zip(&self.cfg.buses).all(|(a, b)| a.channels == b.channels && same_fx(&a.fx, &b.fx))
+            && same_fx(&cfg.master, &self.cfg.master)
+            && synths == self.cfg.synths(n_sf)
+            && synths.iter().filter_map(|s| s.2).all(|g| {
+                let (a, b) = (&cfg.groups[g], &self.cfg.groups[g]);
+                same_fx(&a.fx, &b.fx) && a.vsti.as_ref().map(|v| v.id) == b.vsti.as_ref().map(|v| v.id)
+            })
             && cfg.extra_soundfonts == self.cfg.extra_soundfonts
             && cfg.midi_out == self.cfg.midi_out;
         if same_shape {
@@ -391,6 +478,13 @@ impl Player {
 
     fn reset_synths(&mut self) {
         for s in &mut self.slots {
+            if s.vsti.is_some() {
+                for ch in 0..16 {
+                    s.notes_off(ch, true);
+                    s.msg(ch, 0xB0, 121, 0); // controllers to their defaults
+                    s.msg(ch, 0xE0, 0, 64);
+                }
+            }
             s.synth.reset();
             s.synth.set_master_volume(SYNTH_GAIN);
         }
@@ -410,9 +504,19 @@ impl Player {
     }
 
     fn slot_for(&self, ch: u8, inst: Option<usize>) -> usize {
+        if let Some(own) = self.slots.iter().position(|s| s.group.is_some() && s.group == inst) {
+            return own;
+        }
         let bus = self.cfg.bus_for(ch, inst);
         let sf = self.cfg.sf_for(inst, self.soundfonts.len());
-        self.slots.iter().position(|s| s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
+        self.slots.iter().position(|s| s.group.is_none() && s.bus == bus && s.sf == sf).or_else(|| self.slots.iter().position(|s| s.bus == bus)).unwrap_or(0)
+    }
+
+    /// Synth-mixer level put into the notes themselves. A group with effects has its fader after
+    /// them instead (`mix`), so turning it down does not change what the effects do.
+    fn note_gain(&self, ch: u8, group: Option<usize>) -> f32 {
+        let own = self.cfg.midi_out[ch as usize].is_none() && group.is_some_and(|g| self.slots.iter().any(|s| s.group == Some(g)));
+        if own { 1.0 } else { self.cfg.inst_gain(group) }
     }
 
     pub fn load(&mut self, midi: Midi) {
@@ -556,7 +660,7 @@ impl Player {
         let over = ((self.tick - end as f64) * self.us_per_qn / 1e6 / m.ppq as f64 / self.speed()).clamp(0.0, block);
         for ch in 0..16 {
             for slot in &mut self.slots {
-                slot.synth.note_off_all_channel(ch as i32, false);
+                slot.notes_off(ch, false);
             }
             // controllers (pedal, bend, expression), then RPN bend range and tuning, back to default
             for (cc, v) in [(121, 0), (0, 0), (101, 0), (100, 0), (6, 2), (38, 0), (100, 1), (6, 64), (38, 0), (100, 2), (6, 64), (101, 127), (100, 127)] {
@@ -608,7 +712,7 @@ impl Player {
     pub fn set_mute(&mut self, ch: Option<u8>) {
         if let Some(c) = ch.or(self.muted) {
             for s in &mut self.slots {
-                s.synth.note_off_all_channel(c as i32, false);
+                s.notes_off(c, false);
             }
         }
         self.muted = ch;
@@ -677,7 +781,7 @@ impl Player {
         self.transpose = t.clamp(-12, 12);
         // held notes were started at the old pitch
         for s in &mut self.slots {
-            s.synth.note_off_all(true);
+            (0..16).for_each(|ch| s.notes_off(ch, true));
         }
         self.route = [[NO_SLOT; 128]; 16];
         self.all_notes_off_hw();
@@ -686,7 +790,7 @@ impl Player {
     fn send(&mut self, ch: u8, cmd: u8, d1: u8, d2: u8) {
         // synth mixer: drum pieces share channel 10, so their level is the note's velocity
         let d2 = if cmd == 0x90 && d2 > 0 && ch == DRUMS {
-            let g = self.cfg.inst_gain(self.group(ch, d1));
+            let g = self.note_gain(ch, self.group(ch, d1));
             if g <= 0.0 {
                 return; // muted / another strip soloed
             }
@@ -708,18 +812,27 @@ impl Player {
             0x90 if d2 > 0 => {
                 let inst = self.group(ch, d1);
                 let lv = d2 as f32 / 127.0 * if ch == DRUMS { 1.0 } else { self.eff_vol(ch) as f32 / 127.0 };
+                let s = self.slot_for(ch, inst);
+                if self.slots[s].group.is_some() {
+                    // shortcut: one effect chain has one output, so a group playing on channels of different buses
+                    // moves whole to the bus of its latest note; give it a chain per bus if that is ever heard
+                    self.slots[s].bus = self.cfg.bus_for(ch, inst);
+                }
+                if self.slots[s].vsti.is_some() && self.eff_vol(ch) == 0 {
+                    return; // plugins may ignore the volume controller
+                }
+                let lv = if self.slots[s].group.is_some() { lv * self.cfg.inst_gain(inst) } else { lv }; // its fader is not in the note
                 if let Some(l) = inst.and_then(|g| self.inst_levels.get_mut(g)) {
                     *l = l.max(lv);
                 }
-                let s = self.slot_for(ch, inst);
                 self.route[c][d1 as usize & 127] = s as u8;
-                self.slots[s].synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+                self.slots[s].msg(ch, cmd, d1, d2);
             }
             0x80 | 0x90 => {
                 let s = std::mem::replace(&mut self.route[c][d1 as usize & 127], NO_SLOT);
                 for (i, slot) in self.slots.iter_mut().enumerate() {
                     if s == NO_SLOT || i == s as usize {
-                        slot.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+                        slot.msg(ch, cmd, d1, d2);
                     }
                 }
             }
@@ -733,15 +846,50 @@ impl Player {
                     synth.process_midi_message(ch as i32, 0xB0, 0, bank as i32);
                     synth.process_midi_message(ch as i32, 0xC0, prog as i32, 0);
                 }
+                self.join_vsti(ch);
             }
             // controllers, bends: every synth keeps the same channel state
             _ => {
                 if cmd == 0xB0 && d1 == 0 {
                     self.song[c].bank = d2;
                 }
-                for slot in &mut self.slots {
-                    slot.synth.process_midi_message(ch as i32, cmd as i32, d1 as i32, d2 as i32);
+                match (cmd, d1) {
+                    (0xB0, 121) => [1, 11, 64, 65, 66, 67].iter().for_each(|&k| self.cc[c][k] = UNSET),
+                    (0xB0, k) if k < 120 => self.cc[c][k as usize] = d2,
+                    (0xE0, _) => self.bend[c] = [d1, d2],
+                    _ => {}
                 }
+                for slot in &mut self.slots {
+                    // plugins get no program changes, so no banks either; many play all channels as
+                    // one, so they get the controllers of only the channels that play them
+                    let hears = if ch == DRUMS { slot.group.is_some_and(|g| self.cfg.groups[g].drum) } else { slot.group == self.vsti_ch[c] };
+                    if slot.vsti.is_none() || (hears && !(cmd == 0xB0 && matches!(d1, 0 | 32))) {
+                        slot.msg(ch, cmd, d1, d2);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A melodic channel's program may have moved it to or from a plugin instrument: let go of the
+    /// old one, and give the new one the channel's controllers.
+    fn join_vsti(&mut self, ch: u8) {
+        let c = ch as usize;
+        let now = self.group(ch, 0).filter(|g| ch != DRUMS && self.slots.iter().any(|s| s.vsti.is_some() && s.group == Some(*g)));
+        if now == self.vsti_ch[c] {
+            return;
+        }
+        let old = std::mem::replace(&mut self.vsti_ch[c], now);
+        for s in self.slots.iter_mut().filter(|s| s.vsti.is_some() && s.group.is_some()) {
+            if s.group == old {
+                s.msg(ch, 0xB0, 64, 0); // notes held by the pedal
+            } else if s.group == now {
+                for (k, &v) in self.cc[c].iter().enumerate() {
+                    if v != UNSET && !matches!(k, 0 | 32 | 6 | 38 | 96..=101) {
+                        s.msg(ch, 0xB0, k as u8, v);
+                    }
+                }
+                s.msg(ch, 0xE0, self.bend[c][0], self.bend[c][1]);
             }
         }
     }
@@ -756,15 +904,6 @@ impl Player {
         } else {
             self.group(ch, 0).and_then(hit)
         }
-    }
-
-    /// Presets in SoundFont `sf` as (bank, program, name), sorted.
-    pub fn presets(&self, sf: usize) -> Vec<(u16, u8, String)> {
-        let mut v: Vec<_> = self.soundfonts.get(sf).map_or(&[][..], |s| s.get_presets()).iter()
-            .map(|p| (p.get_bank_number() as u16, p.get_patch_number() as u8, p.get_name().to_string()))
-            .collect();
-        v.sort();
-        v
     }
 
     fn audible(&self, ch: usize) -> bool {
@@ -792,7 +931,7 @@ impl Player {
             return 0;
         }
         // melodic synth-mixer strips scale the channel; drum pieces are scaled per note in `send`
-        let g = if ch == DRUMS { 1.0 } else { self.cfg.inst_gain(self.group(ch, 0)) };
+        let g = if ch == DRUMS { 1.0 } else { self.note_gain(ch, self.group(ch, 0)) };
         (self.strips[ch as usize].vol.unwrap_or(self.song[ch as usize].vol) as f32 * g).round().clamp(0.0, 127.0) as u8
     }
 
@@ -829,6 +968,8 @@ impl Player {
     /// `pedal`: replay the sustain pedal too (it would hold the previous medley song's notes).
     fn chase(&mut self, target: u32, pedal: bool) {
         self.song = [SONG_CH; 16];
+        (self.cc, self.bend) = ([[UNSET; 120]; 16], [[0, 64]; 16]);
+        self.vsti_ch = [None; 16];
         self.us_per_qn = 500_000.0;
         self.idx = 0;
         let Some(m) = self.midi.take() else { return };
@@ -937,27 +1078,35 @@ impl Player {
 
     /// Render every synth into its bus, run bus FX + speaker routing, then the master chain.
     fn mix(&mut self) {
+        crate::vst::set_tempo(self.bpm());
         for b in &mut self.buses {
             b.l = [0.0; BLOCK];
             b.r = [0.0; BLOCK];
         }
         let (mut tl, mut tr) = ([0f32; BLOCK], [0f32; BLOCK]);
         for s in &mut self.slots {
-            s.synth.render(&mut tl, &mut tr);
+            match &s.vsti {
+                Some(p) => {
+                    (tl, tr) = ([0.0; BLOCK], [0.0; BLOCK]);
+                    p.process(&mut tl, &mut tr);
+                }
+                None => s.synth.render(&mut tl, &mut tr),
+            }
+            let mut gain = 1.0;
+            if let Some(g) = s.group {
+                run_fx(&mut s.fx, &self.cfg.groups[g].fx, &mut tl, &mut tr);
+                gain = self.cfg.inst_gain(s.group);
+            }
             let b = &mut self.buses[s.bus];
             for i in 0..BLOCK {
-                b.l[i] += tl[i];
-                b.r[i] += tr[i];
+                b.l[i] += tl[i] * gain;
+                b.r[i] += tr[i] * gain;
             }
         }
         let (mut ml, mut mr) = ([0f32; BLOCK], [0f32; BLOCK]);
         let mut bus_peak_max = Vec::with_capacity(self.buses.len());
         for (b, cfg) in self.buses.iter_mut().zip(&self.cfg.buses) {
-            for (fx, slot) in b.fx.iter_mut().zip(&cfg.fx) {
-                if slot.on {
-                    fx.run(&slot.params, &mut b.l, &mut b.r);
-                }
-            }
+            run_fx(&mut b.fx, &cfg.fx, &mut b.l, &mut b.r);
             let mut peak = 0f32;
             for i in 0..BLOCK {
                 let (l, r) = (b.l[i] * cfg.gain, b.r[i] * cfg.gain);
@@ -977,11 +1126,7 @@ impl Player {
         for (p, b) in self.bus_peaks.iter_mut().zip(bus_peak_max) {
             *p = p.max(b);
         }
-        for (fx, slot) in self.master_fx.iter_mut().zip(&self.cfg.master) {
-            if slot.on {
-                fx.run(&slot.params, &mut ml, &mut mr);
-            }
-        }
+        run_fx(&mut self.master_fx, &self.cfg.master, &mut ml, &mut mr);
         for i in 0..BLOCK {
             self.left[i] = ml[i] * self.volume;
             self.right[i] = mr[i] * self.volume;
@@ -1273,9 +1418,159 @@ mod tests {
         let s = p.route[0][60] as usize;
         assert_eq!((p.slots[s].bus, p.slots[s].sf), (1, 1));
         assert_eq!((p.preset_for(0, 1), p.preset_for(0, 0), p.preset_for(9, 1)), (Some((0, 40)), None, None));
-        assert!(p.presets(1).iter().any(|x| x.0 == 128)); // drum kits are listed too
+        // the header alone lists the same presets, drum kits too
+        let mut own: Vec<_> = sf.get_presets().iter().map(|p| (p.get_bank_number() as u16, p.get_patch_number() as u8, p.get_name().to_string())).collect();
+        own.sort();
+        let read = presets("/usr/share/sounds/sf2/default-GM.sf2").unwrap();
+        assert!(read == own && read.iter().any(|x| x.0 == 128));
         let (l, r): (f32, f32) = buf.chunks(2).fold((0.0, 0.0), |a, x| (a.0 + x[0] * x[0], a.1 + x[1] * x[1]));
         assert!(l > 0.1 && r == 0.0, "left {l} right {r}");
+        // an effect on the strip does not move it to another bus: it follows the channel it plays on
+        let mut cfg = p.cfg.clone();
+        cfg.groups[0].fx.push(crate::engine::FxSlot::new(crate::engine::FxKind::Echo));
+        p.tweak(cfg).unwrap();
+        for (ch, bus) in [(0u8, 1), (3, 0), (0, 1)] {
+            p.dispatch(Ev::Msg { ch, cmd: 0xC0, d1: 5, d2: 0 });
+            p.dispatch(Ev::Msg { ch, cmd: 0x90, d1: 60, d2: 100 });
+            let s = &p.slots[p.route[ch as usize][60] as usize];
+            assert_eq!((s.group, s.bus), (Some(0), bus));
+        }
+    }
+
+    /// A synth-mixer group's own effects change only that group, and its fader comes after them.
+    #[test]
+    fn group_effects() {
+        use crate::engine::{FxKind, FxSlot};
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let render = |edit: &dyn Fn(&mut EngineCfg)| {
+            let mut cfg = EngineCfg::default();
+            edit(&mut cfg);
+            let mut p = Player::new(vec![sf.clone()], 44100, EngineCfg::default()).unwrap();
+            p.load(parse_midi(&smf()).unwrap());
+            p.tweak(cfg).unwrap(); // the way the mixer applies it
+            let mut buf = vec![0f32; 44100];
+            p.fill(&mut buf, 2);
+            buf
+        };
+        let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
+        let hot = |c: &mut EngineCfg, g: usize| c.groups[g].fx.push(FxSlot { params: vec![40.0, 12000.0, 1.0], ..FxSlot::new(FxKind::Distortion) });
+        let g = EngineCfg::default().group_tables().0[5] as usize; // the song plays program 5
+        let dry = render(&|_| {});
+        let wet = render(&|c| hot(c, g));
+        assert!(rms(&dry) > 1e-4 && rms(&wet) > rms(&dry) * 1.5, "{} {}", rms(&dry), rms(&wet));
+        // another instrument's effects do not touch it
+        let other = render(&|c| hot(c, g + 1));
+        assert!(dry.iter().zip(&other).all(|(a, b)| (a - b).abs() < 1e-5));
+        // half fader = exactly half the distorted sound; muted = silent
+        let half = render(&|c| { hot(c, g); c.groups[g].strip.gain = 0.5 });
+        assert!(wet.iter().zip(&half).all(|(a, b)| (a * 0.5 - b).abs() < 1e-5));
+        assert_eq!(rms(&render(&|c| { hot(c, g); c.groups[g].strip.mute = true })), 0.0);
+    }
+
+    /// A plugin instrument gets its group's notes and its channels' controllers, and nothing else.
+    #[test]
+    fn plugin_instrument() {
+        use crate::vst::{Backend, VstSlot};
+        use std::sync::{Mutex, atomic::AtomicU64};
+        #[derive(Default)]
+        struct Fake(Arc<Mutex<Vec<[u8; 3]>>>, AtomicU64);
+        impl Backend for Fake {
+            fn name(&self) -> (String, String) {
+                Default::default()
+            }
+            fn instrument(&self) -> bool {
+                true
+            }
+            fn set_sample_rate(&self, _: f32) {}
+            fn restart(&self) {}
+            fn process(&self, l: &mut [f32], r: &mut [f32], midi: &[[u8; 3]]) -> Option<bool> {
+                self.0.lock().unwrap().extend(midi);
+                l.fill(0.25);
+                r.fill(0.25);
+                Some(true)
+            }
+            fn changed_at(&self) -> &AtomicU64 {
+                &self.1
+            }
+            fn param_count(&self) -> i32 {
+                0
+            }
+            fn param(&self, _: i32) -> (String, f32, String) {
+                Default::default()
+            }
+            fn set_param(&self, _: i32, _: f32) {}
+            fn state(&self) -> String {
+                String::new()
+            }
+            fn set_state(&self, _: &str) {}
+            fn has_editor(&self) -> bool {
+                false
+            }
+            fn editor_size(&self) -> Option<(u32, u32)> {
+                None
+            }
+            fn open_editor(&self, _: *mut std::ffi::c_void) -> Result<(), String> {
+                Ok(())
+            }
+            fn close_editor(&self) {}
+            fn idle_editor(&self) -> Option<(u32, u32)> {
+                None
+            }
+        }
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        crate::vst::install(77, Box::new(Fake(got.clone(), AtomicU64::new(0))));
+        let mut cfg = EngineCfg::default();
+        let g = cfg.group_tables().0[5] as usize;
+        cfg.groups[g].vsti = Some(VstSlot { id: 77, ..Default::default() });
+        let mut p = Player::new(vec![sf], 44100, EngineCfg::default()).unwrap();
+        p.tweak(cfg.clone()).unwrap(); // the way the mixer applies it
+        let mut buf = [0f32; BLOCK * 2];
+        let mut take = |p: &mut Player| {
+            p.fill(&mut buf, 2);
+            std::mem::take(&mut *got.lock().unwrap())
+        };
+        p.send(0, 0xB0, 11, 90); // set before the program that brings the channel here
+        p.song[0].program = 30;
+        p.send(0, 0xC0, 30, 0);
+        take(&mut p);
+        p.send(0, 0x90, 60, 100);
+        assert!(!take(&mut p).contains(&[0x90, 60, 100]), "another group's note");
+        p.song[0].program = 5;
+        p.send(0, 0xC0, 5, 0);
+        p.send(0, 0x90, 62, 100);
+        p.send(3, 0xB0, 7, 1); // a channel that plays something else
+        let m = take(&mut p);
+        assert!(m.contains(&[0xB0, 11, 90]) && m.contains(&[0x90, 62, 100]), "{m:?}");
+        assert!(m.iter().all(|m| m[0] & 0xF0 != 0xC0 && m[0] & 15 == 0), "{m:?}");
+        // leaving: the note is still released, the pedal let go
+        p.song[0].program = 30;
+        p.send(0, 0xC0, 30, 0);
+        p.send(0, 0x80, 62, 0);
+        let m = take(&mut p);
+        assert!(m.contains(&[0xB0, 64, 0]) && m.contains(&[0x80, 62, 0]), "{m:?}");
+        // a muted channel sends no notes; seeking releases what is held
+        p.song[0].program = 5;
+        p.send(0, 0xC0, 5, 0);
+        p.send(0, 0x90, 64, 100);
+        p.strips[0].mute = true;
+        p.send(0, 0x90, 65, 100);
+        p.seek(0);
+        let m = take(&mut p);
+        assert!(m.contains(&[0x80, 64, 0]) && !m.contains(&[0x90, 65, 100]), "{m:?}");
+        // the fader is after the plugin
+        assert!(p.slots.iter().any(|s| s.vsti.is_some()) && p.peak > 0.05);
+        cfg.groups[g].strip.mute = true;
+        p.tweak(cfg.clone()).unwrap();
+        p.peak = 0.0;
+        take(&mut p);
+        assert_eq!(p.peak, 0.0);
+        // back to the SoundFont
+        cfg.groups[g].vsti = None;
+        p.tweak(cfg).unwrap();
+        assert!(p.slots.iter().all(|s| s.vsti.is_none()));
     }
 
     #[test]

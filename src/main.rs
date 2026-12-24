@@ -19,6 +19,9 @@ mod prefs;
 mod rhythm;
 mod theme;
 mod update;
+mod vst;
+mod vst2;
+mod vst3_host;
 
 fn main() -> eframe::Result {
     if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {

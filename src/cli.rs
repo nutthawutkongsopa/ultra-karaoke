@@ -12,6 +12,7 @@ const KEYS: &[(&str, &str)] = &[
     ("song_dirs", "song folders, one path per line (rescan in the app after changing)"),
     ("soundfont", "path of the default SoundFont (.sf2)"),
     ("engine", "JSON: synth mixer, instrument groups, mixer profiles, extra SoundFonts, MIDI out (read it with `get engine` first, edit, then set it back)"),
+    ("vst_plugins", "JSON list of the VST2 effect plugins to choose from: path, name, vendor (`ultra-karaoke vst-info <file>` prints one)"),
     ("audio_device", "audio output device name (\"\" = system default)"),
     ("latency_ms", "audio buffer in ms, 0-500 (0 = automatic)"),
     ("midi_in", "MIDI input port name (\"\" = none)"),
@@ -61,6 +62,12 @@ A running Ultra Karaoke picks up changes within a second.";
 
 /// Handles `settings …` and returns the exit code; `None` when args are not a CLI command.
 pub fn run(args: &[String]) -> Option<i32> {
+    if let [cmd, path] = args
+        && cmd == "vst-info"
+    {
+        // the plugin scan runs this in a process of its own, see `vst::scan`
+        return Some(crate::vst::probe(path).map_or_else(|e| { println!("{e}"); 2 }, |()| 0));
+    }
     if args.first().map(String::as_str) != Some("settings") {
         return None;
     }
@@ -102,6 +109,9 @@ fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
             };
             if *key == "engine" {
                 serde_json::from_str::<EngineCfg>(&value).map_err(|e| format!("engine: invalid JSON: {e}"))?;
+            }
+            if *key == "vst_plugins" {
+                serde_json::from_str::<Vec<crate::vst::VstInfo>>(&value).map_err(|e| format!("vst_plugins: invalid JSON: {e}"))?;
             }
             if *key == "rhythms" {
                 crate::rhythm::parse(&value).map_err(|e| format!("rhythms: invalid JSON: {e}"))?;

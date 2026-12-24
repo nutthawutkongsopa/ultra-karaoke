@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
 const TOAST_SECS: f64 = 2.5;
@@ -175,32 +175,73 @@ pub struct App {
     /// The pending update check was started automatically: stay quiet unless there is news.
     update_silent: bool,
     /// Settings as they were last saved (the window edits a draft): (prefs, main SoundFont).
-    settings_saved: Option<(Prefs, String)>,
+    settings_saved: Option<(Prefs, String, Vec<crate::vst::VstInfo>)>,
     /// Asking whether to save before closing the settings window.
     settings_ask: bool,
     icons: crate::mixer_ui::Icons,
     /// Group selected in Settings › instrument groups.
     group_sel: usize,
+    /// Synth-mixer strip whose effects are open: (is a bus, its index).
+    strip_fx: Option<(bool, usize)>,
+    vst: crate::fx_ui::VstUi,
+    vst_scan: Option<(Arc<AtomicUsize>, std::thread::JoinHandle<(Vec<crate::vst::VstInfo>, Vec<(PathBuf, &'static str)>)>)>,
+    /// How the last plugin adding went, shown on its settings page.
+    vst_result: (String, bool),
+    /// Ticked rows of the list on the open settings page.
+    rows: settings::Rows,
+    editors: Vec<crate::vst::Editor>,
 }
+
+/// SoundFonts read so far, while something still plays them. None = could not be read.
+static LOADED_SF: Mutex<Option<HashMap<String, Option<Weak<rustysynth::SoundFont>>>>> = Mutex::new(None);
 
 fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
-    let mut f = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| format!("SoundFont {path}: {e}"))?);
-    Ok(Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont {path}: {e}"))?))
+    let mut loaded = LOADED_SF.lock().unwrap();
+    let loaded = loaded.get_or_insert_default();
+    if let Some(sf) = loaded.get(path).and_then(|w| w.as_ref()?.upgrade()) {
+        return Ok(sf);
+    }
+    let read = || {
+        let mut f = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| format!("SoundFont {path}: {e}"))?);
+        Ok(Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont {path}: {e}"))?))
+    };
+    let sf = read();
+    loaded.insert(path.into(), sf.as_ref().ok().map(Arc::downgrade));
+    sf
 }
 
-/// Main SoundFont plus the engine's extras. A broken extra falls back to the main one so
-/// the SoundFont map's indices stay valid; its error is returned alongside.
+/// A profile now plays from a listed SoundFont that is not loaded yet.
+fn needs_soundfonts(cfg: &EngineCfg) -> bool {
+    let loaded = LOADED_SF.lock().unwrap();
+    let ready = |p: &String| loaded.as_ref().and_then(|l| l.get(p)).is_some_and(|w| w.as_ref().is_none_or(|w| w.strong_count() > 0));
+    cfg.extra_soundfonts.iter().any(|p| cfg.soundfont_uses(p) > 0 && !ready(p))
+}
+
+/// Main SoundFont plus the engine's extras. The main one stands in for extras no profile plays (a
+/// listed folder can hold gigabytes) and for broken ones, so that the SoundFont map's indices stay
+/// valid; the error is returned alongside.
 fn load_soundfonts(main: &str, cfg: &EngineCfg) -> Result<(Vec<Arc<rustysynth::SoundFont>>, Option<String>), String> {
     let main = load_sf(main)?;
     let mut err = None;
     let mut v = vec![main.clone()];
     for p in &cfg.extra_soundfonts {
-        v.push(load_sf(p).unwrap_or_else(|e| {
-            err = Some(e);
+        v.push(if cfg.soundfont_uses(p) > 0 {
+            load_sf(p).unwrap_or_else(|e| {
+                err = Some(e);
+                main.clone()
+            })
+        } else {
             main.clone()
-        }));
+        });
     }
     Ok((v, err))
+}
+
+/// A list of files on a settings page.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    SoundFonts,
+    Vst,
 }
 
 pub fn output_devices() -> Vec<String> {
@@ -294,6 +335,7 @@ fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();
     let channels = config.channels as usize;
+    let warn = warn.or(crate::vst::sync(&prefs.engine, Some(config.sample_rate as f32)));
     let player = Arc::new(Mutex::new(Player::new(sfs, config.sample_rate, prefs.engine.clone())?));
     let (outs, midi_err) = connect_midi(&prefs.engine);
     player.lock().unwrap().set_midi_outs(outs);
@@ -441,7 +483,14 @@ impl App {
             settings_ask: false,
             icons: Default::default(),
             group_sel: 0,
+            strip_fx: None,
+            vst: Default::default(),
+            vst_scan: None,
+            vst_result: Default::default(),
+            rows: Default::default(),
+            editors: Vec::new(),
         };
+        app.load_vst_list();
         app.settings_rev = library::get_setting(&app.db, "settings_rev");
         app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
         if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
@@ -695,9 +744,9 @@ impl App {
         self.with_player(|p| p.stop());
     }
 
-    /// Home: the current song again from its start (of the cut, in a medley).
+    /// Home: the current song again from its start (of the cut, in a medley), or the last one played when none is on.
     fn restart(&mut self) {
-        let Some(start) = self.now.as_ref().map(|n| n.start) else { return };
+        let Some(start) = self.now.as_ref().map(|n| n.start) else { return self.play_previous() };
         match &mut self.media {
             Some(m) => m.seek(0),
             None => {
@@ -1358,6 +1407,22 @@ impl App {
     /// Apply an edited routing/sound config from the settings or effects window.
     fn apply_sound(&mut self, action: crate::fx_ui::Action, cfg: EngineCfg, dev: String, now: f64) {
         use crate::fx_ui::Action;
+        if matches!(action, Action::ReloadSoundFonts | Action::MidiOuts | Action::Tweak)
+            && let Some(e) = crate::vst::sync(&cfg, None)
+        {
+            self.toast(now, e);
+        }
+        if matches!(action, Action::MidiOuts | Action::Tweak) && needs_soundfonts(&cfg) {
+            match load_soundfonts(&self.sf_path, &cfg) {
+                Ok((sfs, warn)) => {
+                    let r = self.with_player(|p| p.configure(cfg.clone(), Some(sfs)));
+                    if let Some(e) = warn.or(r.and_then(Result::err)) {
+                        self.toast(now, e);
+                    }
+                }
+                Err(e) => self.toast(now, e),
+            }
+        }
         match action {
             Action::None => {}
             Action::Rescan => {
@@ -1399,6 +1464,89 @@ impl App {
                     self.toast(now, e);
                 }
             }
+        }
+    }
+
+    /// Check `paths` (plugin files or folders of them) in the background and add the usable ones to the list.
+    fn add_vst(&mut self, paths: Vec<PathBuf>) {
+        self.vst_result = Default::default();
+        let done = Arc::new(AtomicUsize::new(0));
+        let d = done.clone();
+        let known: Vec<String> = self.vst.plugins.iter().map(|p| p.path.clone()).collect();
+        self.vst_scan = Some((done, std::thread::spawn(move || crate::vst::scan(&paths, &known, &d))));
+    }
+
+    fn save_vst_list(&self) {
+        library::set_setting(&self.db, "vst_plugins", &serde_json::to_string(&self.vst.plugins).unwrap_or_default());
+    }
+
+    /// The plugin list as stored.
+    fn load_vst_list(&mut self) {
+        self.vst.plugins = serde_json::from_str(&library::get_setting(&self.db, "vst_plugins")).unwrap_or_default();
+        self.sort_vst_list();
+    }
+
+    fn sort_vst_list(&mut self) {
+        self.vst.plugins.sort_by_cached_key(|v| (v.vendor.to_lowercase(), v.name.to_lowercase()));
+    }
+
+    /// Put plugin settings changed in their editors into the saved config. `force`: also those still moving.
+    fn save_vst_states(&mut self, force: bool) {
+        let states = crate::vst::changed(force);
+        if states.is_empty() {
+            return;
+        }
+        self.prefs.engine.set_vst_states(&states);
+        if let Some((saved, ..)) = &mut self.settings_saved {
+            // the settings window is open: `prefs` is its draft, so change only the plugins in what is stored
+            saved.engine.set_vst_states(&states);
+            let mut stored = Prefs::load(&self.db);
+            stored.engine.set_vst_states(&states);
+            stored.save(&self.db);
+        } else {
+            self.prefs.save(&self.db);
+        }
+    }
+
+    /// Every frame: plugin editors, their settings, the plugin scan.
+    fn vst_ui(&mut self, ctx: &egui::Context, now: f64) {
+        if self.vst_scan.as_ref().is_some_and(|s| s.1.is_finished()) {
+            let (found, bad) = self.vst_scan.take().and_then(|s| s.1.join().ok()).unwrap_or_default();
+            let mut msg = match found.len() {
+                0 if bad.is_empty() => t("ปลั๊กอินที่เลือกมีในรายการแล้ว").to_string(),
+                0 => String::new(),
+                n => format!("{} {n} {}", t("เพิ่มปลั๊กอินแล้ว"), t("ตัว")),
+            };
+            if !bad.is_empty() {
+                let names: Vec<String> = bad.iter().take(3).map(|(p, why)| format!("{} ({})", crate::theme::file_name(&p.to_string_lossy()), t(why))).collect();
+                msg += &format!("{}{} {}: {}{}", if msg.is_empty() { "" } else { "\n" }, t("ใช้ไม่ได้"), bad.len(), names.join(", "), if bad.len() > 3 { "…" } else { "" });
+            }
+            self.vst.plugins.extend(found);
+            self.sort_vst_list();
+            if self.settings_saved.is_none() {
+                self.save_vst_list(); // the settings were closed meanwhile; else it is part of their draft
+            }
+            self.vst_result = (msg, !bad.is_empty());
+        }
+        if std::mem::take(&mut self.vst.manage) {
+            self.show_settings = true;
+            self.settings_tab = 3;
+        }
+        if let Some((id, title)) = self.vst.open.take() {
+            match self.editors.iter().find(|e| e.id == id) {
+                Some(e) => e.raise(),
+                None => match crate::vst::Editor::open(id, &title) {
+                    Ok(e) => self.editors.push(e),
+                    Err(e) => self.toast(now, format!("{title}: {e}")),
+                },
+            }
+        }
+        crate::vst::idle();
+        let n = self.editors.len();
+        self.editors.retain_mut(|e| e.poll());
+        self.save_vst_states(self.editors.len() < n);
+        if !self.editors.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30)); // editors draw when polled
         }
     }
 
@@ -1958,6 +2106,16 @@ fn default_cut(lines: &[Line], midi: &crate::player::Midi) -> (u32, u32) {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.editors.clear();
+        self.save_vst_states(true);
+        // plugins left open crash while the process ends
+        self.midi_in_conn = None;
+        self._stream = None;
+        self.player = None;
+        crate::vst::close_all();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -1973,6 +2131,7 @@ impl eframe::App for App {
                 self.toast(now, t("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง"));
             }
         }
+        self.vst_ui(&ctx, now);
         ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
@@ -2027,7 +2186,7 @@ impl eframe::App for App {
         if modal {
             // dialogs own the keyboard
         } else if self.show_settings {
-            if !self.settings_ask && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+            if !self.settings_ask && !self.rows.ask && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
             }
         } else if self.manage.is_some() {
@@ -2041,13 +2200,14 @@ impl eframe::App for App {
             }
         } else if self.overlay == Overlay::None
             && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
+            && !egui::Popup::is_any_open(&ctx) // Esc closes an open menu first
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
             // Esc closes the floating windows before it reaches the stage
             if self.fx_open {
                 self.fx_open = false;
             } else if self.synth_open && !self.prefs.synth_separate {
-                self.synth_open = false;
+                self.synth_open = self.strip_fx.take().is_some(); // a strip's effects first
             } else {
                 self.mixer_open = false;
             }
@@ -2104,12 +2264,13 @@ impl eframe::App for App {
         {
             let mut cfg = self.prefs.engine.clone();
             let mut close = false;
-            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep };
+            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep, fx: self.strip_fx, main_sf: self.sf_path.clone() };
+            let vst = &mut self.vst;
             let icons = &mut self.icons;
             let mut song = self.now.as_ref().map(|n| n.profile.clone());
             let song_before = song.clone();
             let mut body = |ui: &mut egui::Ui, win: &mut crate::mixer_ui::SynthWin| {
-                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut(), win);
+                crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut(), win, vst);
             };
             if win.separate {
                 let level = if win.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
@@ -2120,8 +2281,10 @@ impl eframe::App for App {
                         .with_inner_size([1400.0, 640.0])
                         .with_window_level(level),
                     |ui, _| {
+                        let menu = egui::Popup::is_any_open(ui.ctx()); // Esc closes an open menu first
                         egui::CentralPanel::default().show(ui, |ui| body(ui, &mut win));
-                        close = ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape) || i.key_pressed(Key::F10));
+                        let esc = !menu && ui.input(|i| i.key_pressed(Key::Escape)) && win.fx.take().is_none(); // a strip's effects first
+                        close = esc || ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::F10));
                     },
                 );
             } else {
@@ -2133,6 +2296,7 @@ impl eframe::App for App {
                     .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut win)));
                 close = !open;
             }
+            self.strip_fx = win.fx;
             if song != song_before
                 && let (Some(n), Some(sp)) = (self.now.as_mut(), song)
             {
@@ -2154,7 +2318,7 @@ impl eframe::App for App {
         if self.fx_open {
             let mut open = true;
             let mut cfg = self.prefs.engine.clone();
-            let changed = crate::fx_ui::effects_window(&ctx, &mut cfg, &mut self.fx_tab, &mut open);
+            let changed = crate::fx_ui::effects_window(&ctx, &mut cfg, &mut self.fx_tab, &mut open, &mut self.vst);
             self.fx_open = open;
             if changed {
                 let dev = self.prefs.audio_device.clone();
@@ -2166,5 +2330,31 @@ impl eframe::App for App {
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast/slideshow timers
         }
+    }
+}
+
+#[cfg(test)]
+mod soundfont_tests {
+    use super::*;
+
+    /// Listed SoundFonts are read only once a profile plays them.
+    #[test]
+    fn loads_only_used() {
+        let gm = "/usr/share/sounds/sf2/default-GM.sf2";
+        let dir = std::env::temp_dir().join(format!("uk-sf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.sf2"), dir.join("b.sf2"));
+        if std::fs::copy(gm, &a).is_ok() {
+            std::fs::copy(gm, &b).unwrap();
+            let found = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+            let mut cfg = EngineCfg { extra_soundfonts: found.clone(), ..Default::default() };
+            let (v, err) = load_soundfonts(gm, &cfg).unwrap();
+            assert!(v.len() == 3 && Arc::ptr_eq(&v[0], &v[1]) && Arc::ptr_eq(&v[0], &v[2]) && err.is_none() && !needs_soundfonts(&cfg));
+            cfg.groups[0].patch = Some(crate::engine::Patch { sf: found[1].clone(), preset: None, name: String::new() });
+            assert!(needs_soundfonts(&cfg));
+            let (w, _) = load_soundfonts(gm, &cfg).unwrap();
+            assert!(Arc::ptr_eq(&v[0], &w[0]) && Arc::ptr_eq(&w[0], &w[1]) && !Arc::ptr_eq(&w[0], &w[2]) && !needs_soundfonts(&cfg));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

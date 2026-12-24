@@ -2,7 +2,8 @@
 
 use crate::gm;
 use crate::i18n::t;
-use crate::engine::{DEFAULT_PROFILE, EngineCfg, Patch};
+use crate::engine::{DEFAULT_PROFILE, EngineCfg, FxSlot, InstGroup, Patch};
+use crate::fx_ui::VstUi;
 use crate::player::{Locks, Player, Strip};
 use crate::theme;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Vec2};
@@ -197,22 +198,30 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
 /// Synth mixer (F10, HandyKaraoke's "Handy Synth Mixer"): one strip per instrument group with
 /// mute/solo, VU, fader and bus routing, bus strips last. `song_profile`: profile name tied to the playing song ("" = none),
 /// None when nothing plays. Profiles are edited in Settings; here they are only switched.
-pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>, win: &mut SynthWin) {
+pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>, win: &mut SynthWin, vst: &mut VstUi) {
     let (levels, bus_peaks) = {
         let p = player.lock().unwrap();
         (p.inst_levels.clone(), p.bus_peaks.clone())
     };
-    profile_switch(ui, cfg, song_profile, win);
+    let profile = cfg.profile;
+    profile_switch(ui, cfg, song_profile, win, vst);
+    if cfg.profile != profile {
+        win.fx = None;
+        vst.removed = None;
+    }
+    let mut fx_open = win.fx;
+    let mut anchor = None; // the strip whose effects are shown
+    let sf_paths: Vec<String> = std::iter::once(&win.main_sf).chain(&cfg.extra_soundfonts).cloned().collect();
+    let fx_rows = cfg.groups.iter().map(|g| g.fx.len()).chain(cfg.buses.iter().map(|b| b.fx.len())).max().unwrap_or(0);
     let bus_names: Vec<String> = cfg.buses.iter().map(|b| b.name.clone()).collect();
     // keep strips the same height: reserve the picture slot on all of them once any has one
     let any_icon = cfg.groups.iter().any(|g| !g.icon.is_empty());
     let sounds: Vec<(String, bool)> = (0..cfg.groups.len()).map(|g| patch_label(cfg, g)).collect();
-    let mut strip = |ui: &mut egui::Ui, i: usize, g: &mut crate::engine::InstGroup, level: f32| {
+    let mut strip = |ui: &mut egui::Ui, i: usize, g: &mut crate::engine::InstGroup, level: f32, fx_open: &mut Option<(bool, usize)>, vst: &mut VstUi| {
         let drum = g.drum;
         let tip = group_tooltip(g);
         let icon = icons.get(ui.ctx(), &g.icon);
-        let st = &mut g.strip;
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(theme::NAVY_2)
             .stroke(egui::Stroke::new(1.0, if drum { theme::GOLD.gamma_multiply(0.35) } else { theme::LINE }))
             .corner_radius(8)
@@ -227,8 +236,14 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                         ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                     }
                     let (sound, own) = &sounds[i];
-                    ui.add(egui::Label::new(RichText::new(sound).size(12.0).color(if *own { theme::ACCENT } else { theme::MUTED })).truncate())
-                        .on_hover_text(sound);
+                    let broken = g.vsti.as_ref().is_some_and(|v| crate::vst::get(v.id).is_none_or(|p| p.failing()));
+                    let color = if broken { theme::DANGER } else if *own { theme::ACCENT } else { theme::MUTED };
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding.x = 6.0;
+                        let button = egui::Button::new(RichText::new(sound).size(12.0).color(color)).truncate().min_size(Vec2::new(74.0, 0.0));
+                        sound_menu(ui, button, &sf_paths, g, vst).on_hover_text(format!("{sound}\n{}", t("คลิกเพื่อเลือกซาวด์ฟ้อนท์หรือ VSTi")));
+                    });
+                    let st = &mut g.strip;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().button_padding.x = 5.0;
                         ui.toggle_value(&mut st.mute, "M").on_hover_text(t("ปิดเสียง"));
@@ -252,9 +267,14 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                             ui.selectable_value(&mut st.bus, Some(b as u8), n);
                         }
                     }).response.on_hover_text(t("ส่งเครื่องดนตรีนี้เข้าบัส"));
+                    fx_list(ui, &mut g.fx, fx_rows, (false, i), fx_open, vst);
                 });
             });
+        if *fx_open == Some((false, i)) {
+            anchor = Some(frame.response.rect);
+        }
     };
+    let mut bus_anchor = None;
     // instrument strips scroll; bus strips stay pinned at the right edge
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
@@ -265,7 +285,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                 ui.spacing_mut().item_spacing.x = 5.0;
                 for (i, g) in groups.iter_mut().enumerate() {
                     let lv = levels.get(i).copied().unwrap_or(0.0);
-                    strip(ui, i, g, lv);
+                    strip(ui, i, g, lv, &mut fx_open, vst);
                 }
             });
         });
@@ -273,7 +293,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
         {
             for (bi, bus) in buses.iter_mut().enumerate() {
                 // same rows as an instrument strip so the faders line up and match in length
-                egui::Frame::new()
+                let frame = egui::Frame::new()
                     .fill(theme::NAVY_2) // NAVY_3 would hide the fader rail
                     .stroke(egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.45)))
                     .corner_radius(8)
@@ -285,8 +305,10 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                             if any_icon {
                                 ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                             }
-                            ui.label(RichText::new(t("บัส")).size(12.0).color(theme::MUTED));
-                            ui.allocate_exact_size(Vec2::new(74.0, ui.spacing().interact_size.y), Sense::hover()); // M/S row
+                            // buttons that do nothing, as tall as the strips' sound button and M/S row
+                            let flat = |text: RichText| egui::Button::new(text.color(theme::MUTED)).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT)).sense(Sense::hover());
+                            ui.add(flat(RichText::new(t("บัส")).size(12.0)));
+                            ui.add_visible(false, flat(RichText::new("M")));
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                                 led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
@@ -295,17 +317,115 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                                     .on_hover_text(format!("{:.0}%", bus.gain * 100.0));
                             });
                             ui.label(format!("{:.0}%", bus.gain * 100.0));
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(70.0, ui.spacing().interact_size.y), Sense::hover()); // bus-picker row
-                            ui.painter().text(r.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, crate::fx_ui::speaker_label(bus.speaker), egui::FontId::proportional(12.5), theme::MUTED);
+                            ui.spacing_mut().button_padding.x = 6.0;
+                            ui.add(flat(RichText::new(crate::fx_ui::speaker_label(bus.speaker)).size(12.5))); // bus-picker row
+                            fx_list(ui, &mut bus.fx, fx_rows, (true, bi), &mut fx_open, vst);
                         });
                     });
+                if fx_open == Some((true, bi)) {
+                    bus_anchor = Some(frame.response.rect);
+                }
             }
         }
     });
+    let chain = match fx_open {
+        Some((false, i)) => cfg.groups.get_mut(i).map(|g| (g.name.clone(), &mut g.fx, g.vsti.as_mut())),
+        Some((true, i)) => cfg.buses.get_mut(i).map(|b| (b.name.clone(), &mut b.fx, None)),
+        None => None,
+    };
+    if let Some((name, fx, vsti)) = chain {
+        let mut open = true;
+        let id = egui::Id::unique("strip-fx");
+        if ui.layer_id().order == egui::Order::Middle {
+            // the mixer is a window itself: a click on it must not bury this one
+            ui.ctx().set_sublayer(ui.layer_id(), egui::LayerId::new(egui::Order::Middle, id));
+        }
+        let mut window = egui::Window::new(format!("{} · {name}", t("เอฟเฟกต์")));
+        if win.fx != fx_open
+            && let Some(strip) = anchor.or(bus_anchor)
+        {
+            // next to its strip, so that the strip's meter and fader stay in view
+            let screen = ui.ctx().content_rect();
+            let w = ui.ctx().memory(|m| m.area_rect(id)).map_or(660.0, |r| r.width());
+            let x = if strip.right() + 8.0 + w <= screen.right() { strip.right() + 8.0 } else { strip.left() - 8.0 - w };
+            window = window.current_pos(Pos2::new(x, strip.top()));
+        }
+        window
+            .id(id)
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([620.0, 420.0])
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let strip = fx_open.unwrap_or_default();
+                    if let Some(v) = vsti {
+                        crate::fx_ui::vsti_panel(ui, v, strip, vst);
+                    }
+                    crate::fx_ui::chain(ui, fx, strip, true, vst);
+                });
+            });
+        if !open {
+            fx_open = None;
+        }
+    }
+    win.fx = fx_open;
+}
+
+/// The effects on a strip: a dot switches one on or off, its name opens the strip's effects,
+/// right-click removes it. `rows`: the longest list, so that all strips end up equally tall.
+fn fx_list(ui: &mut egui::Ui, fx: &mut Vec<FxSlot>, rows: usize, strip: (bool, usize), open: &mut Option<(bool, usize)>, vst: &mut VstUi) {
+    let mut remove = None;
+    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+    let h = 18.0;
+    for (i, slot) in fx.iter_mut().enumerate() {
+        ui.allocate_ui_with_layout(Vec2::new(74.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (r, dot) = ui.allocate_exact_size(Vec2::splat(h), Sense::click());
+            let name = crate::fx_ui::slot_name(slot);
+            if dot.clicked() {
+                slot.on = !slot.on;
+            }
+            dot.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, slot.on, &name));
+            ui.painter().rect(r.shrink(4.0), 2.0, if slot.on { theme::ACCENT } else { Color32::TRANSPARENT }, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            dot.on_hover_text(t("เปิด/ปิดเอฟเฟกต์นี้"));
+            // not loaded, or giving garbage: the sound passes without it
+            let broken = slot.vst.as_ref().is_some_and(|v| crate::vst::get(v.id).is_none_or(|p| slot.on && p.failing()));
+            let color = if broken { theme::DANGER } else if slot.on { theme::TEXT } else { theme::MUTED };
+            let short = match slot.kind {
+                crate::engine::FxKind::Eq15 => "EQ15",
+                crate::engine::FxKind::Eq31 => "EQ31",
+                _ => &name,
+            };
+            let label = ui.add(egui::Label::new(RichText::new(short).size(12.0).color(color)).truncate().sense(Sense::click()));
+            if label.clicked() {
+                *open = Some(strip);
+            }
+            label.context_menu(|ui| {
+                if ui.button(t("เอาออก")).clicked() {
+                    remove = Some(i);
+                    ui.close();
+                }
+            });
+            label.on_hover_text(format!("{name}\n{}", t("คลิก = ปรับค่า, คลิกขวา = เอาออก")));
+        });
+    }
+    if let Some(i) = remove {
+        vst.remove(ui, fx, strip, i);
+    }
+    let n = fx.len();
+    ui.push_id(("strip-addfx", strip), |ui| crate::fx_ui::add_menu(ui, "+ FX", fx, vst));
+    if fx.len() > n {
+        *open = Some(strip); // show the new effect's controls right away
+    }
+    for _ in n..rows {
+        ui.allocate_exact_size(Vec2::new(74.0, h), Sense::hover());
+    }
 }
 
 /// A strip's sound and whether it is set (else the default SoundFont).
 pub fn patch_label(cfg: &EngineCfg, g: usize) -> (String, bool) {
+    if let Some(v) = &cfg.groups[g].vsti {
+        return (v.name.clone(), true);
+    }
     cfg.patch(Some(g)).map_or_else(|| (t("ค่าเริ่มต้น").to_string(), false), |p| (p.name.clone(), true))
 }
 
@@ -322,10 +442,14 @@ pub struct SynthWin {
     pub on_top: bool,
     /// Keep the current profile when the song changes.
     pub keep: bool,
+    /// Strip whose effects are shown: (is a bus, its index).
+    pub fx: Option<(bool, usize)>,
+    /// The default SoundFont's file.
+    pub main_sf: String,
 }
 
 /// Mixer: switch profile (options menu on the right), tie the playing song to one.
-fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&mut String>, win: &mut SynthWin) {
+fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&mut String>, win: &mut SynthWin, vst: &mut VstUi) {
     ui.horizontal(|ui| {
         ui.label(t("โปรไฟล์"));
         for i in 0..cfg.profiles.len() {
@@ -334,6 +458,7 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            vst.undo_button(ui, cfg);
             ui.menu_button(t("ตัวเลือก"), |ui| {
                 ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
                 ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
@@ -420,13 +545,39 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg, main_sf: &str) ->
     renamed
 }
 
-/// A group's sound picker, three levels: default (default SoundFont, song's program),
-/// a whole SoundFont (song's program), or SoundFont + one of its instruments.
-/// `sf_paths[0]` is the default SoundFont. Returns the pick, if any.
-pub fn patch_menu(ui: &mut egui::Ui, player: Option<&Arc<Mutex<Player>>>, sf_paths: &[String], drum: bool, current: Option<&Patch>) -> Option<Option<Patch>> {
-    let label = current.map_or_else(|| t("ค่าเริ่มต้น").to_string(), |p| p.name.clone());
+type Presets = Arc<Vec<(u16, u8, String)>>;
+
+/// A group's sound picker behind `button`: a SoundFont sound, or a plugin instrument.
+pub fn sound_menu(ui: &mut egui::Ui, button: egui::Button, sf_paths: &[String], g: &mut InstGroup, vst: &mut VstUi) -> egui::Response {
+    egui::containers::menu::MenuButton::from_button(button)
+        .ui(ui, |ui| {
+            if let Some(v) = &g.vsti {
+                if crate::vst::get(v.id).is_some_and(|p| p.has_editor()) && ui.button(t("เปิดหน้าต่างปลั๊กอิน")).clicked() {
+                    vst.open = Some((v.id, v.name.clone()));
+                    ui.close();
+                }
+                if ui.button(t("กลับไปใช้ซาวด์ฟ้อนท์")).clicked() {
+                    g.vsti = None;
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if let Some(Some(p)) = ui.menu_button(t("ซาวด์ฟ้อนท์"), |ui| patch_items(ui, sf_paths, g.drum, g.patch.as_ref())).inner {
+                g.patch = p;
+                g.vsti = None;
+            }
+            if let Some(p) = crate::fx_ui::plugin_button(ui, "VSTi", vst, true, g.vsti.as_ref()) {
+                g.vsti = Some(p.slot());
+            }
+        })
+        .0
+}
+
+/// Three levels: default (default SoundFont, song's program), a whole SoundFont (song's program),
+/// or SoundFont + one of its instruments. `sf_paths[0]` is the default SoundFont. Returns the pick, if any.
+fn patch_items(ui: &mut egui::Ui, sf_paths: &[String], drum: bool, current: Option<&Patch>) -> Option<Option<Patch>> {
     let mut pick = None;
-    ui.menu_button(RichText::new(&label).color(if current.is_some() { theme::ACCENT } else { theme::MUTED }), |ui| {
+    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
         if ui.selectable_label(current.is_none(), t("ค่าเริ่มต้น (ซาวด์ฟ้อนท์ของโปรไฟล์ เสียงตามเพลง)")).clicked() {
             pick = Some(None);
         }
@@ -440,9 +591,11 @@ pub fn patch_menu(ui: &mut egui::Ui, player: Option<&Arc<Mutex<Player>>>, sf_pat
                     pick = Some(Some(whole));
                 }
                 ui.separator();
-                let presets = player.map(|p| p.lock().unwrap().presets(i)).unwrap_or_default();
+                // read once per time the menu is open; most SoundFonts in the list are not loaded
+                let key = egui::Id::unique(("presets", path));
+                let presets: Presets = ui.data_mut(|d| d.get_temp_mut_or_insert_with(key, || Arc::new(crate::player::presets(path).unwrap_or_default())).clone());
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                    for (bank, prog, name) in presets.into_iter().filter(|p| (p.0 >= 128) == drum) {
+                    for (bank, prog, name) in presets.iter().cloned().filter(|p| (p.0 >= 128) == drum) {
                         let line = format!("{bank:03}:{prog:03}  {name}");
                         let p = Patch { sf: path.clone(), preset: Some((bank, prog)), name };
                         if ui.selectable_label(current == Some(&p), line).clicked() {

@@ -2,6 +2,7 @@
 //! runtime FX instances built from it. Persisted as JSON in the settings table.
 
 use crate::fx;
+use crate::vst::{self, VstInfo, VstSlot};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -14,8 +15,11 @@ pub enum FxKind {
     Compressor,
     Distortion,
     AutoWah,
+    /// A plugin (`FxSlot::vst`).
+    Vst,
 }
 
+/// The built-in effects.
 pub const FX_KINDS: [FxKind; 8] =
     [FxKind::Eq15, FxKind::Eq31, FxKind::Reverb, FxKind::Chorus, FxKind::Echo, FxKind::Compressor, FxKind::Distortion, FxKind::AutoWah];
 
@@ -33,6 +37,7 @@ impl FxKind {
             FxKind::Compressor => "คอมเพรสเซอร์",
             FxKind::Distortion => "เสียงแตก",
             FxKind::AutoWah => "ออโต้วาว",
+            FxKind::Vst => "VST",
         }
     }
 
@@ -52,6 +57,7 @@ impl FxKind {
             ],
             FxKind::Distortion => vec![("ความแตก (dB)", 0.0, 40.0, 18.0), ("โทน (Hz)", 500.0, 12000.0, 5000.0), ("ผสม", 0.0, 1.0, 0.6)],
             FxKind::AutoWah => vec![("ความไว", 0.5, 20.0, 4.0), ("ต่ำสุด (Hz)", 100.0, 1000.0, 300.0), ("สูงสุด (Hz)", 800.0, 5000.0, 2500.0), ("ผสม", 0.0, 1.0, 0.7)],
+            FxKind::Vst => Vec::new(), // the plugin keeps its own
         }
     }
 
@@ -77,11 +83,22 @@ pub struct FxSlot {
     pub kind: FxKind,
     pub on: bool,
     pub params: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vst: Option<VstSlot>,
 }
 
 impl FxSlot {
     pub fn new(kind: FxKind) -> Self {
-        FxSlot { kind, on: true, params: kind.params().iter().map(|p| p.3).collect() }
+        FxSlot { kind, on: true, params: kind.params().iter().map(|p| p.3).collect(), vst: None }
+    }
+
+    pub fn plugin(info: &VstInfo) -> Self {
+        FxSlot { vst: Some(info.slot()), ..FxSlot::new(FxKind::Vst) }
+    }
+
+    /// Slots with the same shape can share a running effect.
+    pub fn shape(&self) -> (FxKind, Option<u64>) {
+        (self.kind, self.vst.as_ref().map(|v| v.id))
     }
 }
 
@@ -135,12 +152,25 @@ pub struct InstGroup {
     pub icon: String,
     #[serde(default)]
     pub strip: InstStrip,
+    /// Its own effects, before the fader.
+    #[serde(default)]
+    pub fx: Vec<FxSlot>,
     /// Its sound: None = the default SoundFont, playing the song's own program.
     #[serde(default)]
     pub patch: Option<Patch>,
+    /// A plugin instrument that plays it instead of the SoundFont.
+    #[serde(default)]
+    pub vsti: Option<VstSlot>,
     /// Per-profile sounds from the first profiles version (SoundFont by index); read once to migrate.
     #[serde(default, skip_serializing)]
     pub patches: Vec<Option<OldPatch>>,
+}
+
+impl InstGroup {
+    /// Plays through a synth (or plugin) of its own, with its fader after it.
+    pub fn own_synth(&self) -> bool {
+        !self.fx.is_empty() || self.vsti.is_some()
+    }
 }
 
 /// A group's sound: a whole SoundFont, or one preset in it.
@@ -306,6 +336,61 @@ impl EngineCfg {
             .unwrap_or_else(|| self.bus_of(ch))
     }
 
+    /// The synths this config needs, as (bus, SoundFont, group). Groups with effects or a plugin instrument get their own;
+    /// the rest share one per bus and SoundFont.
+    pub fn synths(&self, n_soundfonts: usize) -> Vec<(usize, usize, Option<usize>)> {
+        let used = self.used_soundfonts(n_soundfonts);
+        let shared = (0..self.buses.len()).flat_map(|b| used.iter().map(move |&sf| (b, sf, None)));
+        let own = (0..self.groups.len()).filter(|&g| self.groups[g].own_synth());
+        shared.chain(own.map(|g| (self.bus_for(0, Some(g)), self.sf_for(Some(g), n_soundfonts), Some(g)))).collect()
+    }
+
+    /// Effects heard now: the active profile's groups, the buses, the master chain.
+    pub fn active_fx(&self) -> impl Iterator<Item = &FxSlot> {
+        self.groups.iter().flat_map(|g| &g.fx).chain(self.buses.iter().flat_map(|b| &b.fx)).chain(&self.master)
+    }
+
+    /// Those plus the other profiles'.
+    pub fn all_fx(&self) -> impl Iterator<Item = &FxSlot> {
+        self.active_fx().chain(self.profiles.iter().flat_map(|p| &p.groups).flat_map(|g| &g.fx))
+    }
+
+    fn all_vst_mut(&mut self) -> impl Iterator<Item = &mut VstSlot> {
+        let groups = self.groups.iter_mut().chain(self.profiles.iter_mut().flat_map(|p| p.groups.iter_mut()));
+        let fx = self.buses.iter_mut().flat_map(|b| b.fx.iter_mut()).chain(self.master.iter_mut()).filter_map(|f| f.vst.as_mut());
+        groups.flat_map(|g| g.fx.iter_mut().filter_map(|f| f.vst.as_mut()).chain(g.vsti.as_mut())).chain(fx)
+    }
+
+    /// The plugins of `active_fx`, and the instruments that play.
+    pub fn active_vst(&self) -> impl Iterator<Item = &VstSlot> {
+        self.active_fx().filter_map(|f| f.vst.as_ref()).chain(self.groups.iter().filter_map(|g| g.vsti.as_ref()))
+    }
+
+    /// Every plugin, also of the profiles not in use.
+    pub fn all_vst(&self) -> impl Iterator<Item = &VstSlot> {
+        let groups = self.groups.iter().chain(self.profiles.iter().flat_map(|p| &p.groups));
+        self.all_fx().filter_map(|f| f.vst.as_ref()).chain(groups.filter_map(|g| g.vsti.as_ref()))
+    }
+
+    /// Store what plugins report about their settings (`vst::changed`).
+    pub fn set_vst_states(&mut self, states: &[(u64, String)]) {
+        for v in self.all_vst_mut() {
+            if let Some((_, s)) = states.iter().find(|s| s.0 == v.id) {
+                v.state.clone_from(s);
+            }
+        }
+    }
+
+    /// Copied plugin slots (a duplicated profile, an edited settings file) get instances of their own.
+    fn unique_vst_ids(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        for v in self.all_vst_mut() {
+            while !seen.insert(v.id) {
+                v.id = vst::new_id();
+            }
+        }
+    }
+
     /// Synth-mixer gain for a group: 0 when muted or another strip is soloed; 1 for ungrouped.
     pub fn inst_gain(&self, group: Option<usize>) -> f32 {
         let Some(s) = group.and_then(|g| self.groups.get(g)).map(|g| g.strip) else { return 1.0 };
@@ -333,6 +418,7 @@ impl EngineCfg {
         let sf = self.profiles[self.profile].sf.clone();
         self.profiles.push(Profile { name, groups: self.groups.clone(), sf });
         self.set_profile(self.profiles.len() - 1);
+        self.unique_vst_ids();
     }
 
     /// Delete profile `i` (never the default).
@@ -354,9 +440,9 @@ impl EngineCfg {
         self.groups.iter_mut().chain(self.profiles.iter_mut().flat_map(|p| p.groups.iter_mut()))
     }
 
-    /// Forget extra SoundFont `i` (0-based in `extra_soundfonts`); groups on it go back to the default.
-    pub fn remove_soundfont(&mut self, i: usize) {
-        let path = self.extra_soundfonts.remove(i);
+    /// Forget an extra SoundFont; groups and profiles on it go back to the default.
+    pub fn remove_soundfont(&mut self, path: &str) {
+        self.extra_soundfonts.retain(|p| p != path);
         for p in self.profiles.iter_mut().filter(|p| p.sf == path) {
             p.sf.clear();
         }
@@ -365,6 +451,12 @@ impl EngineCfg {
                 g.patch = None;
             }
         }
+    }
+
+    /// How many profiles and groups (of all profiles) are set to this SoundFont.
+    pub fn soundfont_uses(&self, path: &str) -> usize {
+        let groups = self.groups.iter().chain(self.profiles.iter().flat_map(|p| &p.groups));
+        self.profiles.iter().filter(|p| p.sf == path).count() + groups.filter(|g| g.patch.as_ref().is_some_and(|p| p.sf == path)).count()
     }
 
     /// Loaded-SoundFont index of a file: 0 = default (also for files not in the list).
@@ -466,7 +558,9 @@ impl EngineCfg {
             g.members.dedup();
         }
         self.midi_out.resize(16, None);
-        for s in self.buses.iter_mut().flat_map(|b| b.fx.iter_mut()).chain(self.master.iter_mut()) {
+        self.unique_vst_ids();
+        let groups = self.groups.iter_mut().chain(self.profiles.iter_mut().flat_map(|p| p.groups.iter_mut()));
+        for s in groups.flat_map(|g| g.fx.iter_mut()).chain(self.buses.iter_mut().flat_map(|b| b.fx.iter_mut())).chain(self.master.iter_mut()) {
             let p = s.kind.params();
             s.params.resize(p.len(), 0.0);
             for (v, (_, lo, hi, _)) in s.params.iter_mut().zip(&p) {
@@ -486,11 +580,13 @@ pub enum FxState {
     Compressor(fx::Compressor),
     Distortion(fx::Distortion),
     AutoWah(fx::AutoWah),
+    /// None = the plugin could not be loaded; the sound passes unchanged.
+    Vst(Option<std::sync::Arc<vst::Plugin>>),
 }
 
 impl FxState {
-    pub fn new(kind: FxKind, sr: f32) -> Self {
-        match kind {
+    pub fn new(slot: &FxSlot, sr: f32) -> Self {
+        match slot.kind {
             FxKind::Eq15 => FxState::Eq(fx::Eq::new(sr, fx::eq15_freqs())),
             FxKind::Eq31 => FxState::Eq(fx::Eq::new(sr, fx::EQ31_FREQS.to_vec())),
             FxKind::Reverb => FxState::Reverb(fx::Reverb::new(sr)),
@@ -499,6 +595,7 @@ impl FxState {
             FxKind::Compressor => FxState::Compressor(fx::Compressor::new(sr)),
             FxKind::Distortion => FxState::Distortion(fx::Distortion::new(sr)),
             FxKind::AutoWah => FxState::AutoWah(fx::AutoWah::new(sr)),
+            FxKind::Vst => FxState::Vst(slot.vst.as_ref().and_then(|v| vst::get(v.id))),
         }
     }
 
@@ -536,6 +633,11 @@ impl FxState {
                 (e.sensitivity, e.min_hz, e.max_hz, e.mix) = (v(0), v(1), v(2), v(3));
                 e.process(l, r)
             }
+            FxState::Vst(p) => {
+                if let Some(p) = p {
+                    p.process(l, r)
+                }
+            }
         }
     }
 }
@@ -570,7 +672,10 @@ mod tests {
         c.profiles[0].sf = "/sf/b.sf2".into();
         assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3)), (1, 2, 2));
         assert_eq!(c.used_soundfonts(3), vec![0, 1, 2]);
-        c.remove_soundfont(1);
+        let p = c.extra_soundfonts[1].clone();
+        let uses = c.soundfont_uses(&p);
+        c.remove_soundfont(&p);
+        assert!(uses > 0 && c.soundfont_uses(&p) == 0);
         assert_eq!((c.profiles[0].sf.as_str(), c.sf_for(Some(0), 3)), ("", 0));
         c.extra_soundfonts.push("/sf/b.sf2".into());
         c.groups[0].patch = pat("/gone.sf2", Some((0, 3)));
@@ -594,7 +699,8 @@ mod tests {
         assert_eq!((c.profiles.len(), c.profile, c.groups.len()), (1, 0, 42));
         c.remove_profile(0); // the default stays
         assert_eq!(c.profiles[0].name, DEFAULT_PROFILE);
-        c.remove_soundfont(0);
+        let p = c.extra_soundfonts[0].clone();
+        c.remove_soundfont(&p);
         assert_eq!((c.groups[5].patch.clone(), c.extra_soundfonts.len()), (None, 1));
         // the first profiles version (names + per-profile sounds by SoundFont index) migrates
         let v1: EngineCfg = serde_json::from_str(
@@ -638,6 +744,24 @@ mod tests {
         assert_eq!((c.bus_for(3, Some(10)), c.bus_for(3, Some(0)), c.bus_for(3, None)), (1, 0, 0));
         c.groups[5].strip.solo = true;
         assert_eq!((c.inst_gain(Some(5)), c.inst_gain(Some(0)), c.inst_gain(None)), (1.0, 0.0, 1.0));
+
+        // a group with effects gets its own synth, and stays on its channel's bus
+        c.buses[1].channels = 1 << 3;
+        assert_eq!((c.synths(1).len(), c.bus_for(3, Some(0))), (2, 1));
+        c.groups[0].fx.push(FxSlot::plugin(&VstInfo { path: "/x.so".into(), name: "X".into(), ..Default::default() }));
+        assert_eq!((c.synths(1).last(), c.bus_for(3, Some(0))), (Some(&(0, 0, Some(0))), 1));
+        // a copied profile runs its own plugin instance, and states go to the right one
+        let id = |c: &EngineCfg| c.groups[0].fx[0].vst.as_ref().unwrap().id;
+        let first = id(&c);
+        c.add_profile("b".into());
+        let ids: Vec<u64> = c.all_fx().filter_map(|f| f.vst.as_ref()).map(|v| v.id).collect();
+        assert!(ids.len() == 2 && ids[0] != ids[1] && ids.contains(&first));
+        let mine = id(&c);
+        c.set_vst_states(&[(mine, "p0:1".into())]);
+        let states: Vec<&str> = c.all_fx().filter_map(|f| f.vst.as_ref()).map(|v| v.state.as_str()).collect();
+        assert_eq!(states, ["p0:1", ""]);
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize(), c);
 
         // default grouping covers every program and drum note exactly once
         let d = EngineCfg::default();

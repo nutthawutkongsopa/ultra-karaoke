@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 9] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 10] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 29] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -15,7 +15,7 @@ const SHORTCUTS: [(&str, &str); 29] = [
     ("Enter", "เพิ่มเพลงเข้าคิว"),
     ("↑ ↓", "เปิดคิวเพลง"),
     ("Ctrl + Delete ตอนค้นหา", "ลบเพลงออกจากคลัง"),
-    ("Home", "เริ่มเพลงใหม่"),
+    ("Home", "เริ่มเพลงใหม่ (ไม่มีเพลงเล่นอยู่ = เล่นเพลงล่าสุด)"),
     ("Insert / Delete", "ขึ้นคีย์ / ลงคีย์"),
     ("Ctrl + ↑ ↓", "ระดับเสียง"),
     ("Ctrl + ← →", "เทมโป"),
@@ -62,8 +62,83 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn row_clicks() {
+        let mut r = super::Rows::default();
+        r.click(4, false);
+        r.click(2, true);
+        r.click(3, false);
+        assert_eq!(r.picked, [2, 4].into());
+    }
+
+    #[test]
     fn thousands() {
         assert_eq!((super::thousands(0), super::thousands(999), super::thousands(1000), super::thousands(217762)), ("0".into(), "999".into(), "1,000".into(), "217,762".into()));
+    }
+}
+
+/// Ticked rows of a list on a settings page.
+#[derive(Default)]
+pub(super) struct Rows {
+    /// The list and its length: the ticks belong to that.
+    of: (Option<Pick>, usize),
+    picked: std::collections::BTreeSet<usize>,
+    /// Last row clicked: a Shift + click ticks everything from there.
+    last: Option<usize>,
+    /// Asking whether to remove SoundFonts that are in use.
+    pub(super) ask: bool,
+}
+
+impl Rows {
+    fn click(&mut self, i: usize, shift: bool) {
+        match self.last.filter(|_| shift) {
+            Some(l) => self.picked.extend(l.min(i)..=l.max(i)),
+            None if !self.picked.remove(&i) => {
+                self.picked.insert(i);
+            }
+            None => {}
+        }
+        self.last = Some(i);
+    }
+
+    /// A table of `n` rows with a tick box in front; a click anywhere on a row ticks it. `cell(row, column, ui)`.
+    fn table(&mut self, ui: &mut egui::Ui, n: usize, titles: &[&str], mut cell: impl FnMut(usize, usize, &mut egui::Ui)) {
+        use egui_extras::{Column, TableBuilder};
+        let shift = ui.input(|i| i.modifiers.shift);
+        ui.style_mut().interaction.selectable_labels = false; // they would take the row's clicks
+        ui.visuals_mut().selection.bg_fill = theme::ACCENT.gamma_multiply(0.35); // muted text stays readable
+        let mut all = n > 0 && self.picked.len() == n;
+        let mut table = TableBuilder::new(ui).id_salt("list").striped(true).sense(egui::Sense::click()).auto_shrink([false, false]).cell_layout(egui::Layout::left_to_right(egui::Align::Center)).column(Column::exact(28.0)).column(Column::remainder().clip(true));
+        for _ in 1..titles.len() {
+            table = table.column(Column::auto().at_least(150.0));
+        }
+        table
+            .header(30.0, |mut h| {
+                h.col(|ui| {
+                    if ui.checkbox(&mut all, "").on_hover_text(t("เลือกทั้งหมด")).changed() {
+                        self.picked = if all { (0..n).collect() } else { Default::default() };
+                    }
+                });
+                for title in titles {
+                    h.col(|ui| {
+                        ui.label(RichText::new(*title).color(theme::GOLD));
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(38.0, n, |mut r| {
+                    let i = r.index();
+                    let mut on = self.picked.contains(&i);
+                    r.set_selected(on);
+                    let mut hit = false;
+                    r.col(|ui| hit = ui.checkbox(&mut on, "").clicked());
+                    for c in 0..titles.len() {
+                        r.col(|ui| cell(i, c, ui));
+                    }
+                    if hit || r.response().clicked() {
+                        self.click(i, shift);
+                    }
+                });
+            });
     }
 }
 
@@ -152,59 +227,70 @@ impl App {
     /// Settings › SoundFonts: the files groups can play from; the first is the default.
     fn page_soundfonts(&mut self, ui: &mut egui::Ui) {
         theme::help(ui, t("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่โปรไฟล์มิกเซอร์เลือกใช้ได้ แต่ละโปรไฟล์เลือกซาวด์ฟ้อนท์ของตัวเองได้ที่หน้าโปรไฟล์มิกเซอร์ ถ้าไม่ได้เลือกจะใช้ไฟล์ที่ตั้งเป็นค่าเริ่มต้น"));
-        let mut cfg = self.prefs.engine.clone();
-        let mut main = self.sf_path.clone();
-        let row = |ui: &mut egui::Ui, path: &str| {
-            ui.label(RichText::new(if path.is_empty() { t("ยังไม่ได้เลือก").to_string() } else { theme::file_name(path) }).strong()).on_hover_text(path);
-            if !Path::new(path).is_file() {
+        // the default one first, then the others
+        let files = |app: &Self| -> Vec<String> { std::iter::once(&app.sf_path).filter(|p| !p.is_empty()).chain(&app.prefs.engine.extra_soundfonts).cloned().collect() };
+        let n = files(self).len();
+        let (remove, make_default) = self.list_bar(ui, Pick::SoundFonts, n);
+        let list = files(self); // with what was just added
+        if list.is_empty() {
+            theme::help(ui, t("ยังไม่มีซาวด์ฟ้อนท์ เพลง MIDI จะไม่มีเสียง กดปุ่มด้านบนเพื่อเพิ่ม"));
+            return;
+        }
+        self.rows.table(ui, list.len(), &[t("ไฟล์")], |i, _, ui| {
+            ui.label(RichText::new(theme::file_name(&list[i])).strong()).on_hover_text(&list[i]);
+            if list[i] == self.sf_path {
+                theme::badge(ui, t("ค่าเริ่มต้น"), theme::GOLD);
+            }
+            if self.prefs.engine.soundfont_uses(&list[i]) > 0 {
+                theme::badge(ui, t("ใช้อยู่"), theme::ACCENT);
+            }
+            if !Path::new(&list[i]).is_file() {
                 theme::badge(ui, t("ไม่พบไฟล์"), theme::DANGER);
             }
-        };
-        egui::Grid::new("soundfonts").num_columns(2).striped(true).spacing([18.0, 8.0]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                row(ui, &main);
-                theme::badge(ui, t("ค่าเริ่มต้น"), theme::GOLD);
-            });
-            ui.horizontal(|ui| {
-                if ui.button(t("เปลี่ยนไฟล์…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
-                {
-                    main = f.to_string_lossy().into_owned();
-                }
-            });
-            ui.end_row();
-            let mut remove = None;
-            let mut make_default = None;
-            for (i, p) in cfg.extra_soundfonts.iter().enumerate() {
-                ui.horizontal(|ui| row(ui, p));
-                ui.horizontal(|ui| {
-                    if ui.button(t("ตั้งเป็นค่าเริ่มต้น")).clicked() {
-                        make_default = Some(i);
-                    }
-                    if ui.button(t("เอาออก")).clicked() {
-                        remove = Some(i);
-                    }
-                });
-                ui.end_row();
-            }
-            if let Some(i) = make_default {
-                std::mem::swap(&mut main, &mut cfg.extra_soundfonts[i]);
-            }
-            if let Some(i) = remove {
-                cfg.remove_soundfont(i);
-            }
         });
-        if ui.button(t("+ เพิ่มซาวด์ฟ้อนท์…")).clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2", "SF2"]).pick_file()
-        {
-            let f = f.to_string_lossy().into_owned();
-            if f != main && !cfg.extra_soundfonts.contains(&f) {
-                cfg.extra_soundfonts.push(f);
+        // all in the settings draft; loaded when the settings are saved
+        if make_default && let Some(&i) = self.rows.picked.first() {
+            self.set_default_soundfont(list[i].clone());
+        }
+        let uses: usize = self.rows.picked.iter().map(|&i| self.prefs.engine.soundfont_uses(&list[i])).sum();
+        let mut sure = remove && uses == 0;
+        self.rows.ask |= remove && uses > 0;
+        if self.rows.ask {
+            egui::Modal::new(egui::Id::unique("sf-remove")).show(ui.ctx(), |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(t("เอาซาวด์ฟ้อนท์ที่ใช้อยู่ออกหรือไม่")).size(18.0).strong());
+                theme::help(ui, &format!("{uses} {}", t("เสียงในโปรไฟล์มิกเซอร์ใช้ไฟล์ที่เลือก เสียงเหล่านั้นจะกลับไปใช้ค่าเริ่มต้น")));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    sure = ui.button(t("เอาออก")).clicked();
+                    let cancel = ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    self.rows.ask = !sure && !cancel;
+                });
+            });
+        }
+        if sure {
+            for i in std::mem::take(&mut self.rows.picked) {
+                self.prefs.engine.remove_soundfont(&list[i]);
+                if list[i] == self.sf_path {
+                    self.sf_path.clear();
+                }
+            }
+            // the default was removed: the next one takes its place
+            if let Some(p) = self.prefs.engine.extra_soundfonts.first().filter(|_| self.sf_path.is_empty()) {
+                self.set_default_soundfont(p.clone());
             }
         }
-        // kept in the settings draft; loaded when the settings are saved
-        self.sf_path = main;
-        self.prefs.engine = cfg;
+    }
+
+    /// Make a listed SoundFont the default; the old default stays in the list.
+    fn set_default_soundfont(&mut self, path: String) {
+        let extras = &mut self.prefs.engine.extra_soundfonts;
+        extras.retain(|p| *p != path);
+        let old = std::mem::replace(&mut self.sf_path, path);
+        if !old.is_empty() {
+            extras.insert(0, old);
+        }
+        self.rows = Default::default(); // the rows moved
     }
 
     fn page_sound(&mut self, ui: &mut egui::Ui) -> (Action, EngineCfg, String) {
@@ -234,6 +320,105 @@ impl App {
         let mut dev = self.prefs.audio_device.clone();
         let a = crate::fx_ui::sound_section(ui, &mut cfg, &mut dev, &self.devices, &self.ports);
         (a, cfg, dev)
+    }
+
+    /// The plugins offered in the "+ FX" menus. Like the song folders, not part of the settings draft.
+    fn page_vst(&mut self, ui: &mut egui::Ui) {
+        theme::help(ui, t("ใช้ได้ทั้ง VST2 และ VST3 แบบ 64 บิต ในซินธ์มิกเซอร์ (F10) เพิ่มเอฟเฟกต์ที่ปุ่ม + FX และเลือกเครื่องดนตรี (VSTi) โดยคลิกชื่อเสียงใต้รูป"));
+        if let Some((done, _)) = &self.vst_scan {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{} {}", t("กำลังตรวจสอบปลั๊กอิน…"), done.load(Ordering::Relaxed)));
+            });
+            return;
+        }
+        let n = self.vst.plugins.len();
+        let (remove, _) = self.list_bar(ui, Pick::Vst, n);
+        let (result, bad) = &self.vst_result;
+        if !result.is_empty() {
+            ui.label(RichText::new(result).color(if *bad { theme::DANGER } else { theme::GOLD }));
+        }
+        if n == 0 {
+            theme::help(ui, t("ยังไม่มีปลั๊กอิน กดปุ่มด้านบนเพื่อเพิ่ม"));
+            return;
+        }
+        theme::help(ui, t("เอาออกจากรายการแล้ว ช่องที่ใส่ปลั๊กอินนั้นไว้ยังใช้งานได้ตามเดิม และไฟล์ไม่ถูกลบ"));
+        let plugins = &self.vst.plugins;
+        self.rows.table(ui, n, &[t("ปลั๊กอิน"), t("ผู้ผลิต"), t("ชนิด")], |i, col, ui| {
+            let p = &plugins[i];
+            match col {
+                0 => {
+                    ui.label(RichText::new(&p.name).strong()).on_hover_text(&p.path);
+                    if !Path::new(&p.path).exists() {
+                        theme::badge(ui, t("ไม่พบไฟล์"), theme::DANGER);
+                    }
+                }
+                1 => {
+                    ui.label(RichText::new(&p.vendor).color(theme::MUTED));
+                }
+                _ => {
+                    let kind = if p.instrument { t("เครื่องดนตรี") } else { t("เอฟเฟกต์") };
+                    ui.label(RichText::new(format!("{} · {kind}", p.format())).color(if p.instrument { theme::ACCENT } else { theme::MUTED }));
+                }
+            }
+        });
+        if remove {
+            for i in std::mem::take(&mut self.rows.picked).into_iter().rev() {
+                self.vst.plugins.remove(i);
+            }
+            self.vst_result = Default::default();
+        }
+    }
+
+    fn add_files(&mut self, what: Pick) {
+        let d = rfd::FileDialog::new();
+        match what {
+            Pick::Vst => {
+                let d = match crate::vst::default_dirs().iter().find(|d| Path::new(d).is_dir()) {
+                    Some(dir) => d.set_directory(dir),
+                    None => d,
+                };
+                if let Some(files) = d.add_filter("VST", crate::vst::FILE_EXTS).pick_files() {
+                    self.add_vst(files);
+                }
+            }
+            // into the settings draft, like everything else on the page
+            Pick::SoundFonts => {
+                let list = &mut self.prefs.engine.extra_soundfonts;
+                for f in d.add_filter("SoundFont", &["sf2", "SF2"]).pick_files().unwrap_or_default() {
+                    let f = f.to_string_lossy().into_owned();
+                    if self.sf_path.is_empty() {
+                        self.sf_path = f;
+                    } else if f != self.sf_path && !list.contains(&f) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Buttons above a list of `n` files: add, and remove the ticked rows or (SoundFonts) make one the
+    /// default. Returns (remove, make default).
+    fn list_bar(&mut self, ui: &mut egui::Ui, what: Pick, n: usize) -> (bool, bool) {
+        if self.rows.of != (Some(what), n) {
+            self.rows = Rows { of: (Some(what), n), ..Default::default() }; // another list, or it changed
+        }
+        let picked = self.rows.picked.len();
+        let (mut remove, mut make_default) = (false, false);
+        ui.horizontal(|ui| {
+            let add = if what == Pick::Vst { t("+ เพิ่มปลั๊กอิน…") } else { t("+ เพิ่มซาวด์ฟ้อนท์…") };
+            if ui.button(add).on_hover_text(t("เลือกได้หลายไฟล์พร้อมกัน")).clicked() {
+                self.add_files(what);
+            }
+            remove = ui.add_enabled(picked > 0, egui::Button::new(format!("{} ({picked})", t("เอาออกที่เลือก")))).clicked();
+            if what == Pick::SoundFonts {
+                // row 0 is the default already
+                let one = picked == 1 && !self.rows.picked.contains(&0);
+                make_default = ui.add_enabled(one, egui::Button::new(t("ตั้งเป็นค่าเริ่มต้น"))).on_disabled_hover_text(t("เลือก 1 ไฟล์ที่ไม่ใช่ค่าเริ่มต้น")).clicked();
+            }
+            theme::help(ui, &format!("{} {n} {}", t("ทั้งหมด"), t("รายการ")));
+        });
+        (remove, make_default)
     }
 
     /// Copy a picture into the app's icons folder so the group keeps it if the original moves.
@@ -316,10 +501,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(t("เสียง"));
                     let sf_paths: Vec<String> = std::iter::once(self.sf_path.clone()).chain(cfg.extra_soundfonts.iter().cloned()).collect();
-                    let g = &cfg.groups[gi];
-                    if let Some(p) = crate::mixer_ui::patch_menu(ui, self.player.as_ref(), &sf_paths, g.drum, g.patch.as_ref()) {
-                        cfg.groups[gi].patch = p;
-                    }
+                    let (sound, own) = crate::mixer_ui::patch_label(cfg, gi);
+                    let button = egui::Button::new(RichText::new(sound).color(if own { theme::ACCENT } else { theme::MUTED }));
+                    crate::mixer_ui::sound_menu(ui, button, &sf_paths, &mut cfg.groups[gi], &mut self.vst);
                 });
                 ui.horizontal(|ui| {
                     // the current picture is the button that opens the built-in gallery
@@ -641,13 +825,14 @@ impl App {
         self.prefs = Prefs::load(&self.db);
         crate::i18n::set_english(self.prefs.english);
         self.tex.clear();
+        self.load_vst_list();
         for (k, field) in [("song_dirs", &mut self.dirs), ("soundfont", &mut self.sf_path)] {
             let v = library::get_setting(&self.db, k);
             if !v.is_empty() {
                 *field = v;
             }
         }
-        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone(), self.vst.plugins.clone()));
         self.settings_rev = library::get_setting(&self.db, "settings_rev");
         self.restart_audio();
     }
@@ -673,15 +858,16 @@ impl App {
     }
 
     fn settings_dirty(&self) -> bool {
-        self.settings_saved.as_ref().is_some_and(|(p, sf)| *p != self.prefs || *sf != self.sf_path)
+        self.settings_saved.as_ref().is_some_and(|(p, sf, vst)| *p != self.prefs || *sf != self.sf_path || *vst != self.vst.plugins)
     }
 
     /// Write the draft to the database and apply it to the audio engine, once.
     fn save_settings(&mut self, now: f64) {
-        let Some((old, old_sf)) = self.settings_saved.take() else { return };
+        let Some((old, old_sf, _)) = self.settings_saved.take() else { return };
         let p = self.prefs.clone();
         library::set_setting(&self.db, "soundfont", &self.sf_path);
         self.prefs.save(&self.db);
+        self.save_vst_list();
         if p.audio_device != old.audio_device || p.latency_ms != old.latency_ms || self.player.is_none() {
             self.restart_audio(); // rebuilds everything from the saved prefs
         } else {
@@ -700,18 +886,20 @@ impl App {
         if let Some(pl) = &self.player {
             pl.lock().unwrap().locks = self.prefs.locks;
         }
-        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+        self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone(), self.vst.plugins.clone()));
         self.toast(now, t("บันทึกการตั้งค่าแล้ว"));
     }
 
     /// Throw the draft away: back to the last saved settings.
     fn discard_settings(&mut self) {
-        if let Some((p, sf)) = self.settings_saved.clone() {
+        if let Some((p, sf, vst)) = self.settings_saved.clone() {
             if p.style != self.prefs.style || p.lyric_scale != self.prefs.lyric_scale {
                 self.tex.clear();
             }
             self.prefs = p;
             self.sf_path = sf;
+            self.vst.plugins = vst;
+            self.vst_result = Default::default();
             crate::i18n::set_english(self.prefs.english);
         }
     }
@@ -722,7 +910,7 @@ impl App {
         }
         // the window edits a draft; nothing is written or applied to the engine until "บันทึก"
         if self.settings_saved.is_none() {
-            self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone()));
+            self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone(), self.vst.plugins.clone()));
         }
         let now = ctx.input(|i| i.time);
         let mut open = true;
@@ -773,15 +961,20 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(t(TABS[self.settings_tab])).size(24.0).strong());
                         ui.add_space(4.0);
+                        // these two scroll their table, so that its buttons stay in view
+                        match self.settings_tab {
+                            1 => return self.page_soundfonts(ui),
+                            3 => return self.page_vst(ui),
+                            _ => {}
+                        }
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
                             0 => self.page_library(ui),
-                            1 => self.page_soundfonts(ui),
                             2 => sound = Some(self.page_sound(ui)),
-                            3 => groups = self.page_profiles(ui),
-                            4 => self.page_lyrics(ui),
-                            5 => self.page_display(ui),
-                            6 => self.page_playback(ui),
-                            7 => self.page_backup(ui),
+                            4 => groups = self.page_profiles(ui),
+                            5 => self.page_lyrics(ui),
+                            6 => self.page_display(ui),
+                            7 => self.page_playback(ui),
+                            8 => self.page_backup(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });

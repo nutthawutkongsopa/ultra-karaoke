@@ -37,6 +37,12 @@ mod theme;
 mod ui;
 #[path = "../../utils/src/video.rs"]
 mod video;
+#[path = "../../src/vst.rs"]
+mod vst;
+#[path = "../../src/vst2.rs"]
+mod vst2;
+#[path = "../../src/vst3_host.rs"]
+mod vst3_host;
 
 fn main() -> eframe::Result {
     ui::run()
