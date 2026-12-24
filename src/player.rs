@@ -287,6 +287,37 @@ fn channel_gain(cc: &[u8; 120]) -> [f32; 2] {
     [g * pan.cos() * std::f32::consts::SQRT_2, g * pan.sin() * std::f32::consts::SQRT_2]
 }
 
+/// While held, numbers too small to hear count as 0 on this thread: filters and plugins fading to
+/// silence would otherwise run many times slower and make the sound drop out.
+struct FlushDenormals(u32);
+
+impl FlushDenormals {
+    fn on() -> Self {
+        let old = Self::swap(None);
+        Self::swap(Some(old | 0x8040)); // flush-to-zero, denormals-are-zero
+        FlushDenormals(old)
+    }
+
+    /// Set the SSE control register if given one; returns what it was.
+    fn swap(_new: Option<u32>) -> u32 {
+        let mut old = 0u32;
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut old, options(nostack, preserves_flags));
+            if let Some(new) = _new {
+                std::arch::asm!("ldmxcsr [{}]", in(reg) &new, options(nostack, preserves_flags, readonly));
+            }
+        }
+        old
+    }
+}
+
+impl Drop for FlushDenormals {
+    fn drop(&mut self) {
+        Self::swap(Some(self.0));
+    }
+}
+
 const NO_SLOT: u8 = u8::MAX;
 /// Controller not set by the song.
 const UNSET: u8 = u8::MAX;
@@ -1156,6 +1187,7 @@ impl Player {
 
     /// Fill an interleaved output buffer.
     pub fn fill(&mut self, out: &mut [f32], channels: usize) {
+        let _fast = FlushDenormals::on();
         for frame in out.chunks_mut(channels) {
             if self.pos == BLOCK {
                 self.render_block();
@@ -1606,6 +1638,17 @@ mod tests {
         cfg.groups[g].vsti = None;
         p.tweak(cfg).unwrap();
         assert!(p.slots.iter().all(|s| s.vsti.is_none()));
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn denormals_flushed() {
+        let tiny = || std::hint::black_box(1e-30f32) * std::hint::black_box(1e-10f32);
+        {
+            let _fast = FlushDenormals::on();
+            assert_eq!(tiny(), 0.0);
+        }
+        assert!(tiny() > 0.0);
     }
 
     #[test]
