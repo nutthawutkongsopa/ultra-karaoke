@@ -244,6 +244,8 @@ struct Slot {
     fx: Vec<FxState>,
     /// Plays instead of `synth`, which stays as the fallback for a plugin that does not load.
     vsti: Option<Arc<Plugin>>,
+    /// Channel of the plugin's latest note, and the left/right gain its volume, expression and pan gave last.
+    vsti_from: (u8, [f32; 2]),
     synth: Synthesizer,
 }
 
@@ -276,6 +278,13 @@ fn run_fx(fx: &mut [FxState], slots: &[FxSlot], l: &mut [f32], r: &mut [f32]) {
             fx.run(&slot.params, l, r);
         }
     }
+}
+
+/// Left/right gain of a channel's controllers, on the SoundFont synth's curves.
+fn channel_gain(cc: &[u8; 120]) -> [f32; 2] {
+    let v = |k: usize, unset: u8| if cc[k] == UNSET { unset } else { cc[k] } as f32 / 127.0;
+    let (g, pan) = ((v(7, 100) * v(11, 127)).powi(2), v(10, 64) * std::f32::consts::FRAC_PI_2);
+    [g * pan.cos() * std::f32::consts::SQRT_2, g * pan.sin() * std::f32::consts::SQRT_2]
 }
 
 const NO_SLOT: u8 = u8::MAX;
@@ -417,7 +426,7 @@ impl Player {
             let mut synth = Synthesizer::new(&self.soundfonts[sf], &SynthesizerSettings::new(sr as i32)).map_err(|e| e.to_string())?;
             synth.set_master_volume(SYNTH_GAIN); // overall level is applied once, after the mix
             let vsti = group.and_then(|g| cfg.groups[g].vsti.as_ref()).and_then(|v| crate::vst::get(v.id));
-            slots.push(Slot { bus, sf, group, fx: group.map_or_else(Vec::new, |g| states(&cfg.groups[g].fx)), vsti, synth });
+            slots.push(Slot { bus, sf, group, fx: group.map_or_else(Vec::new, |g| states(&cfg.groups[g].fx)), vsti, vsti_from: (0, [0.0; 2]), synth });
         }
         // plugins outlive their slots: release what the old ones hold
         self.slots.iter_mut().for_each(|s| (0..16).for_each(|ch| s.notes_off(ch, true)));
@@ -819,8 +828,11 @@ impl Player {
                     self.slots[s].bus = self.cfg.bus_for(ch, inst);
                 }
                 if self.slots[s].vsti.is_some() && self.eff_vol(ch) == 0 {
-                    return; // plugins may ignore the volume controller
+                    return;
                 }
+                // shortcut: a plugin has one output, so channels sharing it all get the volume and pan of the
+                // latest note's channel; give each channel its own instance if that is ever heard
+                self.slots[s].vsti_from.0 = ch;
                 let lv = if self.slots[s].group.is_some() { lv * self.cfg.inst_gain(inst) } else { lv }; // its fader is not in the note
                 if let Some(l) = inst.and_then(|g| self.inst_levels.get_mut(g)) {
                     *l = l.max(lv);
@@ -861,9 +873,10 @@ impl Player {
                 }
                 for slot in &mut self.slots {
                     // plugins get no program changes, so no banks either; many play all channels as
-                    // one, so they get the controllers of only the channels that play them
+                    // one, so they get the controllers of only the channels that play them.
+                    // Volume, pan and expression are done in `mix`: many plugins ignore them
                     let hears = if ch == DRUMS { slot.group.is_some_and(|g| self.cfg.groups[g].drum) } else { slot.group == self.vsti_ch[c] };
-                    if slot.vsti.is_none() || (hears && !(cmd == 0xB0 && matches!(d1, 0 | 32))) {
+                    if slot.vsti.is_none() || (hears && !(cmd == 0xB0 && matches!(d1, 0 | 7 | 10 | 11 | 32))) {
                         slot.msg(ch, cmd, d1, d2);
                     }
                 }
@@ -885,7 +898,7 @@ impl Player {
                 s.msg(ch, 0xB0, 64, 0); // notes held by the pedal
             } else if s.group == now {
                 for (k, &v) in self.cc[c].iter().enumerate() {
-                    if v != UNSET && !matches!(k, 0 | 32 | 6 | 38 | 96..=101) {
+                    if v != UNSET && !matches!(k, 0 | 7 | 10 | 11 | 32 | 6 | 38 | 96..=101) {
                         s.msg(ch, 0xB0, k as u8, v);
                     }
                 }
@@ -1089,6 +1102,14 @@ impl Player {
                 Some(p) => {
                     (tl, tr) = ([0.0; BLOCK], [0.0; BLOCK]);
                     p.process(&mut tl, &mut tr);
+                    let (ch, was) = s.vsti_from;
+                    let now = channel_gain(&self.cc[ch as usize]);
+                    for i in 0..BLOCK {
+                        let t = (i + 1) as f32 / BLOCK as f32; // no steps in the sound when a fader moves
+                        tl[i] *= was[0] + (now[0] - was[0]) * t;
+                        tr[i] *= was[1] + (now[1] - was[1]) * t;
+                    }
+                    s.vsti_from.1 = now;
                 }
                 None => s.synth.render(&mut tl, &mut tr),
             }
@@ -1532,7 +1553,7 @@ mod tests {
             p.fill(&mut buf, 2);
             std::mem::take(&mut *got.lock().unwrap())
         };
-        p.send(0, 0xB0, 11, 90); // set before the program that brings the channel here
+        p.send(0, 0xB0, 1, 90); // set before the program that brings the channel here
         p.song[0].program = 30;
         p.send(0, 0xC0, 30, 0);
         take(&mut p);
@@ -1543,7 +1564,7 @@ mod tests {
         p.send(0, 0x90, 62, 100);
         p.send(3, 0xB0, 7, 1); // a channel that plays something else
         let m = take(&mut p);
-        assert!(m.contains(&[0xB0, 11, 90]) && m.contains(&[0x90, 62, 100]), "{m:?}");
+        assert!(m.contains(&[0xB0, 1, 90]) && m.contains(&[0x90, 62, 100]), "{m:?}");
         assert!(m.iter().all(|m| m[0] & 0xF0 != 0xC0 && m[0] & 15 == 0), "{m:?}");
         // leaving: the note is still released, the pedal let go
         p.song[0].program = 30;
@@ -1560,6 +1581,20 @@ mod tests {
         p.seek(0);
         let m = take(&mut p);
         assert!(m.contains(&[0x80, 64, 0]) && !m.contains(&[0x90, 65, 100]), "{m:?}");
+        // the channel's volume and expression are applied after the plugin, which never sees them
+        let mut level = |p: &mut Player, vol: u8, expr: u8| {
+            p.send(0, 0xB0, 7, vol);
+            p.send(0, 0xB0, 11, expr);
+            assert!(!take(p).iter().any(|m| m[0] == 0xB0 && matches!(m[1], 7 | 11)));
+            p.peak = 0.0;
+            take(p);
+            p.peak
+        };
+        p.strips[0].mute = false;
+        p.send(0, 0x90, 66, 100);
+        let full = level(&mut p, 127, 127);
+        assert!((level(&mut p, 64, 127) / full - 0.254).abs() < 0.01 && level(&mut p, 127, 0) == 0.0);
+        level(&mut p, 127, 127);
         // the fader is after the plugin
         assert!(p.slots.iter().any(|s| s.vsti.is_some()) && p.peak > 0.05);
         cfg.groups[g].strip.mute = true;
