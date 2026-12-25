@@ -568,12 +568,14 @@ fn layout_path(song: &Song, root: &Path, folder: &str, e: &str) -> Option<PathBu
     {
         return None;
     }
-    let dir = match song.kind.as_str() {
-        "MP3" => root.join("Songs/AUDIO/MP3").join(folder),
-        "VIDEO" => root.join("Songs/VIDEO").join(folder),
-        "EMK" => root.join("Songs/MIDI/EMK"),
-        _ => root.join("Songs/MIDI/NCN").join(folder),
+    let parts: &[&str] = match song.kind.as_str() {
+        "MP3" => &["Songs", "AUDIO", "MP3", folder],
+        "VIDEO" => &["Songs", "VIDEO", folder],
+        "EMK" => &["Songs", "MIDI", "EMK"],
+        _ => &["Songs", "MIDI", "NCN", folder],
     };
+    // joined one by one: on Windows a scan finds the file with `\\` only, and paths are compared as text
+    let dir = parts.iter().fold(root.to_path_buf(), |dir, part| dir.join(part));
     Some(dir.join(song.code.chars().take(1).collect::<String>()).join(format!("{}.{e}", song.code)))
 }
 
