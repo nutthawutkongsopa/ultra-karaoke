@@ -48,6 +48,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-thai-tlwg libmpv2 ffmpeg
       - run: cargo test -p ultra-karaoke-utils -p ultra-karaoke-video
       - run: cargo build --release -p ultra-karaoke-utils -p ultra-karaoke-video
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/fetch-windows-tools.sh target/release
       - uses: actions/upload-artifact@v4
         with:
           name: ultra-karaoke-tools-${{ runner.os }}
@@ -55,6 +58,9 @@ jobs:
             target/release/ultra-karaoke-utils${{ runner.os == 'Windows' && '.exe' || '' }}
             target/release/ultra-karaoke-video${{ runner.os == 'Windows' && '.exe' || '' }}
             target/release/*.dll
+            target/release/ffmpeg*
+            target/release/vulkan-LICENSE.txt
+            target/release/yt-dlp.exe
 
   # The Windows setup: the same files as the zip, for all users or only one.
   installer:

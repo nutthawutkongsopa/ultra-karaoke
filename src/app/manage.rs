@@ -730,9 +730,19 @@ impl App {
             let mut added = library::add_song(db, &song, &place)?.ok_or(t("มีไฟล์ชื่อนี้ในคลังแล้ว"))?;
             library::edit_song(db, &added.path, &s.title, &s.artist, &s.key).map_err(|e| e.to_string())?;
             (added.title, added.artist) = (s.title.clone(), s.artist.clone());
+            crate::tags::write(Path::new(&added.path), &s.title, &s.artist).map_err(|e| format!("{}: {e}", t("บันทึกในคลังแล้ว แต่เขียนลงไฟล์เพลงไม่ได้")))?;
             Ok(added)
         });
         self.adding = Some(Adding { online, ..job });
+    }
+
+    /// Tell how writing the names into a song's file went.
+    pub(super) fn poll_tagging(&mut self, now: f64) {
+        let Some(job) = self.tagging.take_if(|j| j.is_finished()) else { return };
+        match job.join().unwrap_or_else(|_| Err("panic".into())) {
+            Ok(()) => self.toast(now, t("บันทึกแล้ว")),
+            Err(e) => self.toast(now, format!("{}: {e}", t("บันทึกในคลังแล้ว แต่เขียนลงไฟล์เพลงไม่ได้"))),
+        }
     }
 
     /// Ask about songs just read, or show what a finished add brought in.
@@ -895,7 +905,7 @@ impl App {
                             let mut layout = theme::layouter(font.clone(), false);
                             ui.add(egui::TextEdit::singleline(value).layouter(&mut layout).desired_width(w));
                         }
-                        save = ui.button(t("บันทึก")).clicked();
+                        save = ui.add_enabled(self.tagging.is_none(), egui::Button::new(t("บันทึก"))).on_disabled_hover_text(t("กำลังบันทึกลงไฟล์เพลง")).clicked();
                     });
                     ui.add(egui::Label::new(RichText::new(path.as_str()).size(13.0).color(theme::MUTED)).truncate()).on_hover_text(path.as_str());
                     if let Some(c) = &mut m.cut {
@@ -918,6 +928,11 @@ impl App {
         if save && let Some((path, title, artist, key)) = edit {
             let now = ctx.input(|i| i.time);
             match library::edit_song(&self.db, &path, title.trim(), artist.trim(), key.trim()) {
+                Ok(()) if library::media_kind(Path::new(&path)).is_some() => {
+                    self.toast(now, t("กำลังบันทึกลงไฟล์เพลง"));
+                    // in the background: the whole file is copied, and videos are big
+                    self.tagging = Some(std::thread::spawn(move || crate::tags::write(Path::new(&path), title.trim(), artist.trim())));
+                }
                 Ok(()) => self.toast(now, t("บันทึกแล้ว")),
                 Err(e) => self.toast(now, format!("{}: {e}", t("บันทึกไม่สำเร็จ"))),
             }

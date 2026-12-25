@@ -156,6 +156,8 @@ pub struct App {
     bg: Bg,
     scan: Option<Scan>,
     adding: Option<manage::Adding>,
+    /// A title and artist being written into the song's file.
+    tagging: Option<std::thread::JoinHandle<Result<(), String>>>,
     add_report: Option<manage::AddReport>,
     show_settings: bool,
     /// The song list window, while open.
@@ -491,6 +493,7 @@ impl App {
             bg: Bg::default(),
             scan: None,
             adding: None,
+            tagging: None,
             add_report: None,
             sf_path,
             dirs,
@@ -2319,6 +2322,9 @@ impl eframe::App for App {
             a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
             let _ = a.job.join();
         }
+        if let Some(job) = self.tagging.take() {
+            let _ = job.join();
+        }
         self.editors.clear();
         self.save_vst_states(true);
         // plugins left open crash while the process ends
@@ -2351,6 +2357,7 @@ impl eframe::App for App {
         self.vst_ui(&ctx, now);
         ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
         self.poll_add(now);
+        self.poll_tagging(now);
         self.poll_youtube(now);
         self.poll_cache(now);
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {

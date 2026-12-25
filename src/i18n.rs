@@ -362,6 +362,12 @@ const EN: &[(&str, &str)] = &[
     ("ลบเพลงที่เลือกออกจากคลังหรือไม่", "Remove the selected songs from the library?"),
     ("บันทึกแล้ว", "Saved"),
     ("บันทึกไม่สำเร็จ", "Could not save"),
+    ("กำลังบันทึกลงไฟล์เพลง", "Saving into the song file"),
+    ("บันทึกในคลังแล้ว แต่เขียนลงไฟล์เพลงไม่ได้", "Saved in the library, but could not write to the song file"),
+    ("เป็นชนิดไฟล์ที่เก็บชื่อเพลงไม่ได้", "files cannot hold a title"),
+    ("เรียก ffmpeg ไม่ได้ ต้องติดตั้ง ffmpeg ก่อน", "Could not run ffmpeg, install it first"),
+    ("ไฟล์อาจเสียหาย จึงไม่ได้แก้ไฟล์เดิม", "The file may be damaged, so it was left as it is"),
+    ("ไฟล์ถูกลบหรือย้ายไปแล้ว", "The file was deleted or moved"),
     ("แทร็กเสียง", "Audio track"),
     ("แทร็ก", "track"),
     ("แสดงข้อความบนหน้าจอรอเพลง", "Show the text on the waiting screen"),
@@ -658,7 +664,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

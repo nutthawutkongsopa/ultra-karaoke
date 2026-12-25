@@ -62,7 +62,7 @@ if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=th family 2>/dev/null 
 fi
 
 command -v yt-dlp >/dev/null || warn "yt-dlp not found: put a recent one in $BIN_DIR to play karaoke from YouTube (https://github.com/yt-dlp/yt-dlp/releases; distribution packages are often too old)"
-command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils and Video need it (e.g. sudo apt install ffmpeg)"
+command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils, Video, and saving titles into song files need it (e.g. sudo apt install ffmpeg)"
 
 say "Starting Ultra Karaoke"
 setsid "$BIN" >/dev/null 2>&1 < /dev/null &

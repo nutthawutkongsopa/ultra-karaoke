@@ -76,9 +76,6 @@ Type: files; Name: "{app}\uninstall.ps1"
 
 [UninstallDelete]
 Type: files; Name: "{app}\setup.ini"
-; the README tells users to put these next to the player
-Type: files; Name: "{app}\libmpv-2.dll"
-Type: files; Name: "{app}\yt-dlp.exe"
 Type: filesandordirs; Name: "{app}\.ultra-karaoke-update"
 ; a folder that was there before the setup is not removed by itself
 Type: dirifempty; Name: "{app}"
@@ -200,6 +197,10 @@ begin
     MoveAside('ultra-karaoke-utils.exe');
     MoveAside('ultra-karaoke-video.exe');
     MoveAside('DirectML.dll');
+    MoveAside('ffmpeg.exe');
+    MoveAside('yt-dlp.exe');
+    MoveAside('libmpv-2.dll');
+    MoveAside('vulkan-1.dll');
   end else if CurStep = ssPostInstall then begin
     Installed := True;
     SetPath(True);
@@ -216,6 +217,10 @@ begin
     PutBack('ultra-karaoke-utils.exe');
     PutBack('ultra-karaoke-video.exe');
     PutBack('DirectML.dll');
+    PutBack('ffmpeg.exe');
+    PutBack('yt-dlp.exe');
+    PutBack('libmpv-2.dll');
+    PutBack('vulkan-1.dll');
   except
     { cancelled before a folder was chosen: nothing was moved }
   end;

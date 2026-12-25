@@ -19,6 +19,18 @@ foreach ($m in @(
     Check "$mode setup.ini" ((Get-Content "$dir\setup.ini") -contains "mode=$($mode.ToLower())")
     Check "$mode on PATH" (([Environment]::GetEnvironmentVariable('Path', $scope) -split ';') -contains $dir)
 
+    # yt-dlp must find the ffmpeg beside it, with neither on PATH
+    $old, $env:Path = $env:Path, "$env:SystemRoot\System32"
+    $tools = & "$dir\yt-dlp.exe" --ignore-config -v 2>&1 | Out-String
+    $env:Path = $old
+    $global:LASTEXITCODE = 0 # it ends with an error: there is nothing to download
+    Check "$mode ffmpeg and yt-dlp" ($tools -match 'exe versions: ffmpeg \d')
+
+    # loads with what is beside it (another process: a loaded DLL could not be uninstalled)
+    $load = "try { [void][Runtime.InteropServices.NativeLibrary]::Load('$dir\libmpv-2.dll'); exit 0 } catch { Write-Host `$_; exit 1 }"
+    pwsh -NoProfile -Command $load
+    Check "$mode libmpv loads" ($LASTEXITCODE -eq 0)
+
     # update over a running program (ping stands in for the player: no screen or sound here)
     $size = (Get-Item $exe).Length
     Copy-Item "$env:SystemRoot\System32\PING.EXE" $exe -Force

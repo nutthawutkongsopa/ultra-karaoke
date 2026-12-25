@@ -18,5 +18,4 @@ try {
 } finally {
     Remove-Item $setup -Force -ErrorAction SilentlyContinue
 }
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning 'ffmpeg not found: Utils and Video need it (winget install ffmpeg)' }
 Write-Host '==> Done. Ultra Karaoke is in the Start menu. Press F12 in the program to add your song folders and SoundFont.' -ForegroundColor Cyan

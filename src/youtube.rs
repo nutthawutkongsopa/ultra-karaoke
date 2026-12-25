@@ -16,7 +16,7 @@ fn command() -> Command {
 }
 
 #[cfg_attr(not(windows), allow(unused_mut))]
-fn no_window(mut c: Command) -> Command {
+pub fn no_window(mut c: Command) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/ins
 
 ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ถ้าบน Windows ติดตั้งไว้ให้ทุกคน จะมีหน้าต่างขอสิทธิ์ admin ก่อนอัปเดต ปิดการตรวจสอบได้ใน F12 หรือจะรัน script หรือตัวติดตั้งรุ่นใหม่ซ้ำเพื่ออัปเดตเองก็ได้
 
-ได้ครบทั้งตัวเล่น **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) สองตัวหลังต้องมี ffmpeg และบน Linux ต้องเป็น glibc 2.38 ขึ้นไป (เช่น Ubuntu 24.04) ถ้าระบบเก่ากว่านั้นจะติดตั้งเฉพาะตัวเล่น
+ได้ครบทั้งตัวเล่น **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) บน Windows มี libmpv, ffmpeg และ yt-dlp มาให้ในตัว ส่วน Linux ให้ติดตั้งเอง และสองตัวหลังต้องใช้ glibc 2.38 ขึ้นไป (เช่น Ubuntu 24.04) ถ้าระบบเก่ากว่านั้นจะติดตั้งเฉพาะตัวเล่น
 
 โมเดล AI ของ Utils ไม่ได้อยู่ใน release โปรแกรมจะถามก่อนแล้วโหลดตอนใช้ครั้งแรก
 
@@ -44,15 +44,15 @@ irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/ins
 | **MP3 / เสียง** | `*.mp3` `*.ogg` `*.m4a` `*.flac` |
 | **วิดีโอ** | `*.mp4` `*.mkv` `*.avi` `*.mpg` `*.mpeg` `*.vob` `*.dat` `*.wmv` `*.mov` `*.webm` |
 
-MP3 และวิดีโอเล่นผ่าน [libmpv](https://mpv.io) ซึ่งต้องติดตั้งแยก (ถ้าไม่มี เพลง MIDI ยังเล่นได้ตามปกติ)
+MP3 และวิดีโอเล่นผ่าน [libmpv](https://mpv.io) (ถ้าไม่มี เพลง MIDI ยังเล่นได้ตามปกติ)
 
 - **Linux**: `sudo apt install libmpv2`
-- **Windows**: วาง `libmpv-2.dll` ไว้โฟลเดอร์เดียวกับ `ultra-karaoke.exe` (release ยังไม่แนบมาให้)
+- **Windows**: มีมาให้ในตัวแล้ว ถ้า build เองให้วาง `libmpv-2.dll` ไว้โฟลเดอร์เดียวกับ `ultra-karaoke.exe`
 
-**คาราโอเกะจาก YouTube**: กด Shift+Tab แล้วพิมพ์ชื่อเพลงและกด Enter หรือพิมพ์ก่อนแล้วกด Shift+Tab ก็ค้นให้ทันที (ถ้าไม่เจอเพลงในคลัง กด Enter ได้เลย) เลือกด้วย ←/→ แล้วกด Enter อีกครั้งเพื่อเพิ่มเข้าคิว แสดงเฉพาะวิดีโอของค่ายเพลง ศิลปิน และผู้ผลิตคาราโอเกะที่รู้จัก (ดู เพิ่ม หรือเอาออกได้ที่ F12 › ช่อง YouTube โดยวางลิงก์ช่อง ลิงก์คลิป หรือ `@ชื่อช่อง`) หรือช่องที่ YouTube ยืนยันแล้วซึ่งระบุว่าเป็น official วิดีโอเล่นแบบสตรีม ถ้าอยากเก็บไว้เล่นซ้ำให้เปิดที่ F12 › แคช YouTube (ปิดไว้เป็นค่าเริ่มต้น ตั้งขนาดได้ ต้องมี ffmpeg) และเก็บคลิปเป็นเพลงในคลังด้วยรหัสของคุณเองได้ที่คลิกขวา › จัดการรายการเพลง › เพิ่มจาก YouTube (ใช้ไฟล์ในแคชถ้ามี ไม่มีก็โหลดให้) ผู้ใช้ต้องดูแลให้เป็นไปตามเงื่อนไขของ YouTube และลิขสิทธิ์เอง ต้องมี libmpv และ [yt-dlp](https://github.com/yt-dlp/yt-dlp) รุ่นล่าสุด ถ้าเล่นไม่ได้ให้อัปเดต yt-dlp ก่อน
+**คาราโอเกะจาก YouTube**: กด Shift+Tab แล้วพิมพ์ชื่อเพลงและกด Enter หรือพิมพ์ก่อนแล้วกด Shift+Tab ก็ค้นให้ทันที (ถ้าไม่เจอเพลงในคลัง กด Enter ได้เลย) เลือกด้วย ←/→ แล้วกด Enter อีกครั้งเพื่อเพิ่มเข้าคิว แสดงเฉพาะวิดีโอของค่ายเพลง ศิลปิน และผู้ผลิตคาราโอเกะที่รู้จัก (ดู เพิ่ม หรือเอาออกได้ที่ F12 › ช่อง YouTube โดยวางลิงก์ช่อง ลิงก์คลิป หรือ `@ชื่อช่อง`) หรือช่องที่ YouTube ยืนยันแล้วซึ่งระบุว่าเป็น official วิดีโอเล่นแบบสตรีม ถ้าอยากเก็บไว้เล่นซ้ำให้เปิดที่ F12 › แคช YouTube (ปิดไว้เป็นค่าเริ่มต้น ตั้งขนาดได้ ต้องมี ffmpeg) และเก็บคลิปเป็นเพลงในคลังด้วยรหัสของคุณเองได้ที่คลิกขวา › จัดการรายการเพลง › เพิ่มจาก YouTube (ใช้ไฟล์ในแคชถ้ามี ไม่มีก็โหลดให้) ผู้ใช้ต้องดูแลให้เป็นไปตามเงื่อนไขของ YouTube และลิขสิทธิ์เอง ต้องมี libmpv และ [yt-dlp](https://github.com/yt-dlp/yt-dlp) รุ่นล่าสุด ถ้าเล่นไม่ได้ให้อัปเดต yt-dlp ก่อน (Windows: รัน `yt-dlp.exe -U` ในโฟลเดอร์โปรแกรม)
 
 - **Linux**: รุ่นจาก apt มักเก่าเกินไป ให้ใช้ `curl -fL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o ~/.local/bin/yt-dlp && chmod +x ~/.local/bin/yt-dlp`
-- **Windows**: วาง [`yt-dlp.exe`](https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe) ไว้ข้าง `ultra-karaoke.exe`
+- **Windows**: มีมาให้ในตัวแล้ว ถ้า build เองให้วาง [`yt-dlp.exe`](https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe) ไว้ข้าง `ultra-karaoke.exe`
 
 MP3/วิดีโอจัดโฟลเดอร์แบบเดียวกับ NCN และเพิ่ม `Vocal` สำหรับเพลง 2 แทร็ก:
 
@@ -128,6 +128,7 @@ MP3/วิดีโอจัดโฟลเดอร์แบบเดียว�
 - จับคู่ชื่อไฟล์แบบไม่สนตัวพิมพ์ใหญ่-เล็ก (ชุดเพลงจาก Windows มีทั้ง `.MID` และ `.mid` ปนกัน)
 - ชุดเพลง eXtreme 2027 (217,758 เพลง) index เสร็จในประมาณ 1 วินาที
 - ชื่อเพลงและศิลปินของ MP3/วิดีโอมาจาก `.lyr` ถ้ามีครบ 3 ไฟล์ (เพลง + `.lyr` + `.cur`) ถ้าไม่ครบจะอ่านจาก tag ในไฟล์ก่อน (ผ่าน libmpv) ถ้าไม่มีชื่อเลยจะใช้ชื่อไฟล์
+- แก้ชื่อเพลงหรือศิลปินของ MP3/วิดีโอใน จัดการรายการเพลง หรือเพิ่มเพลงจาก YouTube จะเขียนชื่อลง tag ในไฟล์ให้ด้วย (ต้องมี ffmpeg เสียงและภาพไม่ถูกบีบอัดใหม่ ส่วน MPG, VOB, DAT เก็บ tag ไม่ได้ จึงบันทึกแค่ในคลัง)
 - โฟลเดอร์ที่ไม่มี `Data/SONG.DBF` จะสแกนหา EMK, NCN, KAR, MP3 และวิดีโอทีละไฟล์
 
 ## ตั้งค่า (F12)
@@ -247,3 +248,5 @@ icon โปรแกรม (`packaging/linux/ultra-karaoke.svg` และ `.ico`
 รูปเครื่องดนตรีฝังอยู่ในตัวโปรแกรม: `assets/icons/gen/` (200 รูป: เครื่องดนตรีทั่วไป 118 รูป และเครื่องดนตรีไทย 82 รูป `th_*`) สร้างให้โปรเจกต์นี้ด้วย ChatGPT แล้วตัดเป็นรูปละชิ้นพื้นโปร่งใส ส่วน `assets/icons/*.png` (20 รูป) มาจาก [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT, ดู `assets/icons/LICENSE-fluentui-emoji`)
 
 ฟอนต์ของเมนูและหน้าจอ (ไม่รวมเนื้อร้อง ซึ่งเลือกได้ในตั้งค่า) คือ [Noto Sans Thai](https://github.com/notofonts/thai) สัญญาอนุญาต [SIL OFL 1.1](assets/fonts/OFL.txt)
+
+release ของ Windows แนบโปรแกรมของผู้อื่นมาด้วย ซึ่งใช้สัญญาอนุญาตของตัวเอง: [FFmpeg](https://ffmpeg.org) (GPL v3, build ของ [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) ดู `ffmpeg-LICENSE.txt` และที่อยู่ source ใน `ffmpeg-README.txt`), [libmpv](https://github.com/mpv-player/mpv) (GPL, build และ source ของ [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)), [Vulkan Loader](https://github.com/KhronosGroup/Vulkan-Loader) (Apache 2.0 ดู `vulkan-LICENSE.txt`) และ [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ไฟล์ `.exe` รวมส่วนที่เป็น GPL v3 ดู [รายละเอียด](https://github.com/yt-dlp/yt-dlp#licensing))

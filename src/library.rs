@@ -295,7 +295,7 @@ fn beside(p: &Path, want: &str) -> Option<PathBuf> {
 }
 
 /// "MP3" (any audio), "VIDEO", or `None` for other files.
-fn media_kind(p: &Path) -> Option<&'static str> {
+pub fn media_kind(p: &Path) -> Option<&'static str> {
     let e = ext(p);
     if media::AUDIO_EXTS.contains(&e.as_str()) {
         Some("MP3")
@@ -695,7 +695,7 @@ pub fn add_song(db: &Connection, song: &Song, place: &Place) -> Result<Option<So
     Ok(Some(s))
 }
 
-/// Change a song's title, artist and key; kept across rescans. The song's files are not touched.
+/// Change a song's title, artist and key; kept across rescans. The song's files are not touched (see `tags`).
 pub fn edit_song(db: &Connection, path: &str, title: &str, artist: &str, key: &str) -> rusqlite::Result<()> {
     db.execute("INSERT OR REPLACE INTO song_edits (path, title, artist, key) VALUES (?, ?, ?, ?)", [path, title, artist, key])?;
     db.execute("UPDATE songs SET title = ?2, artist = ?3, key = ?4 WHERE path = ?1", [path, title, artist, key])?;

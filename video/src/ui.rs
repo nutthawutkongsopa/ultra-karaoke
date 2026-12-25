@@ -68,12 +68,19 @@ fn work_dir() -> PathBuf {
 }
 
 fn seconds_of(file: &Path) -> Result<f64, String> {
-    let out = std::process::Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+    // not ffprobe: the Windows package has only ffmpeg, which ends with an error here but prints the length first
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-i"])
         .arg(file)
         .output()
-        .map_err(|e| format!("เรียก ffprobe ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {e}"))?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().map_err(|_| format!("อ่านความยาวของ {} ไม่ได้", file.display()))
+        .map_err(|e| format!("เรียก ffmpeg ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {e}"))?;
+    duration(&String::from_utf8_lossy(&out.stderr)).ok_or_else(|| format!("อ่านความยาวของ {} ไม่ได้", file.display()))
+}
+
+/// Seconds of ffmpeg's "  Duration: 00:03:25.43, start: …" line.
+fn duration(log: &str) -> Option<f64> {
+    let time = log.lines().find_map(|l| l.trim_start().strip_prefix("Duration: "))?.split(',').next()?;
+    time.split(':').try_fold(0.0, |sum, part| Some(sum * 60.0 + part.parse::<f64>().ok()?))
 }
 
 fn seconds(ticks: &[u32], secs: impl Fn(u32) -> f64) -> Vec<f64> {
@@ -617,4 +624,17 @@ pub fn run() -> eframe::Result {
             Ok(Box::new(App::new(cc, db)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::duration;
+
+    #[test]
+    fn length_from_ffmpeg() {
+        let log = |d: &str| format!("Input #0, mp3, from 'a.mp3':\n  Metadata:\n    title : x\n  Duration: {d}, start: 0.025, bitrate: 128 kb/s\nAt least one output file must be specified");
+        assert_eq!(duration(&log("01:03:25.50")), Some(3805.5));
+        assert_eq!(duration(&log("N/A")), None);
+        assert_eq!(duration("a.mp3: No such file or directory"), None);
+    }
 }
