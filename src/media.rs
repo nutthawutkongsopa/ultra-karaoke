@@ -2,7 +2,9 @@
 
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Lyric clock of a media song: `.cur` ticks as for NCN at a fixed 120 BPM, i.e. 48 per second.
 pub const PPQ: u32 = 24;
@@ -93,6 +95,60 @@ fn load_api() -> Result<Api, String> {
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(load_api).as_ref().map_err(Clone::clone)
+}
+
+/// Title and artist from the file's own tags ("" where it has none, or without libmpv).
+pub fn tags(path: &Path) -> (String, String) {
+    read_tags(path).unwrap_or_default()
+}
+
+fn read_tags(path: &Path) -> Option<(String, String)> {
+    let api = api().ok()?;
+    let file = CString::new(path.to_str()?).ok()?;
+    // SAFETY: a fresh handle, used only here and destroyed once at the end.
+    unsafe {
+        let mpv = (api.create)();
+        if mpv.is_null() {
+            return None;
+        }
+        for (k, v) in [(c"config", c"no"), (c"terminal", c"no"), (c"vo", c"null"), (c"ao", c"null"), (c"pause", c"yes"), (c"audio-display", c"no")] {
+            (api.set_option)(mpv, k.as_ptr(), v.as_ptr());
+        }
+        let args = [c"loadfile".as_ptr(), file.as_ptr(), std::ptr::null()];
+        let mut loaded = (api.initialize)(mpv) >= 0 && (api.command)(mpv, args.as_ptr()) >= 0;
+        // a broken file ends at once; the limit is for a drive that hangs
+        let limit = Instant::now() + Duration::from_secs(5);
+        while loaded {
+            match (*(api.wait_event)(mpv, 0.5)).id {
+                EVENT_FILE_LOADED => break,
+                EVENT_END_FILE => loaded = false,
+                _ => loaded = Instant::now() < limit,
+            }
+        }
+        let get = |name: &CStr| {
+            let p = (api.get_property)(mpv, name.as_ptr());
+            if p.is_null() {
+                return String::new();
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (api.free)(p.cast());
+            thai_tag(s.trim())
+        };
+        let found = loaded.then(|| (get(c"metadata/by-key/title"), get(c"metadata/by-key/artist")));
+        (api.destroy)(mpv);
+        found
+    }
+}
+
+/// Old Thai MP3s hold TIS-620 in tags marked Latin-1, which come out as "à¾Å§". Three such letters
+/// in a row do not happen in European names.
+fn thai_tag(s: &str) -> String {
+    let high = |c: &char| ('\u{a1}'..='\u{fb}').contains(c);
+    let latin: Option<Vec<u8>> = s.chars().map(|c| u8::try_from(c).ok()).collect();
+    match latin {
+        Some(b) if s.chars().collect::<Vec<_>>().windows(3).any(|w| w.iter().all(high)) => crate::ncn::thai(&b),
+        _ => s.to_string(),
+    }
 }
 
 /// Which side of the stereo pair is heard: karaoke discs keep the guide vocal on one side.
@@ -399,12 +455,40 @@ impl Drop for Media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn filter_chain() {
         assert_eq!(filters(Side::Both, 0), "");
         assert_eq!(filters(Side::Left, 12), "lavfi=[pan=stereo|c0=c0|c1=c0],rubberband=pitch-scale=2.000000");
+    }
+
+    #[test]
+    fn thai_tags() {
+        assert_eq!(thai_tag("à¾Å§ 1"), "เพลง 1");
+        for s in ["Beyoncé", "เพลง", "Song", ""] {
+            assert_eq!(thai_tag(s), s);
+        }
+    }
+
+    /// Tags of files made with ffmpeg; skipped where it or libmpv is missing.
+    #[test]
+    fn file_tags() {
+        if api().is_err() {
+            return;
+        }
+        for ext in ["mp3", "m4a", "mp4", "mkv"] {
+            let f = std::env::temp_dir().join(format!("uk-tags-{}.{ext}", std::process::id()));
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-metadata", "title=ซมซาน", "-metadata", "artist=โลโซ"])
+                .arg(&f)
+                .status()
+                .is_ok_and(|s| s.success());
+            if made {
+                assert_eq!(tags(&f), ("ซมซาน".into(), "โลโซ".into()), "{ext}");
+                std::fs::remove_file(f).unwrap();
+            }
+        }
+        assert_eq!(tags(Path::new("/nonexistent.mp3")), Default::default());
     }
 
     fn wait(what: &str, mut ok: impl FnMut() -> bool) {

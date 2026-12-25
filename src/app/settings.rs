@@ -171,7 +171,7 @@ impl Rows {
 }
 
 impl App {
-    fn dirs_vec(&self) -> Vec<String> {
+    pub(super) fn dirs_vec(&self) -> Vec<String> {
         self.dirs.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
     }
 
@@ -193,7 +193,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต")).color(theme::GOLD));
-                        if ui.button(t("สแกนเพลงตอนนี้")).clicked() {
+                        if ui.add_enabled(self.adding.is_none(), egui::Button::new(t("สแกนเพลงตอนนี้"))).clicked() {
                             self.start_scan();
                         }
                     });
@@ -244,7 +244,7 @@ impl App {
             if let Some(s) = &self.scan {
                 ui.spinner();
                 ui.label(format!("{} {} {}", t("กำลังสแกน..."), s.progress.load(Ordering::Relaxed), t("รายการ")));
-            } else if ui.button(t("สแกนเพลง")).clicked() {
+            } else if ui.add_enabled(self.adding.is_none(), egui::Button::new(t("สแกนเพลง"))).on_disabled_hover_text(t("กำลังเพิ่มเพลง รอให้เสร็จก่อน")).clicked() {
                 self.start_scan();
             }
         });

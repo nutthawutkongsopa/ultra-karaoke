@@ -1,11 +1,14 @@
-//! Song list window: find songs, fix their details, delete them.
+//! Song list window: find songs, add them, fix their details, delete them.
 
 use super::{default_cut, App, Preview};
 use crate::i18n::t;
-use crate::library::{self, Mode, Song};
+use crate::library::{self, CodeProblem, Mode, Place, Song};
 use crate::theme;
 use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 // shortcut: the list stops at this many rows, search to reach the rest; page it if browsing everything matters
 const LIMIT: usize = 5000;
@@ -20,6 +23,8 @@ pub(super) struct Manage {
     /// The one ticked song being edited: its path, title, artist, key.
     edit: Option<(String, String, String, String)>,
     cut: Option<Cut>,
+    /// The question about songs picked to be added.
+    add: Option<AddAsk>,
 }
 
 /// Medley cut of the song being edited (MIDI only), in bars, end exclusive.
@@ -231,12 +236,172 @@ enum Act {
     PlayFrom(u32),
 }
 
+/// Songs picked to be added, to be given free codes and a place.
+struct AddAsk {
+    songs: Vec<AddRow>,
+    /// Files that are not songs, and why.
+    refused: Vec<String>,
+    /// The library folder to bring them into (`None`: they stay where they are).
+    root: Option<String>,
+    /// Move them there instead of copying.
+    moving: bool,
+    /// Codes were changed or songs taken out: closing asks first.
+    edited: bool,
+    /// Asking whether to drop those edits.
+    leaving: bool,
+}
+
+struct AddRow {
+    song: Song,
+    /// What the library has against its code.
+    clash: Option<String>,
+    /// An earlier row has the same code.
+    twice: bool,
+}
+
+impl AddRow {
+    fn problem(&self) -> Option<&str> {
+        self.clash.as_deref().or_else(|| self.twice.then(|| t("ซ้ำกันเองในรายการนี้")))
+    }
+}
+
+impl AddAsk {
+    fn new(songs: Vec<Song>, refused: Vec<String>, db: &rusqlite::Connection) -> Self {
+        let mut ask = AddAsk { songs: songs.into_iter().map(|song| AddRow { song, clash: None, twice: false }).collect(), refused, root: None, moving: false, edited: false, leaving: false };
+        ask.check_all(db);
+        ask
+    }
+
+    fn place(&self) -> Place {
+        match &self.root {
+            None => Place::Keep,
+            Some(root) if self.moving => Place::Move(root.into()),
+            Some(root) => Place::Copy(root.into()),
+        }
+    }
+
+    /// What the button does, with how many songs and to what end.
+    fn action(&self, wrong: usize) -> String {
+        let n = super::settings::thousands(self.songs.len() - wrong);
+        let (verb, then) = match self.place() {
+            Place::Keep => (t("เพิ่ม"), t("แล้วเพิ่ม")),
+            Place::Copy(_) => (t("คัดลอก"), t("แล้วคัดลอก")),
+            Place::Move(_) => (t("ย้าย"), t("แล้วย้าย")),
+        };
+        let songs = t("เพลง");
+        if wrong == 0 { format!("{verb} {n} {songs}") } else { format!("{} {wrong} {songs} {then} {n} {songs}", t("ข้ามไป")) }
+    }
+
+    /// Check every song, and list those with a problem first.
+    fn check_all(&mut self, db: &rusqlite::Connection) {
+        for i in 0..self.songs.len() {
+            self.check(db, i);
+        }
+        self.check_twice();
+        self.songs.sort_by_key(|r| r.problem().is_none());
+    }
+
+    /// Check one song against the library: there may be thousands, too many for every key typed.
+    fn check(&mut self, db: &rusqlite::Connection, i: usize) {
+        let place = self.place();
+        let row = &mut self.songs[i];
+        row.clash = library::code_problem(db, &row.song, &place).map(|p| match p {
+            CodeProblem::Invalid => t("รหัสว่างหรือมีอักขระที่ใช้ไม่ได้").to_string(),
+            CodeProblem::Used(title) => format!("{}: {title}", t("ซ้ำกับเพลงในคลัง")),
+            CodeProblem::FileExists => t("มีไฟล์ชื่อนี้ในคลังแล้ว").to_string(),
+        });
+    }
+
+    fn check_twice(&mut self) {
+        let mut seen = HashSet::new();
+        for r in &mut self.songs {
+            r.twice = !seen.insert(r.song.code.to_lowercase());
+        }
+    }
+}
+
+/// A dialog with the same margins as the windows.
+fn add_modal(id: &'static str) -> egui::Modal {
+    egui::Modal::new(egui::Id::unique(id)).frame(egui::Frame::new().fill(theme::NAVY).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(10).inner_margin(16))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Picked files being read, or songs being added, in the background.
+pub(super) struct Adding {
+    progress: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    total: usize,
+    /// Only reading the files, to ask about them next.
+    reading: bool,
+    /// Songs left out because of their codes, and why.
+    skipped: Vec<String>,
+    /// The songs read or added, and why the others were not.
+    job: std::thread::JoinHandle<(Vec<Song>, Vec<String>)>,
+}
+
+impl Adding {
+    fn start<T: Send + 'static>(items: Vec<T>, reading: bool, mut one: impl FnMut(&T) -> Result<Song, String> + Send + 'static) -> Self {
+        let (progress, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (total, done, stopped) = (items.len(), progress.clone(), stop.clone());
+        let job = std::thread::spawn(move || {
+            let (mut songs, mut failed) = (Vec::new(), Vec::new());
+            for i in &items {
+                if stopped.load(Ordering::Relaxed) {
+                    break;
+                }
+                match one(i) {
+                    Ok(s) => songs.push(s),
+                    Err(e) => failed.push(e),
+                }
+                done.fetch_add(1, Ordering::Relaxed);
+            }
+            (songs, failed)
+        });
+        Adding { progress, stop, total, reading, skipped: Vec::new(), job }
+    }
+
+    fn label(&self) -> String {
+        let what = if self.reading { t("กำลังอ่านไฟล์") } else { t("กำลังเพิ่มเพลง") };
+        format!("{what} {}/{}", super::settings::thousands(self.progress.load(Ordering::Relaxed)), super::settings::thousands(self.total))
+    }
+}
+
+/// What an add left out; shown until it is closed.
+pub(super) struct AddReport {
+    added: usize,
+    failed: Vec<String>,
+    skipped: Vec<String>,
+    /// Songs not reached before it was stopped.
+    left: usize,
+}
+
+impl AddReport {
+    /// One row each, the failed ones first, with whether it failed.
+    fn row(&self, i: usize) -> (&str, bool) {
+        self.failed.get(i).map_or_else(|| (self.skipped[i - self.failed.len()].as_str(), false), |f| (f, true))
+    }
+
+    fn text(&self) -> String {
+        (0..self.failed.len() + self.skipped.len()).map(|i| {
+            let (line, failed) = self.row(i);
+            format!("{}\t{line}\n", if failed { t("ไม่สำเร็จ") } else { t("ข้าม") })
+        }).collect()
+    }
+}
+
 impl App {
     pub(super) fn open_manage(&mut self) {
         self.manage = Some(Manage { rows: library::search(&self.db, "", Mode::All, LIMIT), ..Default::default() });
     }
 
     pub(super) fn close_manage(&mut self) {
+        // the question that follows reading has nowhere to be asked; adding goes on
+        if let Some(a) = self.adding.as_ref().filter(|a| a.reading) {
+            a.stop.store(true, Ordering::Relaxed);
+        }
         self.manage = None;
         self.stop_preview();
     }
@@ -306,6 +471,252 @@ impl App {
         }
     }
 
+    /// Ask for song files and read them; `poll_add` then asks about their codes and place.
+    fn pick_songs(&mut self) {
+        let exts: Vec<String> = crate::media::AUDIO_EXTS.iter().chain(&crate::media::VIDEO_EXTS).chain(&["mid", "midi", "kar", "emk"]).flat_map(|e| [e.to_string(), e.to_uppercase()]).collect();
+        if let Some(files) = rfd::FileDialog::new().add_filter(t("เพลง"), &exts).pick_files() {
+            self.read_songs(files);
+        }
+    }
+
+    fn read_songs(&mut self, files: Vec<PathBuf>) {
+        self.adding = Some(Adding::start(files, true, |f| {
+            library::song_of(f).ok_or_else(|| format!("{}: {}", file_name(f), t("ไม่ใช่เพลงคาราโอเกะที่รองรับ (MIDI ต้องมีเนื้อร้อง)")))
+        }));
+    }
+
+    /// Esc in the dialogs of an add: close them, asking first if edits would be lost. False if none is open.
+    pub(super) fn cancel_add(&mut self) -> bool {
+        if self.manage.is_some() && self.add_report.take().is_some() {
+            return true;
+        }
+        let Some(m) = &mut self.manage else { return false };
+        match &mut m.add {
+            None => return false,
+            Some(ask) if ask.edited => ask.leaving = !ask.leaving,
+            Some(_) => m.add = None,
+        }
+        true
+    }
+
+    /// Songs an add skipped or failed on.
+    fn add_report_ui(&mut self, ctx: &egui::Context) {
+        let Some(r) = &self.add_report else { return };
+        let room = ctx.content_rect().size();
+        let mut close = false;
+        add_modal("add-report").show(ctx, |ui| {
+            ui.set_width((room.x - 80.0).min(700.0));
+            ui.heading(t("ผลการเพิ่มเพลง"));
+            ui.add_space(6.0);
+            let count = |ui: &mut egui::Ui, name: &str, n: usize, color: Color32| {
+                if n > 0 {
+                    ui.label(RichText::new(format!("{name} {} {}", super::settings::thousands(n), t("เพลง"))).color(color));
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                count(ui, t("เพิ่มแล้ว"), r.added, theme::OK);
+                count(ui, t("ไม่สำเร็จ"), r.failed.len(), theme::DANGER);
+                count(ui, t("ข้าม"), r.skipped.len(), theme::GOLD);
+                count(ui, t("หยุดก่อนถึง"), r.left, theme::MUTED);
+            });
+            let n = r.failed.len() + r.skipped.len();
+            if n > 0 {
+                ui.separator();
+                egui::ScrollArea::vertical().max_height((room.y - 260.0).clamp(60.0, 360.0)).auto_shrink([false, true]).show_rows(ui, 22.0, n, |ui, range| {
+                    for i in range {
+                        let (line, failed) = r.row(i);
+                        let text = RichText::new(line).size(14.0).color(if failed { theme::DANGER } else { theme::TEXT });
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(line);
+                    }
+                });
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                close = ui.button(t("ปิดหน้าต่าง")).clicked();
+                if n > 0 && ui.button(t("คัดลอกรายชื่อ")).clicked() {
+                    ui.ctx().copy_text(r.text());
+                }
+            });
+        });
+        if close {
+            self.add_report = None;
+        }
+    }
+
+    /// The picked songs: a free code for each, and where to keep the files.
+    fn add_ask_ui(&mut self, ctx: &egui::Context) {
+        let roots: Vec<String> = self.dirs_vec().into_iter().filter(|d| Path::new(d).is_dir()).collect();
+        let Some(ask) = self.manage.as_mut().and_then(|m| m.add.as_mut()) else { return };
+        let (mut go, mut cancel, mut drop, mut moved, mut typed, mut remove) = (false, false, false, false, None, None);
+        let wrong = ask.songs.iter().filter(|r| r.problem().is_some()).count();
+        let room = ctx.content_rect().size();
+        add_modal("add-songs").show(ctx, |ui| {
+            ui.set_width((room.x - 80.0).min(700.0));
+            ui.heading(format!("{} ({} {})", t("เพิ่มเพลง"), super::settings::thousands(ask.songs.len()), t("เพลง")));
+            ui.add_space(6.0);
+            // the buttons stay on a small screen: all above them scrolls
+            egui::ScrollArea::vertical().id_salt("add-body").max_height((room.y - 170.0).max(80.0)).auto_shrink([false, true]).show(ui, |ui| {
+                ui.label(t("ตำแหน่งไฟล์"));
+                moved |= ui.radio_value(&mut ask.root, None, t("ใช้ไฟล์จากที่อยู่ปัจจุบัน")).changed();
+                for (moving, name) in [(false, t("คัดลอกเข้าคลังที่เก็บ")), (true, t("ย้ายเข้าคลังที่เก็บ"))] {
+                    let on = ask.root.is_some() && ask.moving == moving;
+                    if ui.add_enabled(!roots.is_empty(), egui::RadioButton::new(on, name)).clicked() && !on {
+                        ask.moving = moving;
+                        ask.root = ask.root.take().or_else(|| roots.first().cloned());
+                        moved = true;
+                    }
+                }
+                if roots.is_empty() {
+                    theme::help(ui, t("ยังไม่มีโฟลเดอร์เพลง เพิ่มได้ที่ F12 › คลังเพลง"));
+                }
+                match &mut ask.root {
+                    Some(root) => {
+                        let shown = root.clone();
+                        egui::ComboBox::from_id_salt("add-root").width(ui.available_width().min(480.0)).truncate().selected_text(&shown).show_ui(ui, |ui| {
+                            for r in &roots {
+                                moved |= ui.selectable_value(root, r.clone(), r).changed();
+                            }
+                        }).response.on_hover_text(shown);
+                        if ask.moving {
+                            ui.label(RichText::new(t("ย้ายเพลงพร้อม .lyr .cur และแทร็กเสียงร้อง ไฟล์จะไม่อยู่ที่เดิมแล้ว และไม่เขียนทับเพลงที่มีอยู่")).color(theme::GOLD).size(14.0));
+                        } else {
+                            theme::help(ui, t("คัดลอกเพลงพร้อม .lyr .cur และแทร็กเสียงร้อง ไฟล์ต้นฉบับยังอยู่ และไม่เขียนทับเพลงที่มีอยู่"));
+                        }
+                    }
+                    None => theme::help(ui, t("ถ้าย้ายหรือลบไฟล์ เพลงจะเล่นไม่ได้")),
+                }
+                ui.separator();
+                if wrong > 0 {
+                    ui.label(RichText::new(format!("{} {} {}", t("แก้รหัสเพลง เอาออก หรือข้าม:"), super::settings::thousands(wrong), t("เพลง"))).color(theme::GOLD));
+                }
+                egui::ScrollArea::vertical().id_salt("add-list").max_height((room.y - 480.0).clamp(100.0, 300.0)).auto_shrink([false, true]).show_rows(ui, 46.0, ask.songs.len(), |ui, range| {
+                    for i in range {
+                        let row = &mut ask.songs[i];
+                        let problem = row.problem().map(str::to_string);
+                        let s = &mut row.song;
+                        ui.push_id(s.path.clone(), |ui| ui.horizontal(|ui| {
+                            ui.set_height(46.0);
+                            let mut layout = theme::layouter(FontId::proportional(16.0), false);
+                            let code = egui::TextEdit::singleline(&mut s.code).layouter(&mut layout).desired_width(130.0);
+                            if ui.add(code).changed() {
+                                typed = Some(i);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button(t("เอาออก")).clicked() {
+                                    remove = Some(i);
+                                }
+                                // the title, and under it what is wrong or the file it comes from
+                                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 46.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add(egui::Label::new(format!("{}  {}", s.title, s.artist)).truncate()).on_hover_text(&s.path);
+                                    let (text, color) = problem.map_or_else(|| (file_name(Path::new(&s.path)), theme::MUTED), |p| (p, theme::DANGER));
+                                    ui.add(egui::Label::new(RichText::new(&text).size(13.5).color(color)).truncate()).on_hover_text(format!("{text}\n{}", s.path));
+                                });
+                            });
+                        }));
+                    }
+                });
+                if !ask.refused.is_empty() {
+                    let label = format!("{} {} {}", t("เพิ่มไม่ได้"), super::settings::thousands(ask.refused.len()), t("ไฟล์"));
+                    egui::CollapsingHeader::new(RichText::new(label).color(theme::DANGER)).id_salt("add-refused").show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("add-refused-list").max_height(110.0).auto_shrink([false, true]).show_rows(ui, 20.0, ask.refused.len(), |ui, range| {
+                            for f in &ask.refused[range] {
+                                ui.add(egui::Label::new(RichText::new(f).size(13.5)).truncate()).on_hover_text(f);
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(10.0);
+            // no Enter shortcut: it would also fire on Cancel, and moving files cannot be undone
+            ui.horizontal(|ui| {
+                if ask.leaving {
+                    ui.label(RichText::new(t("ทิ้งรหัสและรายการที่แก้ไว้หรือไม่")).color(theme::GOLD));
+                    drop = ui.button(RichText::new(t("ทิ้ง")).color(theme::DANGER)).clicked();
+                    cancel = ui.button(t("กลับไปแก้ต่อ")).clicked();
+                } else {
+                    let button = egui::Button::new(RichText::new(ask.action(wrong)).color(Color32::WHITE).strong()).fill(theme::ACCENT);
+                    go = ui.add_enabled(ask.songs.len() > wrong, button).clicked();
+                    cancel = ui.button(t("ยกเลิก")).clicked();
+                }
+            });
+        });
+        if let Some(i) = typed {
+            ask.check(&self.db, i);
+        }
+        if let Some(i) = remove {
+            ask.songs.remove(i);
+        }
+        if moved {
+            ask.check_all(&self.db);
+        } else if typed.is_some() || remove.is_some() {
+            ask.edited = true;
+            ask.check_twice();
+        }
+        go &= !moved && typed.is_none(); // what was just changed is shown before it is added
+        if go && let Some(ask) = self.manage.as_mut().and_then(|m| m.add.take()) {
+            let place = ask.place();
+            let (wrong, fine): (Vec<AddRow>, Vec<AddRow>) = ask.songs.into_iter().partition(|r| r.problem().is_some());
+            let skipped = wrong.iter().map(|r| format!("{}: {} ({})", file_name(Path::new(&r.song.path)), r.problem().unwrap_or_default(), r.song.code)).collect();
+            self.add_songs(fine.into_iter().map(|r| r.song).collect(), place, skipped);
+        } else if drop && let Some(m) = &mut self.manage {
+            m.add = None;
+        } else if cancel {
+            self.cancel_add();
+        }
+    }
+
+    /// Add songs to the library in the background: videos are big to copy.
+    fn add_songs(&mut self, songs: Vec<Song>, place: Place, skipped: Vec<String>) {
+        let db = library::open(&self.db_path).map_err(|e| e.to_string());
+        let job = Adding::start(songs, false, move |s| {
+            let added = db.as_ref().map_err(Clone::clone).and_then(|db| library::add_song(db, s, &place));
+            added.and_then(|a| a.ok_or_else(|| t("มีไฟล์ชื่อนี้ในคลังแล้ว").to_string())).map_err(|e| format!("{}: {e}", file_name(Path::new(&s.path))))
+        });
+        self.adding = Some(Adding { skipped, ..job });
+    }
+
+    /// Ask about songs just read, or show what a finished add brought in.
+    pub(super) fn poll_add(&mut self, now: f64) {
+        let Some(a) = self.adding.take_if(|a| a.job.is_finished()) else { return };
+        let (added, failed) = a.job.join().unwrap_or_else(|_| (Vec::new(), vec![t("เพิ่มไม่สำเร็จ").into()]));
+        let left = a.total - (added.len() + failed.len()).min(a.total);
+        if a.reading {
+            if a.stop.load(Ordering::Relaxed) {
+                // stopped before the question: nothing was added
+            } else if added.is_empty() {
+                self.add_report = Some(AddReport { added: 0, failed, skipped: Vec::new(), left });
+            } else if let Some(m) = &mut self.manage {
+                m.add = Some(AddAsk::new(added, failed, &self.db));
+            }
+            return;
+        }
+        let mut msg = match added.as_slice() {
+            [s] => format!("{}: {} {}", t("เพิ่มแล้ว"), s.code, s.title),
+            _ => format!("{}: {} {}", t("เพิ่มแล้ว"), super::settings::thousands(added.len()), t("เพลง")),
+        };
+        if !failed.is_empty() || !a.skipped.is_empty() || left > 0 {
+            if !failed.is_empty() {
+                msg += &format!("  ·  {} {} {}", t("ไม่สำเร็จ"), super::settings::thousands(failed.len()), t("เพลง"));
+            }
+            self.add_report = Some(AddReport { added: added.len(), failed, skipped: a.skipped, left });
+        }
+        self.toast(now, msg);
+        self.research();
+        // one song is found and opened for editing, several are listed
+        if let [s] = added.as_slice() && let Some(m) = &mut self.manage {
+            m.query = s.code.clone();
+            m.selected = HashSet::from([s.path.clone()]);
+        }
+        self.refresh_manage();
+        if added.len() > 1 && let Some(m) = &mut self.manage {
+            m.query.clear();
+            m.selected.clear();
+            m.rows = added;
+        }
+    }
+
     /// Re-read the list after the library changed.
     pub(super) fn refresh_manage(&mut self) {
         if let Some(m) = &mut self.manage {
@@ -317,9 +728,16 @@ impl App {
 
     pub(super) fn manage_ui(&mut self, ctx: &egui::Context) {
         let tick = self.with_player(|p| p.tick()).unwrap_or(0);
+        if self.manage.is_none() && let Some(a) = &self.adding && !a.reading {
+            egui::Area::new(egui::Id::unique("adding")).anchor(Align2::LEFT_TOP, [16.0, 16.0]).interactable(false).show(ctx, |ui| {
+                ui.label(RichText::new(a.label()).color(theme::MUTED));
+            });
+        }
         let Some(m) = &mut self.manage else { return };
         let mut act = None;
-        let (mut open, mut refresh, mut delete, mut save) = (true, false, false, false);
+        let (mut open, mut refresh, mut delete, mut save, mut add) = (true, false, false, false, false);
+        let scanning = self.scan.is_some();
+        let adding = self.adding.as_ref();
         let room = ctx.content_rect();
         egui::Window::new(t("จัดการรายการเพลง"))
             .open(&mut open)
@@ -339,6 +757,20 @@ impl App {
                     refresh = ui.add(find).changed();
                     let more = if m.rows.len() == LIMIT { "+" } else { "" };
                     theme::help(ui, &format!("{}{more} {}", super::settings::thousands(m.rows.len()), t("เพลง")));
+                    // a running scan replaces the list, without what is added meanwhile
+                    add = ui
+                        .add_enabled(!scanning && adding.is_none(), egui::Button::new(t("เพิ่มเพลง…")))
+                        .on_hover_text(t("เลือกไฟล์เพลงได้หลายไฟล์ ถ้ามี .lyr และ .cur ชื่อเดียวกันครบ จะใช้ชื่อเพลงและศิลปินจาก .lyr ถ้าไม่ครบจะอ่านจาก tag"))
+                        .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
+                        .clicked();
+                    if let Some(a) = adding {
+                        ui.spinner();
+                        ui.label(a.label());
+                        let stopping = a.stop.load(Ordering::Relaxed);
+                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { t("กำลังหยุด…") } else { t("หยุด") })).on_hover_text(t("หยุดหลังไฟล์ที่กำลังทำอยู่ เพลงที่เพิ่มไปแล้วยังอยู่")).clicked() {
+                            a.stop.store(true, Ordering::Relaxed);
+                        }
+                    }
                 });
                 ui.add_space(6.0);
                 let widths = |ui: &mut egui::Ui, cells: [RichText; 5]| {
@@ -427,6 +859,11 @@ impl App {
             refresh = true;
             self.research();
         }
+        if add {
+            self.pick_songs();
+        }
+        self.add_ask_ui(ctx);
+        self.add_report_ui(ctx);
         let Some(m) = &self.manage else { return };
         if delete {
             let songs = m.rows.iter().filter(|s| m.selected.contains(&s.path)).cloned().collect();
@@ -442,7 +879,44 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{pin, Grab};
+    use super::{pin, AddAsk, AddReport, Adding, Grab};
+    use crate::library::{self, Song};
+
+    #[test]
+    fn add_checks() {
+        let db = library::open(std::path::Path::new(":memory:")).unwrap();
+        let song = |code: &str, path: &str| Song { kind: "MP3".into(), code: code.into(), title: path.into(), path: path.into(), ..Default::default() };
+        library::add_song(&db, &song("1", "/in-library"), &library::Place::Keep).unwrap();
+        let mut ask = AddAsk::new(vec![song("a", "/a"), song("1", "/b"), song("A", "/c"), song("2", "/d")], Vec::new(), &db);
+        let state = |ask: &AddAsk| ask.songs.iter().map(|r| (r.song.path.clone(), r.problem().is_some())).collect::<Vec<_>>();
+        // problems first; of two with one code, the first is fine
+        assert_eq!(state(&ask), [("/b".into(), true), ("/c".into(), true), ("/a".into(), false), ("/d".into(), false)]);
+        ask.songs[0].song.code = "3".into();
+        ask.check(&db, 0);
+        assert_eq!(ask.songs.iter().filter(|r| r.problem().is_some()).count(), 1);
+        // the button says what will happen to the files
+        (ask.root, ask.moving) = (Some("/lib".into()), true);
+        // (in either language: another test switches it)
+        assert!(ask.action(1).contains(" 1 ") && ask.action(1).contains(" 3 ") && ask.action(0).contains(" 4 "));
+        let moving = ask.action(0);
+        ask.moving = false;
+        assert_ne!(ask.action(0), moving);
+    }
+
+    #[test]
+    fn add_stop_and_report() {
+        let stop = std::sync::Arc::new(std::sync::OnceLock::<std::sync::Arc<std::sync::atomic::AtomicBool>>::new());
+        let flag = stop.clone();
+        let a = Adding::start(vec![1, 2, 3], false, move |i| {
+            flag.wait().store(*i == 2, std::sync::atomic::Ordering::Relaxed);
+            Err(format!("{i}"))
+        });
+        stop.set(a.stop.clone()).unwrap();
+        assert_eq!(a.job.join().unwrap().1, ["1", "2"]); // stopped after the second
+        let r = AddReport { added: 0, failed: vec!["a".into()], skipped: vec!["b".into()], left: 1 };
+        assert_eq!((r.row(0), r.row(1)), (("a", true), ("b", false)));
+        assert_eq!(r.text().lines().count(), 2);
+    }
 
     #[test]
     fn drag_cut() {

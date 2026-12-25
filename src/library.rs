@@ -86,7 +86,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
          CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);
          CREATE TABLE IF NOT EXISTS song_cuts (path TEXT PRIMARY KEY, cut TEXT);
-         CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);",
+         CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);
+         CREATE TABLE IF NOT EXISTS added_songs (path TEXT PRIMARY KEY, code TEXT);
+         CREATE INDEX IF NOT EXISTS songs_code ON songs (code COLLATE NOCASE);",
     )?;
     Ok(db)
 }
@@ -253,7 +255,12 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// NCN layout: `<root>/Song/**/X.mid` pairs with `<root>/Lyrics/**/X.lyr` and `<root>/Cursor/**/X.cur`.
+/// NCN layout: `<root>/Song/**/X.mid` pairs with `<root>/Lyrics/**/X.lyr` and `<root>/Cursor/**/X.cur`;
+/// the three may also lie in one folder.
+fn ncn_file(mid: &Path, folder: &str, exts: &[&str]) -> Option<PathBuf> {
+    ncn_sibling(mid, folder, exts).or_else(|| exts.iter().map(|e| mid.with_extension(e)).find(|c| c.is_file()))
+}
+
 fn ncn_sibling(mid: &Path, folder: &str, exts: &[&str]) -> Option<PathBuf> {
     let parts: Vec<_> = mid.components().collect();
     let i = parts.iter().rposition(|c| c.as_os_str().eq_ignore_ascii_case("song"))?;
@@ -264,11 +271,11 @@ fn ncn_sibling(mid: &Path, folder: &str, exts: &[&str]) -> Option<PathBuf> {
 }
 
 fn lyr_path(mid: &Path) -> Option<PathBuf> {
-    ncn_sibling(mid, "Lyrics", &["lyr", "LYR", "Lyr"])
+    ncn_file(mid, "Lyrics", &["lyr", "LYR", "Lyr"])
 }
 
 fn cur_path(mid: &Path) -> Option<PathBuf> {
-    ncn_sibling(mid, "Cursor", &["cur", "CUR", "Cur"])
+    ncn_file(mid, "Cursor", &["cur", "CUR", "Cur"])
 }
 
 /// A file beside `p` with the same stem and this extension, in any letter case.
@@ -320,10 +327,20 @@ pub fn is_media(song: &Song) -> bool {
     matches!(song.kind.as_str(), "MP3" | "VIDEO")
 }
 
-/// Title, artist and key come from the song's `.lyr`, else the file name is the title.
+/// A song with its `.lyr` and `.cur` is named by the `.lyr`; without the full set the file's tags
+/// come first. A title in neither: the file name.
 fn media_song(p: &Path, kind: &str) -> Song {
     let l = lyric_file(p, "Lyrics", "lyr").and_then(|f| std::fs::read(f).ok()).map(|b| ncn::parse_lyr(&b));
-    let (title, artist, key) = l.map_or_else(Default::default, |l| (l.title, l.artist, l.key));
+    let (mut title, mut artist, key) = l.map_or_else(Default::default, |l| (l.title, l.artist, l.key));
+    let full = lyric_file(p, "Cursor", "cur").is_some();
+    if title.is_empty() || !full {
+        let (tag_title, tag_artist) = media::tags(p);
+        for (name, tag) in [(&mut title, tag_title), (&mut artist, tag_artist)] {
+            if !tag.is_empty() && (name.is_empty() || !full) {
+                *name = tag;
+            }
+        }
+    }
     Song {
         kind: kind.into(),
         code: stem(p),
@@ -367,11 +384,11 @@ pub fn song_of(p: &Path) -> Option<Song> {
             cut: None,
             })
         }
-        "mid" | "midi" if cur_path(p).is_some() => {
+        "mid" | "midi" if cur_path(p).is_some() && lyr_path(p).is_some() => {
             // half-extracted collections leave 0-byte / broken .mid files behind
             player::parse_midi(&std::fs::read(p).ok()?).ok()?;
             let l = ncn::parse_lyr(&std::fs::read(lyr_path(p)?).ok()?);
-            Some(Song { kind: "NCN".into(), code: stem(p), title: l.title, artist: l.artist, key: l.key, path, transpose: 0, cut: None })
+            Some(Song { kind: "NCN".into(), code: stem(p), title: if l.title.is_empty() { stem(p) } else { l.title }, artist: l.artist, key: l.key, path, transpose: 0, cut: None })
         }
         "kar" | "mid" | "midi" => {
             // a karaoke library only wants MIDI that carries lyrics
@@ -477,6 +494,11 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
             progress.fetch_add(1, Ordering::Relaxed);
         }
     }
+    // songs added one by one, wherever they are
+    let added: Vec<String> = db.prepare("SELECT path FROM added_songs")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let known: std::collections::HashSet<&str> = songs.iter().map(|s| s.path.as_str()).collect();
+    let more: Vec<Song> = added.iter().filter(|p| !known.contains(p.as_str())).filter_map(|p| song_of(Path::new(p))).collect();
+    songs.extend(more);
     let tx = db.transaction()?;
     tx.execute("DELETE FROM songs", [])?;
     let mut n = 0;
@@ -493,8 +515,176 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
         "UPDATE songs SET title = e.title, artist = e.artist, key = e.key FROM song_edits e WHERE songs.path = e.path",
         [],
     )?;
+    // so do codes chosen when adding
+    tx.execute("UPDATE songs SET code = a.code FROM added_songs a WHERE songs.path = a.path", [])?;
     tx.commit()?;
     Ok(n)
+}
+
+/// A song code becomes a file name: no separators or characters Windows refuses.
+fn valid_code(code: &str) -> bool {
+    !code.is_empty() && !code.starts_with('.') && code.trim() == code && !code.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CodeProblem {
+    Invalid,
+    /// By the song of this title.
+    Used(String),
+    /// By a file in the folder that is not in the library.
+    FileExists,
+}
+
+/// Where the files of an added song are kept: as they are, or copied / moved into a library folder.
+#[derive(Clone)]
+pub enum Place {
+    Keep,
+    Copy(PathBuf),
+    Move(PathBuf),
+}
+
+/// Why a song cannot be added under its `code`.
+pub fn code_problem(db: &Connection, song: &Song, place: &Place) -> Option<CodeProblem> {
+    if !valid_code(&song.code) {
+        return Some(CodeProblem::Invalid);
+    }
+    let dest = match place {
+        Place::Keep => None,
+        Place::Copy(root) | Place::Move(root) => layout_path(song, root, "Song", &ext(Path::new(&song.path))),
+    };
+    // a copy stands beside the song it was made from, if that one is in the library too
+    let own = if matches!(place, Place::Copy(_)) && dest.is_some() { "" } else { &song.path };
+    let used = db.query_row("SELECT title FROM songs WHERE code = ?1 COLLATE NOCASE AND path <> ?2 LIMIT 1", [&song.code, own], |r| r.get(0));
+    if let Ok(title) = used {
+        return Some(CodeProblem::Used(title));
+    }
+    dest.filter(|dest| taken(song, dest)).map(|_| CodeProblem::FileExists)
+}
+
+/// Where a file of the song goes in the eXtreme layout under `root`; `None` if the song is there already.
+fn layout_path(song: &Song, root: &Path, folder: &str, e: &str) -> Option<PathBuf> {
+    if let (Ok(f), Ok(r)) = (Path::new(&song.path).canonicalize(), root.canonicalize())
+        && f.starts_with(r)
+    {
+        return None;
+    }
+    let dir = match song.kind.as_str() {
+        "MP3" => root.join("Songs/AUDIO/MP3").join(folder),
+        "VIDEO" => root.join("Songs/VIDEO").join(folder),
+        "EMK" => root.join("Songs/MIDI/EMK"),
+        _ => root.join("Songs/MIDI/NCN").join(folder),
+    };
+    Some(dir.join(song.code.chars().take(1).collect::<String>()).join(format!("{}.{e}", song.code)))
+}
+
+/// True if there is a song at `dest`, or lyrics or vocals of its name, which would attach themselves to a new one.
+fn taken(song: &Song, dest: &Path) -> bool {
+    dest.exists() || lyr_path(dest).is_some() || cur_path(dest).is_some() || (is_media(song) && vocal_track(&dest.to_string_lossy()).is_some())
+}
+
+/// The lyrics, cursor and vocal files of a song, each with its folder in the layout.
+fn companions(song: &Song) -> Vec<(&'static str, PathBuf)> {
+    let p = Path::new(&song.path);
+    let (lyr, cur, vocal) = match song.kind.as_str() {
+        "NCN" => (lyr_path(p), cur_path(p), None),
+        _ if is_media(song) => (lyric_file(p, "Lyrics", "lyr"), lyric_file(p, "Cursor", "cur"), vocal_track(&song.path)),
+        _ => (None, None, None),
+    };
+    [("Lyrics", lyr), ("Cursor", cur), ("Vocal", vocal)].into_iter().filter_map(|(folder, f)| Some((folder, f?))).collect()
+}
+
+/// Bring a song and the files that go with it into the eXtreme layout under `root`, named by its code,
+/// and return where it went (the file itself if it is under `root` already). Never overwrites:
+/// `None` = the name is taken. With `link` (the originals go next) no data is copied on the same disk.
+fn copy_into(song: &Song, root: &Path, link: bool) -> Result<Option<PathBuf>, String> {
+    let from = Path::new(&song.path);
+    let Some(dest) = layout_path(song, root, "Song", &ext(from)) else { return Ok(Some(from.to_path_buf())) };
+    if taken(song, &dest) {
+        return Ok(None);
+    }
+    // the song last, under another name until it is whole
+    let part = dest.with_extension("part");
+    // left by a move cut short, it may be a link to the original: writing into it would empty that
+    if part.exists() {
+        std::fs::remove_file(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    }
+    let mut files: Vec<_> = companions(song).into_iter().map(|(folder, f)| (layout_path(song, root, folder, &ext(&f)).expect("not under the root"), f)).collect();
+    files.push((part.clone(), from.to_path_buf()));
+    let bring = |from: &Path, to: &Path| {
+        std::fs::create_dir_all(to.parent().expect("has a folder"))?;
+        if link && !from.is_symlink() && std::fs::hard_link(from, to).is_ok() {
+            return Ok(());
+        }
+        std::fs::copy(from, to)?;
+        // on the disk for sure before the original is deleted
+        if link { std::fs::File::options().append(true).open(to)?.sync_all() } else { Ok(()) }
+    };
+    let result = files.iter().try_for_each(|(to, from)| bring(from, to).map_err(|e| format!("{}: {e}", to.display())));
+    if let Err(e) = result.and_then(|()| std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))) {
+        for (f, _) in files {
+            let _ = std::fs::remove_file(f);
+        }
+        return Err(e);
+    }
+    Ok(Some(dest))
+}
+
+/// Delete the files of a song that was moved away. Lyrics that another song of the same name beside
+/// it still uses stay.
+fn remove_originals(song: &Song) -> std::io::Result<()> {
+    let p = Path::new(&song.path);
+    let with = companions(song);
+    std::fs::remove_file(p)?;
+    if with.is_empty() {
+        return Ok(());
+    }
+    let name = stem(p).to_lowercase();
+    let same = |f: &Path| stem(f).to_lowercase() == name && (media_kind(f).is_some() || matches!(ext(f).as_str(), "mid" | "midi" | "kar"));
+    if std::fs::read_dir(p.parent().unwrap_or(Path::new(".")))?.flatten().any(|e| same(&e.path())) {
+        return Ok(());
+    }
+    with.into_iter().try_for_each(|(_, f)| std::fs::remove_file(f))
+}
+
+/// Add a song (from `song_of`, its code maybe changed) to the library, its files put in `place`;
+/// kept across rescans. `None`: the name is taken there.
+pub fn add_song(db: &Connection, song: &Song, place: &Place) -> Result<Option<Song>, String> {
+    let mut s = song.clone();
+    if let Place::Copy(root) | Place::Move(root) = place {
+        let Some(dest) = copy_into(song, root, matches!(place, Place::Move(_)))? else { return Ok(None) };
+        s.path = dest.to_string_lossy().into_owned();
+    }
+    let moved = matches!(place, Place::Move(_)) && s.path != song.path;
+    let fail = |e: rusqlite::Error| e.to_string();
+    if moved {
+        // a library song takes what was set for it along
+        for table in ["song_edits", "song_cuts", "song_profiles"] {
+            db.execute(&format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"), [&song.path, &s.path]).map_err(fail)?;
+        }
+        for table in ["songs", "added_songs"] {
+            db.execute(&format!("DELETE FROM {table} WHERE path = ?"), [&song.path]).map_err(fail)?;
+        }
+    }
+    db.execute("INSERT OR REPLACE INTO added_songs (path, code) VALUES (?, ?)", [&s.path, &s.code]).map_err(fail)?;
+    db.execute(
+        "INSERT INTO songs (kind, code, title, artist, key, path) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (path) DO UPDATE SET kind = excluded.kind, code = excluded.code, title = excluded.title, artist = excluded.artist, key = excluded.key",
+        [&s.kind, &s.code, &s.title, &s.artist, &s.key, &s.path],
+    )
+    .map_err(fail)?;
+    // a title that was only the file name is lost with that name
+    if s.title == stem(Path::new(&song.path)) && s.title != stem(Path::new(&s.path)) {
+        db.execute("INSERT OR IGNORE INTO song_edits (path, title, artist, key) VALUES (?, ?, ?, ?)", [&s.path, &s.title, &s.artist, &s.key]).map_err(fail)?;
+    }
+    // as in a scan, details fixed by hand win
+    if let Ok(e) = db.query_row("SELECT title, artist, key FROM song_edits WHERE path = ?", [&s.path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+        (s.title, s.artist, s.key) = e;
+        edit_song(db, &s.path, &s.title, &s.artist, &s.key).map_err(fail)?;
+    }
+    if moved {
+        remove_originals(song).map_err(|e| format!("added, but the original could not be deleted: {e}"))?;
+    }
+    Ok(Some(s))
 }
 
 /// Change a song's title, artist and key; kept across rescans. The song's files are not touched.
@@ -507,6 +697,7 @@ pub fn edit_song(db: &Connection, path: &str, title: &str, artist: &str, key: &s
 /// Remove a song from the library; with `files`, also delete it from disk (NCN: .mid/.lyr/.cur).
 pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), String> {
     db.execute("DELETE FROM songs WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM added_songs WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
     if !files {
         return Ok(());
     }
@@ -664,6 +855,154 @@ mod tests {
         let s = &search(&db, "ชื่อใหม่", Mode::All, 10)[0];
         assert_eq!((s.artist.as_str(), s.key.as_str()), ("ใครสักคน", "Am"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn add_songs() {
+        let root = std::env::temp_dir().join(format!("uk-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        const SMF: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0";
+        let lyr = encoding_rs::WINDOWS_874.encode("จากเนื้อ\r\nนักร้อง\r\nC\r\n\r\nกา\r\n").0;
+        for (f, data) in [("n.mid", SMF), ("n.lyr", &lyr), ("n.cur", &[0u8; 6]), ("bare.mid", SMF), ("full.mp3", b"x"), ("full.lyr", &lyr), ("full.cur", &[0u8; 6]), ("part.mp3", b"x")] {
+            std::fs::write(root.join(f), data).unwrap();
+        }
+        let mut db = open(Path::new(":memory:")).unwrap();
+        let add = |f: &str| song_of(&root.join(f)).map(|s| add_song(&db, &s, &Place::Keep).unwrap().unwrap()).map(|s| (s.kind, s.title, s.artist, s.key));
+        let named = |kind: &str| Some((kind.to_string(), "จากเนื้อ".to_string(), "นักร้อง".to_string(), "C".to_string()));
+        assert_eq!((add("n.mid"), add("full.mp3"), add("bare.mid")), (named("NCN"), named("MP3"), None));
+        assert_eq!(add("part.mp3").unwrap().1, "part"); // no tags either
+        add("n.mid"); // twice is once
+        // the lyrics of the three files in one folder play
+        assert_eq!(load(&search(&db, "n", Mode::Code, 1)[0]).unwrap().lines[0].text, "กา");
+        // tags name a song without the full set, even over a lone .lyr
+        let tagged = root.join("tag.mp3");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-metadata", "title=จากแท็ก"])
+            .arg(&tagged)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made && !media::tags(&tagged).0.is_empty() {
+            std::fs::write(root.join("tag.lyr"), &lyr).unwrap();
+            assert_eq!(song_of(&tagged).map(|s| (s.title, s.artist)), Some(("จากแท็ก".into(), "นักร้อง".into())));
+            std::fs::write(root.join("tag.cur"), [0u8; 6]).unwrap();
+            assert_eq!(song_of(&tagged).unwrap().title, "จากเนื้อ");
+        }
+
+        // a chosen code is kept, and so is a title that was the file name
+        let mut coded = song_of(&root.join("part.mp3")).unwrap();
+        coded.code = "777".into();
+        add_song(&db, &coded, &Place::Keep).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(root.join("ชื่อไฟล์.mp3"), b"x").unwrap();
+        let mut moved = song_of(&root.join("ชื่อไฟล์.mp3")).unwrap();
+        moved.code = "778".into();
+        let moved = add_song(&db, &moved, &Place::Copy(root.join("lib"))).unwrap().unwrap();
+        scan(&mut db, &[], &AtomicUsize::new(0)).unwrap();
+        assert_eq!(search(&db, "77", Mode::Code, 9).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["part", "ชื่อไฟล์"]);
+        delete_song(&db, &moved, false).unwrap();
+        coded.code = "part".into();
+        add_song(&db, &coded, &Place::Keep).unwrap();
+
+        // a rescan keeps them, a delete does not bring them back
+        edit_song(&db, &root.join("part.mp3").to_string_lossy(), "แก้แล้ว", "", "").unwrap();
+        assert_eq!(scan(&mut db, &[], &AtomicUsize::new(0)).unwrap(), 3);
+        assert_eq!(search(&db, "part", Mode::Code, 1)[0].title, "แก้แล้ว");
+        delete_song(&db, &search(&db, "full", Mode::Code, 1)[0], false).unwrap();
+        assert_eq!(scan(&mut db, &[], &AtomicUsize::new(0)).unwrap(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_songs() {
+        let base = std::env::temp_dir().join(format!("uk-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (from, root) = (base.join("in"), base.join("lib"));
+        for d in [from.join("Song"), from.join("Vocal"), root.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        const SMF: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0";
+        let lyr: &[u8] = b"Title\r\nSinger\r\nC\r\n\r\nab\r\n";
+        for (f, data) in [("n.MID", SMF), ("n.lyr", lyr), ("n.cur", &[0u8; 6]), ("Song/m.mp3", b"song"), ("Song/m.lyr", lyr), ("Song/m.cur", &[0u8; 6]), ("Vocal/m.ogg", b"voice")] {
+            std::fs::write(from.join(f), data).unwrap();
+        }
+        let copy = |f: &str| copy_into(&song_of(&from.join(f)).unwrap(), &root, false).unwrap();
+        let (n, m) = (copy("n.MID").unwrap(), copy("Song/m.mp3").unwrap());
+        assert_eq!((&n, &m), (&root.join("Songs/MIDI/NCN/Song/n/n.mid"), &root.join("Songs/AUDIO/MP3/Song/m/m.mp3")));
+        let (n, m) = (song_of(&n).unwrap(), song_of(&m).unwrap());
+        assert_eq!((n.kind.as_str(), n.title.as_str(), m.title.as_str()), ("NCN", "Title", "Title"));
+        assert!(load(&n).is_ok() && !media_lines(&m).is_empty() && vocal_track(&m.path).is_some());
+        assert!(from.join("n.MID").exists() && !Path::new(&m.path).with_extension("part").exists());
+        // a taken code is reported, and another one takes the song in under it
+        let db = open(Path::new(":memory:")).unwrap();
+        let into = Place::Copy(root.clone());
+        let mut again = song_of(&from.join("Song/m.mp3")).unwrap();
+        assert_eq!(code_problem(&db, &again, &Place::Keep), None);
+        assert_eq!(code_problem(&db, &again, &into), Some(CodeProblem::FileExists));
+        add_song(&db, &m, &Place::Keep).unwrap();
+        again.code = "M".into(); // Windows does not tell m from M
+        assert_eq!(code_problem(&db, &again, &Place::Keep), Some(CodeProblem::Used("Title".into())));
+        assert_eq!(code_problem(&db, &m, &into), None); // itself
+        again.code = "a/b".into();
+        assert_eq!(code_problem(&db, &again, &Place::Keep), Some(CodeProblem::Invalid));
+        again.code = "m2".into();
+        assert_eq!(code_problem(&db, &again, &into), None);
+        let m2 = add_song(&db, &again, &into).unwrap().unwrap();
+        assert!(m2.path.ends_with("m2.mp3") && !media_lines(&m2).is_empty() && vocal_track(&m2.path).is_some());
+        // the name is taken; a song of the library stays where it is
+        assert_eq!(copy("Song/m.mp3"), None);
+        assert_eq!(copy_into(&m, &root, false).unwrap(), Some(PathBuf::from(&m.path)));
+        // a failed copy leaves nothing behind
+        std::fs::write(base.join("file"), b"").unwrap();
+        assert!(copy_into(&song_of(&from.join("n.MID")).unwrap(), &base.join("file"), false).is_err());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn move_songs() {
+        let base = std::env::temp_dir().join(format!("uk-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (from, root) = (base.join("in"), base.join("lib"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let lyr: &[u8] = b"Title\r\nSinger\r\nC\r\n\r\nab\r\n";
+        for (f, data) in [("m.mp3", b"song" as &[u8]), ("m.mp4", b"film"), ("m.lyr", lyr), ("m.cur", &[0u8; 6]), ("other.mp3", b"x")] {
+            std::fs::write(from.join(f), data).unwrap();
+        }
+        let left = || {
+            let mut v: Vec<_> = std::fs::read_dir(&from).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+        let mut db = open(Path::new(":memory:")).unwrap();
+        let to = Place::Move(root.clone());
+        // a song already in the library keeps its edits, and is there once
+        let song = add_song(&db, &song_of(&from.join("m.mp3")).unwrap(), &Place::Keep).unwrap().unwrap();
+        edit_song(&db, &song.path, "แก้แล้ว", "", "").unwrap();
+        assert_eq!(code_problem(&db, &song, &to), None);
+        assert_eq!(code_problem(&db, &song, &Place::Copy(root.clone())), Some(CodeProblem::Used("แก้แล้ว".into())));
+        // as after a move cut short by a power loss
+        std::fs::create_dir_all(root.join("Songs/AUDIO/MP3/Song/m")).unwrap();
+        std::fs::hard_link(&song.path, root.join("Songs/AUDIO/MP3/Song/m/m.part")).unwrap();
+        let song = add_song(&db, &song, &to).unwrap().unwrap();
+        assert_eq!((song.title.as_str(), std::fs::read(&song.path).unwrap()), ("แก้แล้ว", b"song".to_vec()));
+        assert!(!media_lines(&song).is_empty());
+        // the video of the same name still needs the lyrics, and takes them along
+        assert_eq!(left(), ["m.cur", "m.lyr", "m.mp4", "other.mp3"]);
+        let mut film = song_of(&from.join("m.mp4")).unwrap();
+        film.code = "m2".into();
+        let film = add_song(&db, &film, &to).unwrap().unwrap();
+        assert!(!media_lines(&film).is_empty());
+        assert_eq!(left(), ["other.mp3"]);
+        assert_eq!(scan(&mut db, std::slice::from_ref(&root), &AtomicUsize::new(0)).unwrap(), 2);
+        // a song under the library folder is not touched, nor is one whose name is taken
+        assert_eq!(add_song(&db, &song, &to).unwrap().unwrap().path, song.path);
+        assert!(Path::new(&song.path).exists());
+        let mut other = song_of(&from.join("other.mp3")).unwrap();
+        other.code = "m".into();
+        assert!(add_song(&db, &other, &to).unwrap().is_none());
+        assert_eq!(left(), ["other.mp3"]);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

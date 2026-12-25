@@ -412,6 +412,13 @@ impl App {
             }
             None => path,
         };
+        if kind != Kind::Midi {
+            let (title, artist) = crate::media::tags(&path);
+            if !title.is_empty() {
+                self.info.title = title;
+            }
+            self.info.artist = artist;
+        }
         // a library song keeps its names and is saved back into its own library
         if let Some(song) = library::open(&data_dir().join("library.db")).ok().and_then(|db| library::find(&db, &opened)) {
             self.info = Info { title: song.title, artist: song.artist, key: song.key };

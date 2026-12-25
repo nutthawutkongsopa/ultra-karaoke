@@ -50,6 +50,11 @@ struct Tex {
     size: Vec2, // physical px
 }
 
+/// Enter as a dialog's "yes". With Tab on a button or a checkbox, Enter belongs to that one: on Cancel it cancels.
+fn plain_enter(ui: &egui::Ui) -> bool {
+    ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 struct Scan {
     progress: Arc<AtomicUsize>,
     job: JoinHandle<Result<usize, String>>,
@@ -136,6 +141,8 @@ pub struct App {
     tex: HashMap<String, Tex>,
     bg: Bg,
     scan: Option<Scan>,
+    adding: Option<manage::Adding>,
+    add_report: Option<manage::AddReport>,
     show_settings: bool,
     /// The song list window, while open.
     manage: Option<manage::Manage>,
@@ -458,6 +465,8 @@ impl App {
             tex: HashMap::new(),
             bg: Bg::default(),
             scan: None,
+            adding: None,
+            add_report: None,
             sf_path,
             dirs,
             on_top_applied: None,
@@ -888,6 +897,9 @@ impl App {
     }
 
     fn start_scan(&mut self) {
+        if self.adding.is_some() {
+            return; // the scan would replace the list without the songs still being added
+        }
         library::set_setting(&self.db, "song_dirs", &self.dirs);
         library::set_setting(&self.db, "scanned_dirs", &self.dirs);
         self.scanned_dirs = self.dirs.clone();
@@ -1359,7 +1371,7 @@ impl App {
                 }
                 ui.checkbox(files, t("ลบไฟล์เพลงออกจากดิสก์ด้วย"));
                 ui.horizontal(|ui| {
-                    go = ui.button(t("ลบ")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                    go = ui.button(t("ลบ")).clicked() || plain_enter(ui);
                     cancel = ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
                 });
             });
@@ -1383,7 +1395,7 @@ impl App {
             egui::Modal::new(egui::Id::unique("exit")).show(ctx, |ui| {
                 ui.heading(t("ท่านต้องการออกจากโปรแกรมหรือไม่"));
                 ui.horizontal(|ui| {
-                    if ui.button(t("ออก")).clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.button(t("ออก")).clicked() || plain_enter(ui) {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -2215,6 +2227,7 @@ impl eframe::App for App {
         }
         self.vst_ui(&ctx, now);
         ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
+        self.poll_add(now);
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {
@@ -2273,7 +2286,7 @@ impl eframe::App for App {
             }
         } else if self.manage.is_some() {
             // the list window owns the keyboard
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.cancel_add() {
                 self.close_manage();
             }
         } else if self.rhythm_win.is_some() {
@@ -2406,7 +2419,7 @@ impl eframe::App for App {
                 self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }
         }
-        if self.now.is_some() || self.scan.is_some() || self.preview.is_some() {
+        if self.now.is_some() || self.scan.is_some() || self.adding.is_some() || self.preview.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast/slideshow timers
