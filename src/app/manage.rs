@@ -321,7 +321,7 @@ impl AddAsk {
 }
 
 /// A dialog with the same margins as the windows.
-fn add_modal(id: &'static str) -> egui::Modal {
+pub(super) fn add_modal(id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(egui::Frame::new().fill(theme::NAVY).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(10).inner_margin(16))
 }
 
@@ -329,22 +329,52 @@ fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// Download a video into the cache folder, where leftovers are cleaned up. It is not part of the cache.
+/// `got`: megabytes on disk so far; the full size is not known before the end.
+fn fetch(url: &str, id: &str, stop: &AtomicBool, got: &AtomicUsize) -> Result<PathBuf, String> {
+    let dir = crate::ytcache::dir();
+    let name = format!("{id}-adding");
+    let mut child = crate::youtube::download(url, &dir, &name)?;
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if stop.load(Ordering::Relaxed) {
+            crate::youtube::stop(&mut child);
+            return Err(t("หยุดแล้ว").into());
+        }
+        // the joined .mkv would count everything twice
+        let part = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.starts_with(&name) && !n.ends_with(".mkv"));
+        let bytes: u64 = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(part).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+        got.fetch_max((bytes / 1_000_000) as usize, Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    if status.success() { Ok(crate::ytcache::file(&dir, &name)) } else { Err(crate::youtube::error_of(&mut child)) }
+}
+
 /// Picked files being read, or songs being added, in the background.
 pub(super) struct Adding {
     progress: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
+    pub(super) stop: Arc<AtomicBool>,
     total: usize,
+    /// Megabytes so far of a video on its way from YouTube.
+    pub(super) online: Option<Arc<AtomicUsize>>,
     /// Only reading the files, to ask about them next.
     reading: bool,
     /// Songs left out because of their codes, and why.
     skipped: Vec<String>,
     /// The songs read or added, and why the others were not.
-    job: std::thread::JoinHandle<(Vec<Song>, Vec<String>)>,
+    pub(super) job: std::thread::JoinHandle<(Vec<Song>, Vec<String>)>,
 }
 
 impl Adding {
-    fn start<T: Send + 'static>(items: Vec<T>, reading: bool, mut one: impl FnMut(&T) -> Result<Song, String> + Send + 'static) -> Self {
-        let (progress, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    fn start<T: Send + 'static>(items: Vec<T>, reading: bool, one: impl FnMut(&T) -> Result<Song, String> + Send + 'static) -> Self {
+        Self::start_with(Arc::new(AtomicBool::new(false)), items, reading, one)
+    }
+
+    /// `start` for work that watches `stop` itself.
+    fn start_with<T: Send + 'static>(stop: Arc<AtomicBool>, items: Vec<T>, reading: bool, mut one: impl FnMut(&T) -> Result<Song, String> + Send + 'static) -> Self {
+        let progress = Arc::new(AtomicUsize::new(0));
         let (total, done, stopped) = (items.len(), progress.clone(), stop.clone());
         let job = std::thread::spawn(move || {
             let (mut songs, mut failed) = (Vec::new(), Vec::new());
@@ -360,10 +390,13 @@ impl Adding {
             }
             (songs, failed)
         });
-        Adding { progress, stop, total, reading, skipped: Vec::new(), job }
+        Adding { progress, stop, total, online: None, reading, skipped: Vec::new(), job }
     }
 
     fn label(&self) -> String {
+        if let Some(got) = &self.online {
+            return format!("{} {} MB", t("กำลังโหลดจาก YouTube…"), got.load(Ordering::Relaxed));
+        }
         let what = if self.reading { t("กำลังอ่านไฟล์") } else { t("กำลังเพิ่มเพลง") };
         format!("{what} {}/{}", super::settings::thousands(self.progress.load(Ordering::Relaxed)), super::settings::thousands(self.total))
     }
@@ -677,6 +710,31 @@ impl App {
         self.adding = Some(Adding { skipped, ..job });
     }
 
+    /// Add a video under the names given, not those in its file: a copy of `song.path` from the YouTube
+    /// cache, or with `url` (and its video id) downloaded first.
+    pub(super) fn add_video(&mut self, song: Song, root: PathBuf, url: Option<(String, String)>) {
+        let db = library::open(&self.db_path).map_err(|e| e.to_string());
+        let stop = Arc::new(AtomicBool::new(false));
+        let got = Arc::new(AtomicUsize::new(0));
+        let (stopped, online) = (stop.clone(), url.is_some().then(|| got.clone()));
+        let job = Adding::start_with(stop, vec![song], false, move |s| {
+            let db = db.as_ref().map_err(Clone::clone)?;
+            let mut song = s.clone();
+            let place = match &url {
+                Some((url, id)) => {
+                    song.path = fetch(url, id, &stopped, &got)?.to_string_lossy().into_owned();
+                    Place::Move(root.clone())
+                }
+                None => Place::Copy(root.clone()),
+            };
+            let mut added = library::add_song(db, &song, &place)?.ok_or(t("มีไฟล์ชื่อนี้ในคลังแล้ว"))?;
+            library::edit_song(db, &added.path, &s.title, &s.artist, &s.key).map_err(|e| e.to_string())?;
+            (added.title, added.artist) = (s.title.clone(), s.artist.clone());
+            Ok(added)
+        });
+        self.adding = Some(Adding { online, ..job });
+    }
+
     /// Ask about songs just read, or show what a finished add brought in.
     pub(super) fn poll_add(&mut self, now: f64) {
         let Some(a) = self.adding.take_if(|a| a.job.is_finished()) else { return };
@@ -696,7 +754,9 @@ impl App {
             [s] => format!("{}: {} {}", t("เพิ่มแล้ว"), s.code, s.title),
             _ => format!("{}: {} {}", t("เพิ่มแล้ว"), super::settings::thousands(added.len()), t("เพลง")),
         };
-        if !failed.is_empty() || !a.skipped.is_empty() || left > 0 {
+        if let (Some(e), None) = (failed.first(), &self.manage) {
+            msg = format!("{}: {e}", t("เพิ่มไม่สำเร็จ")); // the report belongs to the song list window
+        } else if !failed.is_empty() || !a.skipped.is_empty() || left > 0 {
             if !failed.is_empty() {
                 msg += &format!("  ·  {} {} {}", t("ไม่สำเร็จ"), super::settings::thousands(failed.len()), t("เพลง"));
             }
@@ -735,7 +795,7 @@ impl App {
         }
         let Some(m) = &mut self.manage else { return };
         let mut act = None;
-        let (mut open, mut refresh, mut delete, mut save, mut add) = (true, false, false, false, false);
+        let (mut open, mut refresh, mut delete, mut save, mut add, mut online) = (true, false, false, false, false, false);
         let scanning = self.scan.is_some();
         let adding = self.adding.as_ref();
         let room = ctx.content_rect();
@@ -753,7 +813,7 @@ impl App {
                     let find = egui::TextEdit::singleline(&mut m.query)
                         .hint_text(t("ค้นหาด้วยรหัส ชื่อเพลง หรือศิลปิน"))
                         .layouter(&mut layout)
-                        .desired_width(360.0);
+                        .desired_width(300.0);
                     refresh = ui.add(find).changed();
                     let more = if m.rows.len() == LIMIT { "+" } else { "" };
                     theme::help(ui, &format!("{}{more} {}", super::settings::thousands(m.rows.len()), t("เพลง")));
@@ -761,6 +821,11 @@ impl App {
                     add = ui
                         .add_enabled(!scanning && adding.is_none(), egui::Button::new(t("เพิ่มเพลง…")))
                         .on_hover_text(t("เลือกไฟล์เพลงได้หลายไฟล์ ถ้ามี .lyr และ .cur ชื่อเดียวกันครบ จะใช้ชื่อเพลงและศิลปินจาก .lyr ถ้าไม่ครบจะอ่านจาก tag"))
+                        .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
+                        .clicked();
+                    online = ui
+                        .add_enabled(!scanning && adding.is_none(), egui::Button::new(t("เพิ่มจาก YouTube…")))
+                        .on_hover_text(t("ค้นหาคลิปแล้วเก็บเป็นเพลงในคลัง ถ้ามีในแคชจะใช้ไฟล์นั้น ไม่ต้องโหลดใหม่"))
                         .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
                     if let Some(a) = adding {
@@ -861,6 +926,9 @@ impl App {
         }
         if add {
             self.pick_songs();
+        }
+        if online {
+            self.open_finder();
         }
         self.add_ask_ui(ctx);
         self.add_report_ui(ctx);

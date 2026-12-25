@@ -2,7 +2,7 @@
 
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -95,6 +95,12 @@ fn load_api() -> Result<Api, String> {
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
     API.get_or_init(load_api).as_ref().map_err(Clone::clone)
+}
+
+/// yt-dlp put next to the player (the way libmpv is on Windows); `None` = the one on PATH.
+pub fn bundled_ytdlp() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    Some(std::env::current_exe().ok()?.with_file_name(name)).filter(|p| p.is_file())
 }
 
 /// Title and artist from the file's own tags ("" where it has none, or without libmpv).
@@ -229,6 +235,20 @@ impl Media {
         {
             let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
             unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
+        }
+        if path.starts_with("https://") {
+            // `ytdl` is off by default in libmpv. HLS first: YouTube refuses mpv the plain files (HTTP 403).
+            // Frames are drawn by the CPU, so no 4K streams.
+            let format = "bv[protocol^=m3u8][height<=?1080]+ba[protocol^=m3u8]/bv[height<=?1080]+ba/b";
+            let mut opts = vec![("ytdl", "yes".to_string()), ("ytdl-format", format.to_string())];
+            if let Some(p) = bundled_ytdlp() {
+                let p = p.to_string_lossy();
+                opts.push(("script-opts", format!("ytdl_hook-ytdl_path=%{}%{p}", p.len()))); // %length% quotes the path
+            }
+            for (k, v) in opts {
+                let (k, v) = (CString::new(k).unwrap(), CString::new(v).map_err(|e| e.to_string())?);
+                unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
+            }
         }
         if unsafe { (api.initialize)(mpv) } < 0 {
             return Err("mpv_initialize failed".into());

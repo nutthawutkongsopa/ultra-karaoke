@@ -50,6 +50,7 @@ if [ -e "$APPDATA/library.db" ] || [ -d "$APPDATA/icons" ]; then
     if [ "$PURGE" = 1 ]; then
         step "Removing settings in $APPDATA (library.db, icons)" rm -rf "$APPDATA/library.db" "$APPDATA/icons"
         rmdir "$APPDATA" 2>/dev/null || true
+        step "Removing kept YouTube videos" rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/ultra-karaoke"
     else
         say "Kept your settings in $APPDATA (run with --purge to remove them)"
     fi

@@ -1,6 +1,7 @@
 //! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke / HandyKaraoke workflow):
 //! type anywhere to search, overlays pop up and hide themselves.
 
+mod cache;
 mod manage;
 mod rhythms;
 mod settings;
@@ -104,6 +105,19 @@ pub struct App {
     query: String,
     mode: Mode,
     results: Vec<Song>,
+    /// A YouTube search on its way; its songs become `results`.
+    yt_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Song>, String>>>,
+    /// How the last YouTube search ended when it gave no songs.
+    yt_note: String,
+    /// Settings › YouTube channels: the link typed, its lookup on the way, and how the last one ended (text, failed).
+    yt_link: String,
+    yt_add_rx: Option<std::sync::mpsc::Receiver<Result<crate::prefs::Channel, String>>>,
+    yt_add_note: (String, bool),
+    /// The YouTube song being saved to the cache, and the ids that failed since the start.
+    cache_job: Option<cache::Job>,
+    cache_failed: std::collections::HashSet<String>,
+    cache_save: Option<cache::Save>,
+    finder: Option<cache::Finder>,
     sel: usize,
     pre_key: i32,
     queue: Vec<Song>,
@@ -248,11 +262,13 @@ fn load_soundfonts(main: &str, cfg: &EngineCfg) -> Result<(Vec<Arc<rustysynth::S
     Ok((v, err))
 }
 
-/// A list of files on a settings page.
+/// A list on a settings page.
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {
     SoundFonts,
     Vst,
+    Channels,
+    Cache,
 }
 
 pub fn output_devices() -> Vec<String> {
@@ -435,6 +451,15 @@ impl App {
             query: String::new(),
             mode: Mode::All,
             results: Vec::new(),
+            yt_rx: None,
+            yt_note: String::new(),
+            yt_link: String::new(),
+            yt_add_rx: None,
+            yt_add_note: Default::default(),
+            cache_job: None,
+            cache_failed: Default::default(),
+            cache_save: None,
+            finder: None,
             sel: 0,
             pre_key: 0,
             queue: Vec::new(),
@@ -514,6 +539,7 @@ impl App {
         }
         app.restart_audio();
         crate::update::clean_up();
+        crate::ytcache::clean_up(&app.db, &crate::ytcache::dir());
         if app.prefs.update_on_start {
             app.update_silent = true;
             app.check_updates();
@@ -696,7 +722,7 @@ impl App {
             if library::is_media(&song) {
                 let track = library::vocal_track(&song.path).map(|p| p.to_string_lossy().into_owned());
                 let level = if self.vocal_off { 0 } else { self.vocal_level };
-                match Media::open(&song.path, track.as_deref().map(|t| (t, level)), self.volume) {
+                match Media::open(&self.media_path(&song), track.as_deref().map(|t| (t, level)), self.volume) {
                     Ok(mut m) => {
                         m.set_transpose(song.transpose);
                         m.prefer(if self.vocal_off { self.vocal_side } else { Side::Both }, self.audio_track);
@@ -914,9 +940,54 @@ impl App {
     }
 
     fn research(&mut self) {
+        self.yt_rx = None; // a search still running is for the old text
+        self.yt_note.clear();
         self.results = library::search(&self.db, &self.query, self.mode, 500);
         self.sel = 0;
         self.pre_key = 0;
+    }
+
+    /// Look for the typed text on YouTube. Only on Enter: a search takes a few seconds, too long for every key press.
+    fn search_youtube(&mut self) {
+        self.mode = Mode::YouTube;
+        self.research();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let query = self.query.trim().to_string();
+        let (channels, verified) = (self.prefs.yt_channels.clone(), self.prefs.yt_verified);
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::youtube::search(&query, &channels, verified));
+        });
+        self.yt_rx = Some(rx);
+    }
+
+    /// Shift+Tab: straight between the library and YouTube, keeping the text typed so far.
+    fn toggle_youtube(&mut self, now: f64) {
+        if self.overlay != Overlay::Search {
+            self.query.clear();
+            self.overlay = Overlay::Search;
+            self.overlay_until = now + self.prefs.overlay_secs;
+        }
+        if self.mode == Mode::YouTube {
+            self.mode = Mode::All;
+            self.research();
+        } else if self.query.trim().is_empty() {
+            self.mode = Mode::YouTube;
+            self.research();
+        } else {
+            self.search_youtube();
+        }
+    }
+
+    fn poll_youtube(&mut self, now: f64) {
+        let Some(rx) = &self.yt_rx else { return };
+        self.overlay_until = self.overlay_until.max(now + self.prefs.overlay_secs); // don't hide while waiting
+        let Ok(r) = rx.try_recv() else { return };
+        self.yt_rx = None;
+        match r {
+            Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › ช่อง YouTube").into(),
+            Ok(songs) => self.results = songs,
+            Err(e) => self.yt_note = e,
+        }
     }
 
     /// Played songs listed above the queue when "keep played songs" is on (most recent last).
@@ -1190,8 +1261,11 @@ impl App {
             // ←/→ with nothing open: back to the last search where it was left, else browse the whole library
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) => {
                 self.overlay = Overlay::Search;
-                if self.query.is_empty() || self.results.is_empty() {
+                if (self.query.is_empty() || self.results.is_empty()) && self.yt_rx.is_none() {
                     self.query.clear();
+                    if self.mode == Mode::YouTube {
+                        self.mode = Mode::All; // there is no list to browse there
+                    }
                     self.research();
                 }
                 self.pre_key = 0;
@@ -1208,11 +1282,12 @@ impl App {
             }
             // as in HandyKaraoke: Ctrl+Delete deletes, Delete alone lowers the key
             (Key::Delete, Overlay::Search) if ctrl => {
-                if let Some(s) = self.results.get(self.sel).cloned() {
+                if let Some(s) = self.results.get(self.sel).filter(|_| self.mode != Mode::YouTube).cloned() {
                     self.delete_confirm = Some((vec![s], false));
                 }
             }
             (Key::Delete, Overlay::None | Overlay::Search) => self.change_key(-1, now),
+            (Key::Tab, _) if m.shift => self.toggle_youtube(now),
             (Key::Tab, Overlay::Search) => {
                 self.mode = self.mode.next();
                 self.research();
@@ -1221,10 +1296,15 @@ impl App {
                 self.query.pop();
                 self.research();
             }
+            (Key::Enter, Overlay::Search) if self.results.is_empty() && !self.query.trim().is_empty() => {
+                if self.yt_rx.is_none() {
+                    self.search_youtube();
+                }
+            }
             (Key::Enter, Overlay::Search) => {
                 if let Some(mut s) = self.results.get(self.sel).cloned() {
                     s.transpose = self.pre_key;
-                    self.toast(now, format!("{}: {} {}", t("เพิ่มเข้าคิว"), s.code, s.title));
+                    self.toast(now, format!("{}: {}", t("เพิ่มเข้าคิว"), named(&s)));
                     self.enqueue(s);
                 }
                 self.overlay = Overlay::None;
@@ -1363,7 +1443,7 @@ impl App {
                 match songs.as_slice() {
                     [song] => {
                         ui.heading(t("ลบเพลงนี้ออกจากคลังหรือไม่"));
-                        ui.label(format!("{}  {}  —  {}", song.code, song.title, song.artist));
+                        ui.label(format!("{}  —  {}", named(song), song.artist));
                     }
                     _ => {
                         ui.heading(format!("{} ({} {})", t("ลบเพลงที่เลือกออกจากคลังหรือไม่"), songs.len(), t("เพลง")));
@@ -1380,7 +1460,7 @@ impl App {
                 let failed: Vec<String> = songs.iter().filter_map(|s| library::delete_song(&self.db, s, files).err()).collect();
                 let msg = match (failed.first(), songs.as_slice()) {
                     (Some(e), _) => format!("{}: {e}", t("ลบไม่สำเร็จ")),
-                    (None, [song]) => format!("{}: {} {}", t("ลบแล้ว"), song.code, song.title),
+                    (None, [song]) => format!("{}: {}", t("ลบแล้ว"), named(song)),
                     (None, _) => format!("{}: {} {}", t("ลบแล้ว"), songs.len(), t("เพลง")),
                 };
                 self.toast(now, msg);
@@ -1755,6 +1835,7 @@ impl App {
         };
 
         // status strip (top-right): key / tempo / vocal / volume (+ medley, pause)
+        let mut title_end = rect.right(); // the song title stops before the status line
         if main {
         let clock = if self.prefs.show_clock { format!("{}      ", chrono::Local::now().format("%H:%M")) } else { String::new() };
         let mut status = format!(
@@ -1782,7 +1863,7 @@ impl App {
         if self.now.is_some() && !playing {
             status += &format!("   ⏸ {}", t("พัก"));
         }
-        painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190));
+        title_end = painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190)).left();
         if self.prefs.show_vu && !is_media {
             let peak = self.with_player(|p| p.peak).unwrap_or(0.0);
             if peak >= self.vu_hold.0 || now_t - self.vu_hold.1 > self.prefs.vu_hold {
@@ -1814,7 +1895,7 @@ impl App {
                         FontId::proportional(18.0), Color32::from_gray(190));
                 }
             }
-            let welcome = self.prefs.show_welcome && !solo;
+            let welcome = self.prefs.show_welcome && !solo && !(main && self.overlay == Overlay::Search); // it would show through the search box
             if welcome {
                 painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
                 painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
@@ -1845,10 +1926,11 @@ impl App {
 
         // song header (top-left) + rhythm (bpm, signature, bar, beat dots)
         if info || asked {
-            painter.text(rect.left_top() + Vec2::new(24.0, 14.0), Align2::LEFT_TOP, format!("{}  {}", song.code, song.title),
-                FontId::proportional(26.0), Color32::WHITE);
+            let mut job = egui::text::LayoutJob::simple_singleline(named(&song), FontId::proportional(26.0), Color32::WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(title_end - rect.left() - 48.0);
+            painter.galley(rect.left_top() + Vec2::new(24.0, 14.0), painter.layout_job(job), Color32::WHITE);
             painter.text(rect.left_top() + Vec2::new(24.0, 48.0), Align2::LEFT_TOP,
-                format!("{}   ·   {} {}", if song.artist.is_empty() { "-" } else { &song.artist }, t("คีย์"), key_label(&song.key, transpose)),
+                byline(&song, transpose),
                 FontId::proportional(18.0), Color32::from_gray(190));
             if !is_media {
                 let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
@@ -1869,11 +1951,17 @@ impl App {
             let (id, size) = (tt.unsung.id(), tt.size / ppp);
             painter.image(id, Rect::from_center_size(c, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
-                format!("{}   ·   {} {}", song.artist, t("คีย์"), key_label(&song.key, transpose)), FontId::proportional(28.0), GOLD);
+                byline(&song, transpose), FontId::proportional(28.0), GOLD);
             // media has no tempo or time signature
             let rhythm = if is_media { String::new() } else { format!("♩ {bpm:.0}   ·   {}/{}   ·   ", sig.0, sig.1) };
+            let loading = song.kind == "YOUTUBE" && duration == 0.0;
+            if loading {
+                egui::Spinner::new().paint_at(ui, Rect::from_center_size(c + Vec2::new(0.0, size.y * 0.5 + 100.0), Vec2::splat(28.0)));
+            }
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 62.0), Align2::CENTER_CENTER,
-                format!("{} {}   ·   {}   ·   {rhythm}{}", t("รหัส"), song.code, song.kind, mmss(duration)),
+                if loading { t("กำลังโหลดจาก YouTube…").into() }
+                else if song.kind == "YOUTUBE" { mmss(duration) }
+                else { format!("{} {}   ·   {}   ·   {rhythm}{}", t("รหัส"), song.code, song.kind, mmss(duration)) },
                 FontId::proportional(18.0), Color32::from_gray(200));
         }
         if tick >= first && self.detail_until.is_infinite() {
@@ -2052,16 +2140,35 @@ impl App {
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
                 painter.text(p, Align2::LEFT_TOP, format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
                 painter.text(r.right_top() + Vec2::new(-24.0, 22.0), Align2::RIGHT_TOP,
-                    if self.results.is_empty() { t("ไม่พบเพลง").into() } else { format!("{} / {}", self.sel + 1, self.results.len()) },
+                    match self.results.len() {
+                        0 if self.mode == Mode::YouTube => String::new(),
+                        0 => t("ไม่พบเพลง").into(),
+                        n => format!("{} / {n}", self.sel + 1),
+                    },
                     FontId::proportional(18.0), Color32::from_gray(180));
                 if let Some(s) = self.results.get(self.sel) {
-                    painter.text(p + Vec2::new(0.0, 46.0), Align2::LEFT_TOP, format!("{}   {}", s.code, s.title), FontId::proportional(34.0), Color32::WHITE);
+                    let mut job = egui::text::LayoutJob::simple_singleline(named(s), FontId::proportional(34.0), Color32::WHITE);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(w - 48.0);
+                    painter.galley(p + Vec2::new(0.0, 46.0), painter.layout_job(job), Color32::WHITE);
                     painter.text(p + Vec2::new(0.0, 94.0), Align2::LEFT_TOP,
-                        format!("{}   ·   {} {}   ·   {}", if s.artist.is_empty() { "-" } else { &s.artist }, t("คีย์"), key_label(&s.key, self.pre_key), s.kind),
+                        if s.kind == "YOUTUBE" { byline(s, self.pre_key) } else { format!("{}   ·   {}", byline(s, self.pre_key), s.kind) },
                         FontId::proportional(20.0), Color32::from_gray(200));
+                } else if self.mode == Mode::YouTube || !self.query.trim().is_empty() {
+                    let note = match self.yt_note.as_str() {
+                        _ if self.yt_rx.is_some() => t("กำลังค้นใน YouTube…"),
+                        "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter"),
+                        "" => t("กด Enter เพื่อค้นคาราโอเกะ official ใน YouTube"),
+                        e => e,
+                    };
+                    painter.galley(p + Vec2::new(0.0, 50.0), painter.layout(note.into(), FontId::proportional(22.0), Color32::WHITE, w - 48.0), Color32::WHITE);
+                    if self.yt_rx.is_some() {
+                        egui::Spinner::new().paint_at(ui, Rect::from_center_size(r.right_top() + Vec2::new(-38.0, 34.0), Vec2::splat(24.0)));
+                    }
                 }
                 painter.text(r.left_bottom() + Vec2::new(24.0, -14.0), Align2::LEFT_BOTTOM,
-                    t("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด"), FontId::proportional(15.0), Color32::from_gray(150));
+                    if self.mode == Mode::YouTube && self.results.is_empty() { t("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
+                    else if self.mode == Mode::YouTube { t("←/→ เลือก   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
+                    else { t("←/→ เลือก   Tab โหมดค้นหา   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
             }
             Overlay::Playlist | Overlay::Medley(..) => {
                 let row = 34.0;
@@ -2086,7 +2193,7 @@ impl App {
                     if i == self.pl_sel {
                         painter.rect_filled(rr, CornerRadius::same(6), ACCENT.gamma_multiply(0.6));
                     }
-                    let label = if played { format!("{}  {}  {}", t("เล่นแล้ว"), s.code, s.title) } else { format!("{}. {}  {}", i - hist_n + 1, s.code, s.title) };
+                    let label = if played { format!("{}  {}", t("เล่นแล้ว"), named(s)) } else { format!("{}. {}", i - hist_n + 1, named(s)) };
                     let mut right = key_label(&s.key, s.transpose);
                     if let (true, Some((a, b))) = (self.medley, s.cut) {
                         right = format!("{} {}-{}   {right}", t("ห้อง"), a + 1, b);
@@ -2112,7 +2219,7 @@ impl App {
                 if let Overlay::Medley(a, b, bars) = self.overlay {
                     let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, 170.0));
                     painter.rect(m, CornerRadius::same(14), PANEL, Stroke::new(2.0, GOLD), egui::StrokeKind::Inside);
-                    let title = self.sel_queue().and_then(|i| self.queue.get(i)).map_or(String::new(), |s| format!("{} {}", s.code, s.title));
+                    let title = self.sel_queue().and_then(|i| self.queue.get(i)).map_or(String::new(), named);
                     painter.text(m.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP, format!("{}: {title}", t("ตัดช่วงเมดเลย์")), FontId::proportional(20.0), GOLD);
                     let track = Rect::from_min_size(m.left_top() + Vec2::new(20.0, 64.0), Vec2::new(m.width() - 40.0, 18.0));
                     painter.rect_filled(track, CornerRadius::same(4), Color32::from_white_alpha(30));
@@ -2129,7 +2236,7 @@ impl App {
         }
         if let Some((msg, until)) = &self.toast {
             if now < *until || *until <= TOAST_SECS {
-                let g = painter.layout_no_wrap(msg.clone(), FontId::proportional(24.0), Color32::WHITE);
+                let g = painter.layout(msg.clone(), FontId::proportional(24.0), Color32::WHITE, rect.width() - 80.0);
                 let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 120.0), g.size() + Vec2::new(40.0, 20.0));
                 painter.rect_filled(r, CornerRadius::same(20), PANEL);
                 painter.galley(r.min + Vec2::new(20.0, 10.0), g, Color32::WHITE);
@@ -2194,8 +2301,24 @@ fn default_cut(lines: &[Line], midi: &crate::player::Midi) -> (u32, u32) {
     (a, (a + MEDLEY_BARS).min(total))
 }
 
+/// Code and title; a YouTube video has no code.
+fn named(s: &Song) -> String {
+    if s.kind == "YOUTUBE" { s.title.clone() } else { format!("{}  {}", s.code, s.title) }
+}
+
+/// Artist and key; of a YouTube video the channel, and the key only once it is changed.
+fn byline(s: &Song, transpose: i32) -> String {
+    let artist = if s.artist.is_empty() { "-" } else { &s.artist };
+    if s.kind == "YOUTUBE" && transpose == 0 { artist.into() } else { format!("{artist}   ·   {} {}", t("คีย์"), key_label(&s.key, transpose)) }
+}
+
 impl eframe::App for App {
     fn on_exit(&mut self) {
+        self.stop_cache();
+        if let Some(a) = self.adding.take_if(|a| a.online.is_some()) {
+            a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
+            let _ = a.job.join();
+        }
         self.editors.clear();
         self.save_vst_states(true);
         // plugins left open crash while the process ends
@@ -2228,6 +2351,8 @@ impl eframe::App for App {
         self.vst_ui(&ctx, now);
         ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
         self.poll_add(now);
+        self.poll_youtube(now);
+        self.poll_cache(now);
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {
@@ -2254,7 +2379,8 @@ impl eframe::App for App {
             Some(m) => {
                 let done = m.done();
                 if let Some(e) = m.error() {
-                    self.toast(now, e);
+                    let online = self.now.as_ref().is_some_and(|n| n.song.kind == "YOUTUBE");
+                    self.toast(now, if online { format!("{} ({e})", t("เล่นจาก YouTube ไม่ได้ ลองอัปเดต yt-dlp")) } else { e });
                 }
                 done
             }
@@ -2281,12 +2407,13 @@ impl eframe::App for App {
         if modal {
             // dialogs own the keyboard
         } else if self.show_settings {
-            if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+            if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && self.cache_save.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
             }
         } else if self.manage.is_some() {
             // the list window owns the keyboard
-            if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.cancel_add() {
+            let dialog = self.finder.is_some() || self.cache_save.is_some(); // they close themselves
+            if !dialog && ctx.input(|i| i.key_pressed(Key::Escape)) && !self.cancel_add() {
                 self.close_manage();
             }
         } else if self.rhythm_win.is_some() {
@@ -2343,6 +2470,7 @@ impl eframe::App for App {
         }
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);
+        self.youtube_dialogs(&ctx);
         self.rhythms_ui(&ctx);
         if self.mixer_open
             && let Some(p) = self.player.clone()

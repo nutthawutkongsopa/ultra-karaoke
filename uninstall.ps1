@@ -59,6 +59,8 @@ if ($own) {
         Step "Removing settings in $AppData (library.db, icons)" {
             $own | Remove-Item -Recurse -Force
             if (-not (Get-ChildItem $AppData -Force)) { Remove-Item $AppData -Force }
+            $cache = Join-Path $env:LOCALAPPDATA 'ultra-karaoke'  # kept YouTube videos
+            if (Test-Path $cache) { Remove-Item $cache -Recurse -Force }
         }
     } else { Say "Kept your settings in $AppData (run with -Purge to remove them)" }
 }

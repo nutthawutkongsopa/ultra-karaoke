@@ -7,6 +7,37 @@ use crate::player::Locks;
 use crate::rhythm::{self, Rhythm};
 use rusqlite::Connection;
 
+/// A YouTube channel whose karaoke videos count as official.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+}
+
+/// Labels, broadcasters and licensed karaoke publishers whose videos often don't say "official",
+/// or which have no verified mark (as of 2026-12).
+pub fn default_channels() -> Vec<Channel> {
+    [
+        ("UCHmKRqvKPYVx23RJ8uF6AtA", "GMM Karaoke"),
+        ("UCwZaloMTV487ucydmX53lfw", "RS KARAOKE"),
+        ("UC8GkZ5dlOrw-yN_nkOAIzPA", "RSMUSIC-X"),
+        ("UCjqZeIIXmNj3WS7auJjJFpg", "Kamikaze"),
+        ("UC1I-0K9-1HlGoGcUS8iMFNw", "Muzik Move Karaoke"),
+        ("UCwgNL4LqRPeDlrNVNClIfmA", "SMALLROOM Karaoke"),
+        ("UCL8S9ONDLDRqz7s0wljA5Ug", "Sure Karaoke"),
+        ("UCaUDsh66l8LOXZiEKiLTlJQ", "Sure Entertainment"),
+        ("UCnm6ohF4dI3h9GiIUTtKxfg", "Rose Media & Entertainment"),
+        ("UC0yQ9AFdAp-18aEJWtXFY0Q", "PiXXiE"),
+        ("UC8f7MkX4MFOOJ2SerXLInCA", "one31"),
+        ("UCKRp5dNEBko_xLYf_kHuZcw", "Ch3Thailand Music"),
+        ("UCwTRjvjVge51X-ILJ4i22ew", "Sing King"),
+        ("UCbqcG1rdt9LMwOJN4PyGTKg", "KaraFun Karaoke"),
+        ("UCrk8mp-ugqtAbjif6JARjlw", "Zoom Karaoke Official"),
+    ]
+    .map(|(id, name)| Channel { id: id.into(), name: name.into() })
+    .into()
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Prefs {
     pub english: bool,
@@ -62,6 +93,13 @@ pub struct Prefs {
     pub synth_keep: bool,
     /// Keep the separate synth-mixer window above other windows.
     pub synth_on_top: bool,
+    /// Channels the YouTube search shows; may be empty.
+    pub yt_channels: Vec<Channel>,
+    /// The YouTube search also shows verified channels that say "official".
+    pub yt_verified: bool,
+    /// Keep played YouTube songs on disk, up to this many GB.
+    pub yt_cache: bool,
+    pub yt_cache_gb: u32,
 }
 
 impl Default for Prefs {
@@ -99,6 +137,10 @@ impl Default for Prefs {
             synth_separate: true,
             synth_keep: false,
             synth_on_top: false,
+            yt_channels: default_channels(),
+            yt_verified: true,
+            yt_cache: false,
+            yt_cache_gb: 5,
         }
     }
 }
@@ -165,6 +207,10 @@ impl Prefs {
             synth_separate: flag("synth_separate", d.synth_separate),
             synth_keep: flag("synth_keep", d.synth_keep),
             synth_on_top: flag("synth_on_top", d.synth_on_top),
+            yt_channels: serde_json::from_str(&g("yt_channels")).unwrap_or(d.yt_channels),
+            yt_verified: flag("yt_verified", d.yt_verified),
+            yt_cache: flag("yt_cache", d.yt_cache),
+            yt_cache_gb: num("yt_cache_gb", d.yt_cache_gb as f64).clamp(1.0, 200.0) as u32,
         }
     }
 
@@ -209,6 +255,10 @@ impl Prefs {
             ("synth_separate", b(self.synth_separate).to_string()),
             ("synth_keep", b(self.synth_keep).to_string()),
             ("synth_on_top", b(self.synth_on_top).to_string()),
+            ("yt_channels", serde_json::to_string(&self.yt_channels).unwrap_or_default()),
+            ("yt_verified", b(self.yt_verified).to_string()),
+            ("yt_cache", b(self.yt_cache).to_string()),
+            ("yt_cache_gb", self.yt_cache_gb.to_string()),
             ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
             set_setting(db, k, &v);
@@ -251,6 +301,10 @@ mod tests {
         p.synth_separate = false;
         p.synth_keep = true;
         p.synth_on_top = true;
+        p.yt_channels.clear(); // an emptied list stays empty
+        p.yt_verified = false;
+        p.yt_cache = true;
+        p.yt_cache_gb = 40;
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());
         p.audio_device = "USB Audio".into();

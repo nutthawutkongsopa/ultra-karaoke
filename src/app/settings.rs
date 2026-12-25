@@ -6,12 +6,13 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 10] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "นำเข้า/ส่งออก", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 12] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ช่อง YouTube", "แคช YouTube", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
-const SHORTCUTS: [(&str, &str); 30] = [
+const SHORTCUTS: [(&str, &str); 31] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
     ("← →", "เปิดผลการค้นหาล่าสุด (หรือรายชื่อเพลงทั้งหมด) และเลื่อนผลค้นหา"),
     ("Tab", "เปลี่ยนโหมดค้นหา"),
+    ("Shift + Tab", "สลับค้นหาในคลังเพลง / YouTube"),
     ("Enter", "เพิ่มเพลงเข้าคิว"),
     ("↑ ↓", "เปิดคิวเพลง"),
     ("← → ในคิว", "เลือกโปรไฟล์มิกเซอร์ให้เพลงที่เลือก"),
@@ -90,7 +91,7 @@ mod tests {
 pub(super) struct Rows {
     /// The list and its length: the ticks belong to that.
     of: (Option<Pick>, usize),
-    picked: std::collections::BTreeSet<usize>,
+    pub(super) picked: std::collections::BTreeSet<usize>,
     /// Last row clicked: a Shift + click ticks everything from there.
     last: Option<usize>,
     /// Asking whether to remove SoundFonts that are in use.
@@ -129,13 +130,13 @@ impl Rows {
     }
 
     /// A table of `n` rows with a tick box in front; a click anywhere on a row ticks it. `cell(row, column, ui)`.
-    fn table(&mut self, ui: &mut egui::Ui, n: usize, titles: &[&str], mut cell: impl FnMut(usize, usize, &mut egui::Ui)) {
+    pub(super) fn table(&mut self, ui: &mut egui::Ui, n: usize, titles: &[&str], mut cell: impl FnMut(usize, usize, &mut egui::Ui)) {
         use egui_extras::{Column, TableBuilder};
         let shift = ui.input(|i| i.modifiers.shift);
         ui.style_mut().interaction.selectable_labels = false; // they would take the row's clicks
         ui.visuals_mut().selection.bg_fill = theme::ACCENT.gamma_multiply(0.35); // muted text stays readable
         let mut all = n > 0 && self.picked.len() == n;
-        let mut table = TableBuilder::new(ui).id_salt("list").striped(true).sense(egui::Sense::click()).auto_shrink([false, false]).cell_layout(egui::Layout::left_to_right(egui::Align::Center)).column(Column::exact(28.0)).column(Column::remainder().clip(true));
+        let mut table = TableBuilder::new(ui).id_salt("list").striped(true).sense(egui::Sense::click()).auto_shrink([false, false]).min_scrolled_height(60.0).cell_layout(egui::Layout::left_to_right(egui::Align::Center)).column(Column::exact(28.0)).column(Column::remainder().clip(true));
         for _ in 1..titles.len() {
             table = table.column(Column::auto().at_least(150.0));
         }
@@ -445,9 +446,79 @@ impl App {
         }
     }
 
+    /// Settings › YouTube channels: whose karaoke videos the search shows.
+    fn page_youtube(&mut self, ui: &mut egui::Ui) {
+        if let Some(r) = self.yt_add_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.yt_add_rx = None;
+            self.yt_add_note = match r {
+                Ok(c) if self.prefs.yt_channels.iter().any(|x| x.id == c.id) => (format!("{}: {}", t("มีช่องนี้ในรายการแล้ว"), c.name), false),
+                Ok(c) => {
+                    let note = (format!("{}: {}", t("เพิ่มช่องแล้ว"), c.name), false);
+                    self.prefs.yt_channels.insert(0, c); // on top, where it is seen
+                    self.yt_link.clear();
+                    note
+                }
+                Err(e) => (e, true),
+            };
+        }
+        theme::help(ui, t("ค้นใน YouTube (Shift+Tab) จะแสดงคลิปคาราโอเกะจากช่องในรายการนี้"));
+        ui.checkbox(&mut self.prefs.yt_verified, t("แสดงช่อง official นอกรายการด้วย"));
+        theme::help(ui, t("เฉพาะช่องที่ YouTube ยืนยันแล้ว และชื่อช่องหรือชื่อคลิประบุว่า official"));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let busy = self.yt_add_rx.is_some();
+            let field = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.yt_link).desired_width(380.0).hint_text(t("ลิงก์ช่อง ลิงก์คลิป หรือ @ชื่อช่อง")));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let ready = !busy && !self.yt_link.trim().is_empty();
+            let add = ui.add_enabled(ready, egui::Button::new(t("+ เพิ่มช่อง"))).clicked();
+            if ready && (add || enter) {
+                self.yt_add_note = Default::default();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let link = self.yt_link.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::youtube::channel(&link));
+                });
+                self.yt_add_rx = Some(rx);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
+        let (note, bad) = &self.yt_add_note;
+        if !note.is_empty() {
+            ui.label(RichText::new(note).color(if *bad { theme::DANGER } else { theme::GOLD }));
+        }
+        let missing: Vec<_> = crate::prefs::default_channels().into_iter().filter(|d| self.prefs.yt_channels.iter().all(|c| c.id != d.id)).collect();
+        if !missing.is_empty() && ui.button(format!("{} ({})", t("คืนช่องเริ่มต้นที่เอาออกไป"), missing.len())).clicked() {
+            self.prefs.yt_channels.extend(missing);
+        }
+        let n = self.prefs.yt_channels.len();
+        let (remove, _) = self.list_bar(ui, Pick::Channels, n);
+        if n == 0 {
+            theme::help(ui, t("ยังไม่มีช่องในรายการ"));
+            return;
+        }
+        let channels = &self.prefs.yt_channels;
+        self.rows.table(ui, n, &[t("ชื่อช่อง"), t("ลิงก์")], |i, col, ui| {
+            let c = &channels[i];
+            if col == 0 {
+                ui.label(RichText::new(&c.name).strong());
+            } else {
+                ui.hyperlink_to(t("เปิดใน YouTube"), format!("https://www.youtube.com/channel/{}", c.id));
+            }
+        });
+        if remove {
+            for i in std::mem::take(&mut self.rows.picked).into_iter().rev() {
+                self.prefs.yt_channels.remove(i);
+            }
+            self.yt_add_note = Default::default();
+        }
+    }
+
     fn add_files(&mut self, what: Pick) {
         let d = rfd::FileDialog::new();
         match what {
+            Pick::Channels | Pick::Cache => {} // no file dialog for these
             Pick::Vst => {
                 let d = match crate::vst::default_dirs().iter().find(|d| Path::new(d).is_dir()) {
                     Some(dir) => d.set_directory(dir),
@@ -474,18 +545,23 @@ impl App {
 
     /// Buttons above a list of `n` files: add, and remove the ticked rows or (SoundFonts) make one the
     /// default. Returns (remove, make default).
-    fn list_bar(&mut self, ui: &mut egui::Ui, what: Pick, n: usize) -> (bool, bool) {
+    pub(super) fn list_bar(&mut self, ui: &mut egui::Ui, what: Pick, n: usize) -> (bool, bool) {
         if self.rows.of != (Some(what), n) {
             self.rows = Rows { of: (Some(what), n), ..Default::default() }; // another list, or it changed
         }
         let picked = self.rows.picked.len();
         let (mut remove, mut make_default) = (false, false);
         ui.horizontal(|ui| {
-            let add = if what == Pick::Vst { t("+ เพิ่มปลั๊กอิน…") } else { t("+ เพิ่มซาวด์ฟ้อนท์…") };
-            if ui.button(add).on_hover_text(t("เลือกได้หลายไฟล์พร้อมกัน")).clicked() {
-                self.add_files(what);
+            if matches!(what, Pick::SoundFonts | Pick::Vst) {
+                let add = if what == Pick::Vst { t("+ เพิ่มปลั๊กอิน…") } else { t("+ เพิ่มซาวด์ฟ้อนท์…") };
+                if ui.button(add).on_hover_text(t("เลือกได้หลายไฟล์พร้อมกัน")).clicked() {
+                    self.add_files(what);
+                }
             }
-            remove = ui.add_enabled(picked > 0, egui::Button::new(format!("{} ({picked})", t("เอาออกที่เลือก")))).clicked();
+            // the cache is not part of the settings draft: its files go at once
+            let (label, hint) = if what == Pick::Cache { (t("ลบไฟล์ที่เลือก"), t("ลบออกจากเครื่องทันที เพลงที่บันทึกลงคลังแล้วไม่ถูกลบ")) } else { (t("เอาออกที่เลือก"), "") };
+            let button = ui.add_enabled(picked > 0, egui::Button::new(format!("{label} ({picked})")));
+            remove = if hint.is_empty() { button } else { button.on_hover_text(hint) }.clicked();
             if what == Pick::SoundFonts {
                 // row 0 is the default already
                 let one = picked == 1 && !self.rows.picked.contains(&0);
@@ -929,6 +1005,7 @@ impl App {
         let p = self.prefs.clone();
         library::set_setting(&self.db, "soundfont", &self.sf_path);
         self.prefs.save(&self.db);
+        self.trim_cache();
         self.save_vst_list();
         if p.audio_device != old.audio_device || p.latency_ms != old.latency_ms || self.player.is_none() {
             self.restart_audio(); // rebuilds everything from the saved prefs
@@ -1011,22 +1088,27 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(180.0);
-                        for (i, name) in TABS.iter().enumerate() {
-                            let sel = self.settings_tab == i;
-                            let text = RichText::new(t(name)).size(17.0).color(if sel { Color32::WHITE } else { theme::MUTED });
-                            if ui.add_sized([180.0, 38.0], egui::Button::selectable(sel, text)).clicked() {
-                                self.settings_tab = i;
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        egui::ScrollArea::vertical().id_salt("settings-tabs").auto_shrink([false, true]).show(ui, |ui| {
+                            for (i, name) in TABS.iter().enumerate() {
+                                let sel = self.settings_tab == i;
+                                let text = RichText::new(t(name)).size(17.0).color(if sel { Color32::WHITE } else { theme::MUTED });
+                                if ui.add_sized([180.0, 36.0], egui::Button::selectable(sel, text)).clicked() {
+                                    self.settings_tab = i;
+                                }
                             }
-                        }
+                        });
                     });
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.label(RichText::new(t(TABS[self.settings_tab])).size(24.0).strong());
                         ui.add_space(4.0);
-                        // these two scroll their table, so that its buttons stay in view
+                        // these scroll their table, so that its buttons stay in view
                         match self.settings_tab {
                             1 => return self.page_soundfonts(ui),
                             3 => return self.page_vst(ui),
+                            8 => return self.page_youtube(ui),
+                            9 => return self.page_cache(ui),
                             _ => {}
                         }
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
@@ -1036,7 +1118,7 @@ impl App {
                             5 => self.page_lyrics(ui),
                             6 => self.page_display(ui),
                             7 => self.page_playback(ui),
-                            8 => self.page_backup(ui),
+                            10 => self.page_backup(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });

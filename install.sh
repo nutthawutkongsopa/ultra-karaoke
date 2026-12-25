@@ -61,6 +61,7 @@ if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=th family 2>/dev/null 
     warn "no Thai font found: install one (e.g. sudo apt install fonts-noto-core or fonts-thai-tlwg) for Thai lyrics"
 fi
 
+command -v yt-dlp >/dev/null || warn "yt-dlp not found: put a recent one in $BIN_DIR to play karaoke from YouTube (https://github.com/yt-dlp/yt-dlp/releases; distribution packages are often too old)"
 command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils and Video need it (e.g. sudo apt install ffmpeg)"
 
 say "Starting Ultra Karaoke"

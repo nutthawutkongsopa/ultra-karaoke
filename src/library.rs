@@ -34,6 +34,8 @@ pub enum Mode {
     Code,
     Title,
     Artist,
+    /// Official karaoke videos, found online by `youtube` (not in the library).
+    YouTube,
 }
 
 impl Mode {
@@ -42,7 +44,8 @@ impl Mode {
             Mode::All => Mode::Code,
             Mode::Code => Mode::Title,
             Mode::Title => Mode::Artist,
-            Mode::Artist => Mode::All,
+            Mode::Artist => Mode::YouTube,
+            Mode::YouTube => Mode::All,
         }
     }
     pub fn label(self) -> &'static str {
@@ -51,6 +54,7 @@ impl Mode {
             Mode::Code => "รหัสเพลง",
             Mode::Title => "ชื่อเพลง",
             Mode::Artist => "ศิลปิน",
+            Mode::YouTube => "YouTube",
         }
     }
 }
@@ -87,6 +91,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS song_profiles (path TEXT PRIMARY KEY, profile TEXT);
          CREATE TABLE IF NOT EXISTS song_cuts (path TEXT PRIMARY KEY, cut TEXT);
          CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);
+         CREATE TABLE IF NOT EXISTS yt_cache (id TEXT PRIMARY KEY, title TEXT, channel TEXT, size INTEGER, used INTEGER);
          CREATE TABLE IF NOT EXISTS added_songs (path TEXT PRIMARY KEY, code TEXT);
          CREATE INDEX IF NOT EXISTS songs_code ON songs (code COLLATE NOCASE);",
     )?;
@@ -213,6 +218,7 @@ pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
         Mode::Code => "code LIKE ?1 AND ?2 = ?2",
         Mode::Title => "title LIKE ?2 AND ?1 = ?1",
         Mode::Artist => "artist LIKE ?2 AND ?1 = ?1",
+        Mode::YouTube => return Vec::new(),
     };
     let sql = format!(
         "SELECT kind, code, title, artist, key, path FROM songs WHERE {filter}
@@ -324,7 +330,7 @@ fn is_vocal_track(p: &Path) -> bool {
 }
 
 pub fn is_media(song: &Song) -> bool {
-    matches!(song.kind.as_str(), "MP3" | "VIDEO")
+    matches!(song.kind.as_str(), "MP3" | "VIDEO" | "YOUTUBE")
 }
 
 /// A song with its `.lyr` and `.cur` is named by the `.lyr`; without the full set the file's tags
@@ -763,7 +769,7 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
     let p = Path::new(&song.path);
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     match song.kind.as_str() {
-        "MP3" | "VIDEO" => Err("not a MIDI song".into()),
+        "MP3" | "VIDEO" | "YOUTUBE" => Err("not a MIDI song".into()),
         "EMK" => {
             let e = emk::decode(&read(p)?)?;
             let t = e.info("TYPE");

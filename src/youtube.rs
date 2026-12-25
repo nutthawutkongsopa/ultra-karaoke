@@ -1,0 +1,254 @@
+//! Finds official karaoke videos on YouTube with yt-dlp. mpv streams them through the same program (see `media`).
+
+use crate::i18n::t;
+use crate::library::Song;
+use crate::prefs::Channel;
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+/// Longer videos are whole albums or non-stop mixes.
+const MAX_SECS: f64 = 15.0 * 60.0;
+
+fn command() -> Command {
+    let c = Command::new(crate::media::bundled_ytdlp().unwrap_or_else(|| "yt-dlp".into()));
+    no_window(c)
+}
+
+#[cfg_attr(not(windows), allow(unused_mut))]
+fn no_window(mut c: Command) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+fn not_started(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => t("ต้องติดตั้ง yt-dlp ก่อนจึงจะค้นใน YouTube ได้").to_string(),
+        _ => format!("yt-dlp: {e}"),
+    }
+}
+
+/// Start saving a video as `<dir>/<id>.mkv`; its picture and sound are joined by ffmpeg.
+pub fn download(url: &str, dir: &Path, id: &str) -> Result<Child, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut c = command();
+    c.args(["-q", "--no-warnings", "--no-playlist", "--socket-timeout", "10"]);
+    c.args(["-f", "bv*[height<=1080]+ba/b[height<=1080]", "--remux-video", "mkv", "-P"]).arg(dir);
+    c.args(["-o", &format!("{id}.%(ext)s"), "--", url]);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(not_started)
+}
+
+/// Why a finished download failed.
+pub fn error_of(child: &mut Child) -> String {
+    let mut err = String::new();
+    if let Some(e) = &mut child.stderr {
+        let _ = std::io::Read::read_to_string(e, &mut err);
+    }
+    known(&err).map_or_else(|| last_line(&err).to_string(), str::to_string)
+}
+
+/// The usual errors of yt-dlp in words that help; the others are shown as they are.
+fn known(err: &str) -> Option<&'static str> {
+    let err = err.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| err.contains(w));
+    if has(&["video unavailable", "video is unavailable", "private video", "video has been removed", "not available in your country"]) {
+        Some(t("คลิปนี้เปิดไม่ได้ อาจถูกลบ เป็นส่วนตัว หรือไม่เปิดให้ดูในประเทศนี้"))
+    } else if has(&["failed to resolve", "getaddrinfo", "name resolution", "name or service not known", "network is unreachable", "connection refused", "timed out"]) {
+        Some(t("ต่อ YouTube ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่"))
+    } else {
+        None
+    }
+}
+
+fn last_line(err: &str) -> &str {
+    err.lines().last().unwrap_or("yt-dlp").trim_start_matches("ERROR: ")
+}
+
+/// End a download. The yt-dlp binary runs itself as a second process, which `Child::kill` would leave behind.
+pub fn stop(child: &mut Child) {
+    let id = child.id().to_string();
+    let r = if cfg!(windows) { no_window(Command::new("taskkill")).args(["/F", "/T", "/PID", &id]).status() } else { Command::new("kill").arg(&id).status() };
+    if !r.is_ok_and(|s| s.success()) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+/// Run yt-dlp and read its JSON (blocking). `failed`: what to tell the user went wrong.
+fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
+    let mut c = command();
+    c.args(["--flat-playlist", "--no-playlist", "--no-warnings", "--socket-timeout", "10", "-J"]);
+    if !target.starts_with("ytsearch") {
+        c.args(["--playlist-items", "1"]); // a channel: its name is enough, not every video
+    }
+    c.args(["--", target]);
+    let out = c.output().map_err(not_started)?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        if err.contains("HTTP Error 404") {
+            return Err(failed.into());
+        }
+        return Err(match known(&err) {
+            Some(why) => why.into(),
+            None => format!("{failed}: {}", last_line(&err)),
+        });
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("yt-dlp: {e}"))
+}
+
+/// Official karaoke videos for `query`, best match first (blocking; run it off the UI thread).
+/// Official = from `channels`, or with `verified` also from verified channels that say so.
+pub fn search(query: &str, channels: &[Channel], verified: bool) -> Result<Vec<Song>, String> {
+    let v = ytdlp(&format!("ytsearch30:{query} คาราโอเกะ official karaoke"), t("ค้นใน YouTube ไม่สำเร็จ"))?;
+    Ok(v["entries"].as_array().into_iter().flatten().filter(|e| official(e, channels, verified)).filter_map(song).collect())
+}
+
+/// Videos to add to the library: the one a link leads to, official or not, else what a search finds (blocking).
+pub fn find(text: &str, channels: &[Channel], verified: bool) -> Result<Vec<Song>, String> {
+    let Some(url) = channel_url(text) else { return search(text, channels, verified) };
+    let bad = t("ลิงก์นี้ไม่ใช่คลิปของ YouTube");
+    song(&ytdlp(&url, t("เปิดลิงก์นี้ไม่สำเร็จ"))?).filter(|s| crate::ytcache::video_id(s).is_some()).map(|s| vec![s]).ok_or_else(|| bad.into())
+}
+
+/// The channel behind a link to it or to one of its videos, or its `@handle` (blocking).
+pub fn channel(link: &str) -> Result<Channel, String> {
+    let url = channel_url(link).ok_or(t("ใส่ลิงก์ช่อง ลิงก์คลิป หรือ @ชื่อช่อง ของ YouTube"))?;
+    let v = ytdlp(&url, t("หาช่องนี้ไม่เจอ"))?;
+    let text = |k: &str| v[k].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let id = text("channel_id").ok_or(t("หาช่องนี้ไม่เจอ"))?;
+    Ok(Channel { name: text("channel").unwrap_or_else(|| id.clone()), id })
+}
+
+pub fn is_link(text: &str) -> bool {
+    channel_url(text).is_some()
+}
+
+fn channel_url(link: &str) -> Option<String> {
+    let s = link.trim();
+    if s.starts_with('@') {
+        return Some(format!("https://www.youtube.com/{s}"));
+    }
+    let s = s.trim_start_matches("https://").trim_start_matches("http://");
+    let s = s.trim_start_matches("www.").trim_start_matches("m.").trim_start_matches("music.");
+    (s.starts_with("youtube.com/") || s.starts_with("youtu.be/")).then(|| format!("https://{s}"))
+}
+
+/// A karaoke video from a listed channel, or from a verified one that calls itself or the video official.
+/// The title alone proves nothing: anyone can write "official karaoke" there.
+fn official(e: &Value, channels: &[Channel], verified: bool) -> bool {
+    let text = |k: &str| e[k].as_str().unwrap_or_default().to_lowercase();
+    let title = text("title");
+    if !(title.contains("karaoke") || title.contains("คาราโอเกะ")) || e["duration"].as_f64().is_none_or(|d| d > MAX_SECS) {
+        return false;
+    }
+    let says_so = ["official karaoke", "original karaoke", "karaoke official"].iter().any(|s| title.contains(s));
+    channels.iter().any(|c| e["channel_id"] == c.id.as_str())
+        || verified && e["channel_is_verified"] == true && (says_so || text("channel").contains("official"))
+}
+
+fn song(e: &Value) -> Option<Song> {
+    Some(song_of(e["id"].as_str()?, e["title"].as_str()?.trim(), e["channel"].as_str().unwrap_or_default().trim()))
+}
+
+pub fn song_of(id: &str, title: &str, channel: &str) -> Song {
+    Song {
+        kind: "YOUTUBE".into(),
+        code: "YT".into(),
+        title: title.into(),
+        artist: channel.into(),
+        path: format!("https://www.youtube.com/watch?v={id}"),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::default_channels;
+    use serde_json::json;
+
+    #[test]
+    fn only_official() {
+        let list = default_channels();
+        let gmm = list[0].id.as_str();
+        let test = |title: &str, channel: &str, id: &str, verified: Value, secs: f64, also_verified: bool| {
+            official(&json!({"id": "x", "title": title, "channel": channel, "channel_id": id, "channel_is_verified": verified, "duration": secs}), &list, also_verified)
+        };
+        let v = |title: &str, channel: &str, id: &str, verified: Value, secs: f64| test(title, channel, id, verified, secs, true);
+        // only the listed channels
+        assert!(!test("เมด อิน ไทยแลนด์ [Official Karaoke]", "Carabao", "c", json!(true), 300.0, false));
+        assert!(test("คาราโอเกะ ฝุ่น", "GMM Karaoke", gmm, Value::Null, 298.0, false));
+        assert!(v("คาราโอเกะ ฝุ่น - BIG ASS", "GMM Karaoke", gmm, Value::Null, 298.0));
+        assert!(v("เมด อิน ไทยแลนด์ [Official Karaoke]", "Carabao", "c", json!(true), 300.0));
+        assert!(v("MEAN - ตัวแถม l Karaoke", "MEAN Band Official", "c", json!(true), 300.0));
+        assert!(!v("ฝุ่น [Official Karaoke]", "someone", "c", Value::Null, 300.0)); // only the title says so
+        assert!(!v("ฝุ่น #karaoke", "covers", "c", json!(true), 300.0));
+        assert!(!v("ฝุ่น [Official MV]", "GMM Karaoke", gmm, json!(true), 300.0));
+        assert!(!v("รวมเพลง คาราโอเกะ", "GMM Karaoke", gmm, json!(true), 3600.0));
+    }
+
+    #[test]
+    fn known_errors() {
+        assert!(known("ERROR: [youtube] 00000000000: This video is unavailable").is_some());
+        assert!(known("ERROR: Unable to download API page: Failed to resolve 'www.youtube.com'").is_some());
+        let other = "WARNING: x\nERROR: Requested format is not available";
+        assert_eq!((known(other), last_line(other)), (None, "Requested format is not available"));
+    }
+
+    #[test]
+    fn channel_links() {
+        let u = |s: &str| channel_url(s);
+        assert_eq!(u(" @gmmkaraoke ").unwrap(), "https://www.youtube.com/@gmmkaraoke");
+        assert_eq!(u("https://www.youtube.com/channel/UCx").unwrap(), "https://youtube.com/channel/UCx");
+        assert_eq!(u("m.youtube.com/watch?v=x").unwrap(), "https://youtube.com/watch?v=x");
+        assert_eq!(u("https://youtu.be/x").unwrap(), "https://youtu.be/x");
+        for bad in ["", "gmm karaoke", "https://example.com/@x", "--exec=x", "file:///etc/passwd"] {
+            assert_eq!(u(bad), None, "{bad}");
+        }
+    }
+
+    /// `cargo test lookup -- --ignored` (needs the network and yt-dlp).
+    #[test]
+    #[ignore]
+    fn lookup() {
+        for link in ["@gmmkaraoke", "https://www.youtube.com/watch?v=IAL4GxuFHG0", "https://youtu.be/IAL4GxuFHG0"] {
+            assert_eq!(channel(link).unwrap(), default_channels()[0], "{link}");
+        }
+        let one = find("https://www.youtube.com/watch?v=IAL4GxuFHG0&list=RDIAL4GxuFHG0", &[], false).unwrap();
+        assert_eq!((one.len(), one[0].path.as_str()), (1, "https://www.youtube.com/watch?v=IAL4GxuFHG0"));
+        assert!(find("@gmmkaraoke", &[], false).is_err());
+        println!("{:?}", channel("@nosuchchannel998877").unwrap_err());
+    }
+
+    /// Searches and streams for real: `cargo test live -- --ignored` (needs the network, yt-dlp and libmpv).
+    #[test]
+    #[ignore]
+    fn live() {
+        use crate::media::Media;
+        use std::time::{Duration, Instant};
+        let found = search(&std::env::var("UK_SONG").unwrap_or("ทางของฝุ่น".into()), &default_channels(), true).unwrap();
+        for s in &found {
+            println!("{}  [{}]", s.title, s.artist);
+        }
+        let mut m = Media::open(&found[0].path, None, 0.0).unwrap();
+        let mut bad = Media::open("https://www.youtube.com/watch?v=00000000000", None, 0.0).unwrap();
+        let (t0, mut size) = (Instant::now(), None);
+        while size.is_none() || m.elapsed() < 2.0 || bad.error().is_none() {
+            assert_eq!(m.error(), None);
+            assert!(t0.elapsed() < Duration::from_secs(45), "at {} s, picture {size:?}, bad: {:?}", m.elapsed(), bad.error());
+            size = m.frame().map(|f| f.0).or(size);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{size:?}, {} s long, ready after {:?}; bad: {:?}", m.duration(), t0.elapsed(), bad.error());
+        m.set_transpose(2);
+        m.seek(crate::media::PPQ * 2 * 60);
+        while m.elapsed() < 60.5 {
+            assert!(t0.elapsed() < Duration::from_secs(60) && m.error().is_none(), "seek: at {}", m.elapsed());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
