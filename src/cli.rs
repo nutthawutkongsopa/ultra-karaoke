@@ -24,7 +24,7 @@ const KEYS: &[(&str, &str)] = &[
     ("rhythm_on", "1/0: play a drum rhythm instead of the songs' own drums"),
     ("rhythm", "which rhythm, as its position in `rhythms`, from 0"),
     ("rhythms", "JSON list of drum rhythms: name, bars, bpm, kit, vol, hits [tick (480 per beat), GM drum note, velocity], fills (4 one-bar lists of hits)"),
-    ("update_hours", "hours between update checks, 0 = never, max 720"),
+    ("update_on_start", "1/0: check for a new version when the app starts"),
     ("on_top", "1/0: main window always on top"),
     ("second_screen", "1/0: show lyrics on a second screen"),
     ("show_clock", "1/0: show the clock"),

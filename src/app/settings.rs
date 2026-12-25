@@ -767,17 +767,7 @@ impl App {
 
         theme::section(ui, t("อัปเดต"));
         ui.horizontal(|ui| {
-            ui.label(t("ตรวจสอบรุ่นใหม่"));
-            egui::ComboBox::from_id_salt("upd").selected_text(match self.prefs.update_hours {
-                0 => t("ไม่ตรวจสอบอัตโนมัติ").to_string(),
-                24 => t("ทุกวัน").to_string(),
-                168 => t("ทุกสัปดาห์").to_string(),
-                h => format!("{h} h"),
-            }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.prefs.update_hours, 0, t("ไม่ตรวจสอบอัตโนมัติ"));
-                ui.selectable_value(&mut self.prefs.update_hours, 24, t("ทุกวัน"));
-                ui.selectable_value(&mut self.prefs.update_hours, 168, t("ทุกสัปดาห์"));
-            });
+            ui.checkbox(&mut self.prefs.update_on_start, t("ตรวจสอบรุ่นใหม่ทุกครั้งที่เปิดโปรแกรม"));
             if ui.button(t("ตรวจสอบทันที")).clicked() {
                 self.update_silent = false;
                 self.check_updates();

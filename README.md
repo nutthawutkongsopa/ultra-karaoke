@@ -16,7 +16,9 @@ curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/mas
 irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
 ```
 
-script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ รันซ้ำเพื่ออัปเดต จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
+script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
+
+ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video ถ้าติดตั้งไว้) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ปิดการตรวจสอบได้ใน F12 หรือจะรัน script ซ้ำเพื่ออัปเดตเองก็ได้
 
 ติดตั้ง **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) เพิ่ม ต้องมี ffmpeg:
 

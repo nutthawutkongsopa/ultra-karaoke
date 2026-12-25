@@ -55,7 +55,7 @@ pub struct Prefs {
     /// Show played songs in the queue so they can be played again.
     pub keep_played: bool,
     /// Check GitHub for a new release every N hours (0 = only when asked).
-    pub update_hours: u32,
+    pub update_on_start: bool,
     /// Synth mixer in its own OS window (else a window inside the stage).
     pub synth_separate: bool,
     /// A new song leaves the mixer profile as it is, instead of switching to the song's own.
@@ -95,7 +95,7 @@ impl Default for Prefs {
             midi_in: String::new(),
             latency_ms: 0,
             keep_played: false,
-            update_hours: 0,
+            update_on_start: true,
             synth_separate: true,
             synth_keep: false,
             synth_on_top: false,
@@ -161,7 +161,7 @@ impl Prefs {
             midi_in: g("midi_in"),
             latency_ms: num("latency_ms", 0.0).clamp(0.0, 500.0) as u32,
             keep_played: flag("keep_played", d.keep_played),
-            update_hours: num("update_hours", 0.0).clamp(0.0, 720.0) as u32,
+            update_on_start: flag("update_on_start", d.update_on_start),
             synth_separate: flag("synth_separate", d.synth_separate),
             synth_keep: flag("synth_keep", d.synth_keep),
             synth_on_top: flag("synth_on_top", d.synth_on_top),
@@ -205,7 +205,7 @@ impl Prefs {
             ("midi_in", self.midi_in.clone()),
             ("latency_ms", self.latency_ms.to_string()),
             ("keep_played", b(self.keep_played).to_string()),
-            ("update_hours", self.update_hours.to_string()),
+            ("update_on_start", b(self.update_on_start).to_string()),
             ("synth_separate", b(self.synth_separate).to_string()),
             ("synth_keep", b(self.synth_keep).to_string()),
             ("synth_on_top", b(self.synth_on_top).to_string()),
@@ -242,7 +242,7 @@ mod tests {
         p.keep_played = true;
         p.lyric_lines = 1;
         p.lyric_align = 2;
-        p.update_hours = 24;
+        p.update_on_start = false;
         p.show_vu = false;
         p.show_progress = false;
         p.show_welcome = false;

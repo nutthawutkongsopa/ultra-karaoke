@@ -166,8 +166,14 @@ pub struct App {
     confirm_exit: bool,
     allow_close: bool,
     about_open: bool,
-    update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Check, String>>>,
-    update_offer: Option<(String, String)>,
+    update_rx: Option<std::sync::mpsc::Receiver<Result<Option<crate::update::Release>, String>>>,
+    update_offer: Option<crate::update::Release>,
+    /// An update is being downloaded; gives the program to start afterwards.
+    install_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Asking whether to restart into the update just installed.
+    restart_ask: Option<PathBuf>,
+    /// Program to start once this one has closed.
+    relaunch: Option<PathBuf>,
     /// The second-screen window was raised once since it opened.
     second_raised: bool,
     midi_in_conn: Option<midir::MidiInputConnection<()>>,
@@ -475,6 +481,9 @@ impl App {
             about_open: false,
             update_rx: None,
             update_offer: None,
+            install_rx: None,
+            restart_ask: None,
+            relaunch: None,
             second_raised: false,
             midi_in_conn: None,
             in_ports: Vec::new(),
@@ -497,14 +506,10 @@ impl App {
             app.scanned_dirs = app.dirs.clone(); // libraries scanned before this setting existed
         }
         app.restart_audio();
-        if app.prefs.update_hours > 0 {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let last: u64 = library::get_setting(&app.db, "last_update_check").parse().unwrap_or(0);
-            if now.saturating_sub(last) >= app.prefs.update_hours as u64 * 3600 {
-                library::set_setting(&app.db, "last_update_check", &now.to_string());
-                app.update_silent = true;
-                app.check_updates();
-            }
+        crate::update::clean_up();
+        if app.prefs.update_on_start {
+            app.update_silent = true;
+            app.check_updates();
         }
         // files given on the command line (or "open with") are queued straight away
         for a in std::env::args_os().skip(1) {
@@ -1238,6 +1243,9 @@ impl App {
     }
 
     fn check_updates(&mut self) {
+        if self.install_rx.is_some() {
+            return; // already downloading it
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(crate::update::check());
@@ -1381,23 +1389,62 @@ impl App {
         {
             self.update_rx = None;
             match r {
-                Ok(crate::update::Check::Newer { tag, url }) => self.update_offer = Some((tag, url)),
+                Ok(Some(rel)) => self.update_offer = Some(rel),
                 _ if self.update_silent => {} // automatic check: only speak up when there is a new version
-                Ok(crate::update::Check::UpToDate) => self.toast(now, format!("{} ({})", t("เป็นรุ่นล่าสุดแล้ว"), crate::update::VERSION)),
+                Ok(None) => self.toast(now, format!("{} ({})", t("เป็นรุ่นล่าสุดแล้ว"), crate::update::VERSION)),
                 Err(e) => self.toast(now, format!("{}: {e}", t("ตรวจสอบอัปเดตไม่ได้"))),
             }
         }
-        if let Some((tag, url)) = self.update_offer.clone() {
+        // no Enter shortcut in these two: they pop up by themselves, maybe while the user is typing
+        if let Some(rel) = self.update_offer.clone() {
             egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
-                ui.heading(format!("{} {tag}", t("มีรุ่นใหม่")));
+                ui.heading(format!("{} {}", t("มีรุ่นใหม่"), rel.tag));
                 ui.label(format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION));
+                ui.hyperlink_to(t("ดูรายละเอียดของรุ่นนี้"), &rel.url);
                 ui.horizontal(|ui| {
-                    if ui.button(t("เปิดหน้าดาวน์โหลด")).clicked() {
-                        crate::update::open_url(&url);
+                    if ui.button(t("ดาวน์โหลดและติดตั้ง")).clicked() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(crate::update::install(&rel));
+                        });
+                        self.install_rx = Some(rx);
                         self.update_offer = None;
                     }
-                    if ui.button(t("ภายหลัง")).clicked() {
+                    if ui.button(t("ภายหลัง")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                         self.update_offer = None;
+                    }
+                });
+            });
+        }
+        if let Some(rx) = &self.install_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.install_rx = None;
+                    self.toast = None;
+                    match r {
+                        Ok(exe) => self.restart_ask = Some(exe),
+                        Err(e) => self.toast(now, format!("{}: {e}", t("ติดตั้งรุ่นใหม่ไม่สำเร็จ"))),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.toast(now, t("กำลังดาวน์โหลดรุ่นใหม่ ใช้โปรแกรมต่อได้")), // stays up until done
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.install_rx = None;
+                    self.toast(now, t("ติดตั้งรุ่นใหม่ไม่สำเร็จ"));
+                }
+            }
+        }
+        if self.restart_ask.is_some() {
+            egui::Modal::new(egui::Id::unique("restart")).show(ctx, |ui| {
+                ui.heading(t("ติดตั้งรุ่นใหม่แล้ว"));
+                ui.label(t("ปิดแล้วเปิดโปรแกรมใหม่เพื่อเริ่มใช้เลยหรือไม่ เพลงที่เล่นอยู่จะหยุด"));
+                ui.horizontal(|ui| {
+                    if ui.button(t("เปิดโปรแกรมใหม่")).clicked() {
+                        self.relaunch = self.restart_ask.take();
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button(t("ภายหลัง")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.restart_ask = None;
                     }
                 });
             });
@@ -2114,6 +2161,11 @@ impl eframe::App for App {
         self._stream = None;
         self.player = None;
         crate::vst::close_all();
+        if let Some(exe) = self.relaunch.take()
+            && let Err(e) = std::process::Command::new(&exe).spawn()
+        {
+            eprintln!("{}: {e}", exe.display());
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2178,7 +2230,7 @@ impl eframe::App for App {
         if let Some(n) = ctx.input_mut(|i| rhythms::take_fill_key(&mut i.events)) {
             self.play_fill(n, now);
         }
-        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.about_open || self.update_offer.is_some();
+        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_exit = true;
