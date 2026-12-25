@@ -172,7 +172,7 @@ pub fn presets(path: &str) -> std::io::Result<Vec<(u16, u8, String)>> {
                 let recs = b.chunks_exact(38);
                 let n = recs.len().saturating_sub(1); // the last one only marks the end
                 v.extend(recs.take(n).map(|r| {
-                    let name: String = r[..20].iter().take_while(|c| **c != 0).map(|&c| if (9..=126).contains(&c) { c as char } else { '?' }).collect();
+                    let name = crate::ncn::thai(r[..20].split(|c| *c == 0).next().unwrap_or_default());
                     (u16::from_le_bytes([r[22], r[23]]), r[20], name)
                 }));
                 break;
@@ -1220,6 +1220,21 @@ mod tests {
         f.extend((trk.len() as u32).to_be_bytes());
         f.extend(trk);
         f
+    }
+
+    /// Thai SoundFonts name their presets in TIS-620.
+    #[test]
+    fn thai_preset_names() {
+        let mut rec = [0u8; 76]; // one preset and the end marker
+        rec[..3].copy_from_slice(b"\xe1\xa4\xb9");
+        rec[20] = 23;
+        let mut b = b"RIFF\0\0\0\0sfbkLIST\x58\0\0\0pdtaphdr\x4c\0\0\0".to_vec();
+        b.extend(rec);
+        let f = std::env::temp_dir().join(format!("uk-thai-{}.sf2", std::process::id()));
+        std::fs::write(&f, b).unwrap();
+        let got = presets(f.to_str().unwrap());
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(got.unwrap(), [(0, 23, "แคน".to_string())]);
     }
 
     /// Muting the vocal channel silences its notes but not the rest (needs a system SoundFont).

@@ -2238,7 +2238,7 @@ impl eframe::App for App {
         if modal {
             // dialogs own the keyboard
         } else if self.show_settings {
-            if !self.settings_ask && !self.rows.ask && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+            if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
             }
         } else if self.manage.is_some() {

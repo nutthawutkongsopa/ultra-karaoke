@@ -135,6 +135,7 @@ MP3/วิดีโอจัดโฟลเดอร์แบบเดียว�
 AI agent หรือสคริปต์ตั้งค่าโปรแกรมได้โดยไม่ต้องเปิดหน้าจอ ถ้าโปรแกรมเปิดอยู่ จะโหลดค่าใหม่เองภายใน 1 วินาที
 
 ```sh
+ultra-karaoke --help                            # วิธีใช้ทั้งหมด (settings --help = คำสั่งตั้งค่า)
 ultra-karaoke settings keys                     # ทุกคีย์และรูปแบบค่า
 ultra-karaoke settings list                     # การตั้งค่าทั้งหมดเป็น JSON
 ultra-karaoke settings get lyric_lines

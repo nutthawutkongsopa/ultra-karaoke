@@ -50,6 +50,11 @@ const KEYS: &[(&str, &str)] = &[
     ("synth_on_top", "1/0: synth mixer window always on top"),
 ];
 
+const USAGE: &str = "usage: ultra-karaoke [song files...]    open the player; the files are queued and played
+       ultra-karaoke settings <command>  read and change settings (`settings --help` lists the commands)
+       ultra-karaoke vst-info <file>     print the VST plugins in a file as JSON
+       ultra-karaoke --help              show this help";
+
 const HELP: &str = "usage: ultra-karaoke settings <command>
   keys                         list every key and its format
   list                         all settings as JSON (same format as export)
@@ -60,8 +65,12 @@ const HELP: &str = "usage: ultra-karaoke settings <command>
   import <file.json>           read settings from a file
 A running Ultra Karaoke picks up changes within a second.";
 
-/// Handles `settings …` and returns the exit code; `None` when args are not a CLI command.
+/// Handles `--help`, `settings …` and `vst-info`, and returns the exit code; `None` when args are not a CLI command.
 pub fn run(args: &[String]) -> Option<i32> {
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!("{USAGE}");
+        return Some(0);
+    }
     if let [cmd, path] = args
         && cmd == "vst-info"
     {
@@ -91,7 +100,7 @@ pub fn run(args: &[String]) -> Option<i32> {
 fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
-        [] | ["help"] => Ok(HELP.into()),
+        [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
         ["keys"] => Ok(KEYS.iter().map(|(k, d)| format!("{k:<20} {d}")).collect::<Vec<_>>().join("\n")),
         ["list"] => library::export_settings(db).map_err(|e| e.to_string()),
         ["get", key] => {
@@ -182,6 +191,15 @@ mod tests {
 
     fn run(db: &mut Connection, a: &[&str]) -> Result<String, String> {
         cmd(db, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn help_does_not_open_the_player() {
+        assert_eq!(super::run(&["--help".into()]), Some(0));
+        assert_eq!(super::run(&["-h".into()]), Some(0));
+        assert_eq!(super::run(&["song.emk".into()]), None);
+        let mut db = library::open(std::path::Path::new(":memory:")).unwrap();
+        assert_eq!(run(&mut db, &["--help"]).unwrap(), HELP);
     }
 
     #[test]

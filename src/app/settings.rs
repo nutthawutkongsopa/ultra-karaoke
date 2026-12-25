@@ -71,6 +71,14 @@ mod tests {
     }
 
     #[test]
+    fn instrument_lines() {
+        use super::Line::{Family, Sound};
+        let got = super::instrument_lines(vec![(0, 0, "Grand".into()), (0, 33, "Finger".into()), (8, 4, "EP".into()), (128, 0, "Kit".into())]);
+        let s = |x: &str| Sound(x.into());
+        assert_eq!(got, [Family(0, 2), s("000:000  Grand"), s("008:004  EP"), Family(5, 1), s("000:033  Finger"), Family(26, 1), s("128:000  Kit")]);
+    }
+
+    #[test]
     fn thousands() {
         assert_eq!((super::thousands(0), super::thousands(999), super::thousands(1000), super::thousands(217762)), ("0".into(), "999".into(), "1,000".into(), "217,762".into()));
     }
@@ -86,6 +94,25 @@ pub(super) struct Rows {
     last: Option<usize>,
     /// Asking whether to remove SoundFonts that are in use.
     pub(super) ask: bool,
+    /// The SoundFont whose instruments are shown: file name and list lines (`None` = could not be read).
+    pub(super) info: Option<(String, Option<Vec<Line>>)>,
+}
+
+/// A line of the instrument list: a family's heading (with its number of sounds) or a sound.
+#[derive(Debug, PartialEq)]
+pub(super) enum Line {
+    Family(usize, usize),
+    Sound(String),
+}
+
+/// A SoundFont's presets by instrument family, drum kits last.
+fn instrument_lines(presets: Vec<(u16, u8, String)>) -> Vec<Line> {
+    let mut by_family = std::collections::BTreeMap::<usize, Vec<Line>>::new();
+    for (bank, prog, name) in presets {
+        let family = if bank >= 128 { crate::gm::DRUM_INST } else { crate::gm::inst_of_program(prog) };
+        by_family.entry(family).or_default().push(Line::Sound(format!("{bank:03}:{prog:03}  {name}")));
+    }
+    by_family.into_iter().flat_map(|(f, sounds)| std::iter::once(Line::Family(f, sounds.len())).chain(sounds)).collect()
 }
 
 impl Rows {
@@ -236,7 +263,14 @@ impl App {
             theme::help(ui, t("ยังไม่มีซาวด์ฟ้อนท์ เพลง MIDI จะไม่มีเสียง กดปุ่มด้านบนเพื่อเพิ่ม"));
             return;
         }
-        self.rows.table(ui, list.len(), &[t("ไฟล์")], |i, _, ui| {
+        let mut info = None;
+        self.rows.table(ui, list.len(), &[t("ไฟล์"), t("เครื่องดนตรี")], |i, col, ui| {
+            if col == 1 {
+                if ui.button(t("ดูรายการ")).on_hover_text(t("ดูว่าไฟล์นี้มีเครื่องดนตรีอะไรบ้าง")).clicked() {
+                    info = Some(i);
+                }
+                return;
+            }
             ui.label(RichText::new(theme::file_name(&list[i])).strong()).on_hover_text(&list[i]);
             if list[i] == self.sf_path {
                 theme::badge(ui, t("ค่าเริ่มต้น"), theme::GOLD);
@@ -248,6 +282,10 @@ impl App {
                 theme::badge(ui, t("ไม่พบไฟล์"), theme::DANGER);
             }
         });
+        if let Some(i) = info {
+            self.rows.info = Some((theme::file_name(&list[i]), crate::player::presets(&list[i]).ok().map(instrument_lines)));
+        }
+        self.instruments_dialog(ui.ctx());
         // all in the settings draft; loaded when the settings are saved
         if make_default && let Some(&i) = self.rows.picked.first() {
             self.set_default_soundfont(list[i].clone());
@@ -279,6 +317,42 @@ impl App {
             if let Some(p) = self.prefs.engine.extra_soundfonts.first().filter(|_| self.sf_path.is_empty()) {
                 self.set_default_soundfont(p.clone());
             }
+        }
+    }
+
+    /// What a SoundFont contains, over the settings window.
+    fn instruments_dialog(&mut self, ctx: &egui::Context) {
+        let Some((file, lines)) = &self.rows.info else { return };
+        let r = egui::Modal::new(egui::Id::unique("sf-info")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(file).size(18.0).strong());
+            match lines {
+                None => _ = ui.label(RichText::new(t("เปิดไฟล์ไม่ได้")).color(theme::DANGER)),
+                Some(l) if l.is_empty() => theme::help(ui, t("ไม่พบเครื่องดนตรีในไฟล์นี้")),
+                Some(l) => {
+                    let sounds = l.iter().filter(|x| matches!(x, Line::Sound(_))).count();
+                    theme::help(ui, &format!("{} {} {}", t("ทั้งหมด"), thousands(sounds), t("รายการ")));
+                    let height = (ctx.content_rect().height() - 220.0).clamp(200.0, 520.0);
+                    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show_rows(ui, 24.0, l.len(), |ui, rows| {
+                        for line in &l[rows] {
+                            let text = match line {
+                                Line::Family(f, n) => {
+                                    let (en, th) = crate::gm::INST[*f];
+                                    let name = if *f == crate::gm::DRUM_INST { t("ชุดกลอง") } else if self.prefs.english { en } else { th };
+                                    RichText::new(format!("{name} ({n})")).color(theme::GOLD).strong()
+                                }
+                                Line::Sound(s) => RichText::new(s),
+                            };
+                            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(text).truncate()));
+                        }
+                    });
+                }
+            }
+            ui.add_space(8.0);
+            ui.button(t("ปิดหน้าต่าง")).clicked()
+        });
+        if r.inner || r.should_close() {
+            self.rows.info = None;
         }
     }
 
