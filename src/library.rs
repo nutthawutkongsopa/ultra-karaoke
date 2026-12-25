@@ -208,8 +208,17 @@ pub fn count(db: &Connection) -> usize {
     db.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
 }
 
+/// Song types that can be ranked in search results. "MIDI" is every kind that is not a media file.
+pub const TYPES: [&str; 3] = ["VIDEO", "MP3", "MIDI"];
+
 /// `All`: code prefix or title/artist substring. Empty query browses everything (by code).
 pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
+    search_ranked(db, q, mode, limit, &[])
+}
+
+/// `search` with these `TYPES` first, in this order; the others follow. Within a type: by code.
+/// Songs whose code was typed stay above the rest, the exact code on top.
+pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: &[&str]) -> Vec<Song> {
     let q = q.trim();
     let like = format!("%{}%", q.replace(['%', '_'], ""));
     let prefix = format!("{}%", q.replace(['%', '_'], ""));
@@ -220,12 +229,18 @@ pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
         Mode::Artist => "artist LIKE ?2 AND ?1 = ?1",
         Mode::YouTube => return Vec::new(),
     };
+    let rank: String = order.iter().enumerate().map(|(i, k)| match *k {
+        "VIDEO" => format!("WHEN kind = 'VIDEO' THEN {i} "),
+        "MP3" => format!("WHEN kind = 'MP3' THEN {i} "),
+        _ => format!("WHEN kind NOT IN ('VIDEO', 'MP3') THEN {i} "),
+    }).collect();
+    let rank = if rank.is_empty() { rank } else { format!("CASE {rank}ELSE {} END, ", order.len()) };
     let sql = format!(
         "SELECT kind, code, title, artist, key, path FROM songs WHERE {filter}
-         ORDER BY code LIKE ?1 DESC, code, title LIMIT ?3"
+         ORDER BY code LIKE ?1 DESC, code = ?4 COLLATE NOCASE DESC, {rank}code, title LIMIT ?3"
     );
     let mut st = db.prepare_cached(&sql).unwrap();
-    st.query_map(params![prefix, like, limit as i64], |r| {
+    st.query_map(params![prefix, like, limit as i64, q], |r| {
         Ok(Song {
             kind: r.get(0)?,
             code: r.get(1)?,
@@ -565,6 +580,46 @@ pub fn code_problem(db: &Connection, song: &Song, place: &Place) -> Option<CodeP
         return Some(CodeProblem::Used(title));
     }
     dest.filter(|dest| taken(song, dest)).map(|_| CodeProblem::FileExists)
+}
+
+/// A code template such as `YT######`: the text before the number, its digits, the text after.
+/// `None` unless it has exactly one run of up to 9 `#` and gives usable codes.
+fn code_template(template: &str) -> Option<(&str, usize, &str)> {
+    let template = template.trim();
+    let (a, b) = (template.find('#')?, template.rfind('#')? + 1);
+    let one_run = template[a..b].bytes().all(|c| c == b'#') && b - a <= 9;
+    (one_run && valid_code(&template.replace('#', "0"))).then_some((&template[..a], b - a, &template[b..]))
+}
+
+/// Give `songs` the first free codes of a template, counting from 1. `avoid`: codes (in lower case) taken by songs not in the library yet.
+/// False if the template cannot be used: the songs are left as they were.
+pub fn fill_codes<'a>(db: &Connection, template: &str, songs: impl Iterator<Item = &'a mut Song>, place: &Place, avoid: &std::collections::HashSet<String>) -> bool {
+    let Some((pre, digits, post)) = code_template(template) else { return false };
+    let (low_pre, low_post) = (pre.to_lowercase(), post.to_lowercase());
+    let number = |code: &str| -> Option<u64> {
+        let code = code.to_lowercase();
+        let n = code.strip_prefix(&low_pre)?.strip_suffix(&low_post)?;
+        n.parse().ok().filter(|_| n.len() == digits && n.bytes().all(|c| c.is_ascii_digit()))
+    };
+    let like = format!("{pre}{}{post}", "_".repeat(digits));
+    let used: std::collections::HashSet<u64> = db
+        .prepare_cached("SELECT code FROM songs WHERE code LIKE ?")
+        .and_then(|mut st| st.query_map([like], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default()
+        .iter().chain(avoid).filter_map(|c| number(c)).collect();
+    let mut n = 1;
+    for song in songs {
+        loop {
+            // past the last number the code grows a digit
+            song.code = format!("{pre}{n:0digits$}{post}");
+            let free = !used.contains(&n) && !avoid.contains(&song.code.to_lowercase()) && code_problem(db, song, place).is_none();
+            n += 1;
+            if free {
+                break;
+            }
+        }
+    }
+    true
 }
 
 /// Where a file of the song goes in the eXtreme layout under `root`; `None` if the song is there already.
@@ -1041,6 +1096,40 @@ mod tests {
             assert_eq!(std::fs::read_dir(root.join("Songs/AUDIO/MP3").join(d).join("9")).unwrap().count(), 0, "{d}");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn template_codes() {
+        let db = open(Path::new(":memory:")).unwrap();
+        for code in ["yt000007", "YT000002", "YTX00009", "YT99", "A9"] {
+            db.execute("INSERT INTO songs (kind, code, title, artist, key, path) VALUES ('MP3', ?1, 't', '', '', ?1)", [code]).unwrap();
+        }
+        let fill = |template: &str, avoid: &[&str]| {
+            let mut songs: Vec<Song> = ["/a", "/b"].map(|p| Song { path: p.into(), kind: "MP3".into(), ..Default::default() }).into();
+            let ok = fill_codes(&db, template, songs.iter_mut(), &Place::Keep, &avoid.iter().map(|s| s.to_string()).collect());
+            ok.then(|| songs.into_iter().map(|s| s.code).collect::<Vec<_>>())
+        };
+        assert_eq!(fill("YT######", &[]).unwrap(), ["YT000001", "YT000003"]);
+        assert_eq!(fill(" YT###### ", &["yt000001", "yt000003"]).unwrap(), ["YT000004", "YT000005"]);
+        assert_eq!(fill("ก##-x", &[]).unwrap(), ["ก01-x", "ก02-x"]);
+        assert_eq!(fill("A#", &[]).unwrap(), ["A1", "A2"]);
+        for bad in ["", "YT", "Y##T##", "a/##", "##########"] {
+            assert!(fill(bad, &[]).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ranked_search() {
+        let db = open(Path::new(":memory:")).unwrap();
+        for (kind, code) in [("NCN", "10"), ("MP3", "101"), ("EMK", "102"), ("VIDEO", "103"), ("MP3", "9")] {
+            db.execute("INSERT INTO songs (kind, code, title, artist, key, path) VALUES (?1, ?2, 'ฝน', '', '', ?2)", [kind, code]).unwrap();
+        }
+        let codes = |q: &str, order: &[&str]| search_ranked(&db, q, Mode::All, 10, order).into_iter().map(|s| s.code).collect::<Vec<_>>();
+        assert_eq!(codes("ฝน", &[]), ["10", "101", "102", "103", "9"]);
+        assert_eq!(codes("ฝน", &["VIDEO", "MP3", "MIDI"]), ["103", "101", "9", "10", "102"]);
+        assert_eq!(codes("ฝน", &["MP3"]), ["101", "9", "10", "102", "103"]); // the rest by code
+        assert_eq!(codes("", &["MIDI"]), ["10", "102", "101", "103", "9"]);
+        assert_eq!(codes("10", &["VIDEO"]), ["10", "103", "101", "102"]); // the exact code stays on top
     }
 
     #[test]

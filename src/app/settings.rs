@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 12] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "ช่อง YouTube", "แคช YouTube", "นำเข้า/ส่งออก", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 11] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "การค้นหา", "นำเข้า/ส่งออก", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 31] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -55,6 +55,24 @@ pub(super) fn thousands(n: usize) -> String {
     out
 }
 
+/// Put a song type at place `i` of the search order. A type already placed swaps with what was there;
+/// `None` takes the type at `i` out.
+fn set_rank(order: &mut Vec<&'static str>, i: usize, pick: Option<&'static str>) {
+    let Some(k) = pick else {
+        order.remove(i);
+        return;
+    };
+    match order.iter().position(|x| *x == k) {
+        Some(j) if i < order.len() => order.swap(i, j),
+        Some(j) => {
+            order.remove(j);
+            order.push(k);
+        }
+        None if i < order.len() => order[i] = k,
+        None => order.push(k),
+    }
+}
+
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.label(label);
     add(ui);
@@ -63,6 +81,21 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn search_ranks() {
+        let mut o = Vec::new();
+        super::set_rank(&mut o, 0, Some("MP3"));
+        super::set_rank(&mut o, 1, Some("MIDI"));
+        super::set_rank(&mut o, 0, Some("MIDI"));
+        assert_eq!(o, ["MIDI", "MP3"]);
+        super::set_rank(&mut o, 2, Some("MIDI"));
+        assert_eq!(o, ["MP3", "MIDI"]);
+        super::set_rank(&mut o, 0, Some("VIDEO"));
+        assert_eq!(o, ["VIDEO", "MIDI"]);
+        super::set_rank(&mut o, 0, None);
+        assert_eq!(o, ["MIDI"]);
+    }
+
     #[test]
     fn row_clicks() {
         let mut r = super::Rows::default();
@@ -446,7 +479,44 @@ impl App {
         }
     }
 
-    /// Settings › YouTube channels: whose karaoke videos the search shows.
+    /// Settings › Search: which song types come first, and YouTube with its channels and cache.
+    fn page_search(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(t("ลำดับความสำคัญ")).size(18.0).strong());
+        let name = |k: &str| match k {
+            "VIDEO" => t("วิดีโอ"),
+            "MP3" => "MP3",
+            _ => "MIDI",
+        };
+        ui.horizontal(|ui| {
+            let order = &mut self.prefs.search_order;
+            for i in 0..library::TYPES.len().min(order.len() + 1) {
+                let mut pick = order.get(i).copied();
+                ui.label(format!("{}.", i + 1));
+                egui::ComboBox::from_id_salt(("search-order", i)).width(130.0).selected_text(pick.map_or(t("ไม่กำหนด"), name)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut pick, None, t("ไม่กำหนด"));
+                    for k in library::TYPES {
+                        ui.selectable_value(&mut pick, Some(k), name(k));
+                    }
+                });
+                if pick != order.get(i).copied() {
+                    set_rank(order, i, pick);
+                }
+            }
+        });
+        theme::help(ui, t("ผลค้นหาจะแสดงชนิดที่กำหนดก่อน ชนิดที่ไม่ได้กำหนดเรียงตามรหัสเพลง ถ้าพิมพ์รหัสตรงกับเพลงไหน เพลงนั้นอยู่บนสุดเสมอ"));
+        ui.add_space(8.0);
+        ui.label(RichText::new("YouTube").size(18.0).strong());
+        ui.checkbox(&mut self.prefs.yt_enabled, t("เปิดใช้งานการค้นหาใน YouTube"));
+        ui.horizontal(|ui| {
+            for (cache, label) in [(false, t("รายการช่อง")), (true, t("แคช"))] {
+                ui.selectable_value(&mut self.search_cache, cache, label);
+            }
+        });
+        ui.separator();
+        if self.search_cache { self.page_cache(ui) } else { self.page_youtube(ui) }
+    }
+
+    /// The channels part of Settings › Search: whose karaoke videos the search shows.
     fn page_youtube(&mut self, ui: &mut egui::Ui) {
         if let Some(r) = self.yt_add_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.yt_add_rx = None;
@@ -961,6 +1031,7 @@ impl App {
     /// Re-read everything from the database (after an import); restarting audio also reconnects MIDI in.
     pub(super) fn reload_settings(&mut self) {
         self.prefs = Prefs::load(&self.db);
+        self.refresh_search();
         crate::i18n::set_english(self.prefs.english);
         self.tex.clear();
         self.load_vst_list();
@@ -1006,6 +1077,9 @@ impl App {
         library::set_setting(&self.db, "soundfont", &self.sf_path);
         self.prefs.save(&self.db);
         self.trim_cache();
+        if p.search_order != old.search_order || p.yt_enabled != old.yt_enabled {
+            self.refresh_search();
+        }
         self.save_vst_list();
         if p.audio_device != old.audio_device || p.latency_ms != old.latency_ms || self.player.is_none() {
             self.restart_audio(); // rebuilds everything from the saved prefs
@@ -1107,8 +1181,15 @@ impl App {
                         match self.settings_tab {
                             1 => return self.page_soundfonts(ui),
                             3 => return self.page_vst(ui),
-                            8 => return self.page_youtube(ui),
-                            9 => return self.page_cache(ui),
+                            8 => {
+                                // much above its table: in a small window the page scrolls too, to leave the table some rows
+                                let h = ui.available_height().max(620.0);
+                                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                                    ui.set_max_height(h);
+                                    self.page_search(ui);
+                                });
+                                return;
+                            }
                             _ => {}
                         }
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
@@ -1118,7 +1199,7 @@ impl App {
                             5 => self.page_lyrics(ui),
                             6 => self.page_display(ui),
                             7 => self.page_playback(ui),
-                            10 => self.page_backup(ui),
+                            9 => self.page_backup(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });

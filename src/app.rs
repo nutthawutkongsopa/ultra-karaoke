@@ -172,6 +172,8 @@ pub struct App {
     /// Effects tab: 0 master, 1 buses.
     fx_tab: u8,
     settings_tab: usize,
+    /// Settings › Search: the cache list instead of the channels.
+    search_cache: bool,
     /// last `settings_rev` seen; the CLI bumps it, and the app then reloads its settings
     settings_rev: String,
     settings_rev_checked: f64,
@@ -503,6 +505,7 @@ impl App {
             mixer_tab: 0,
             fx_tab: 0,
             settings_tab: 0,
+            search_cache: false,
             settings_rev: String::new(),
             settings_rev_checked: 0.0,
             scanned_dirs: String::new(),
@@ -945,9 +948,19 @@ impl App {
     fn research(&mut self) {
         self.yt_rx = None; // a search still running is for the old text
         self.yt_note.clear();
-        self.results = library::search(&self.db, &self.query, self.mode, 500);
+        self.results = library::search_ranked(&self.db, &self.query, self.mode, 500, &self.prefs.search_order);
         self.sel = 0;
         self.pre_key = 0;
+    }
+
+    /// The search settings changed: list again, and leave YouTube when it was turned off.
+    fn refresh_search(&mut self) {
+        if !self.prefs.yt_enabled && self.mode == Mode::YouTube {
+            self.mode = Mode::All;
+        }
+        if self.mode != Mode::YouTube {
+            self.research();
+        }
     }
 
     /// Look for the typed text on YouTube. Only on Enter: a search takes a few seconds, too long for every key press.
@@ -965,6 +978,10 @@ impl App {
 
     /// Shift+Tab: straight between the library and YouTube, keeping the text typed so far.
     fn toggle_youtube(&mut self, now: f64) {
+        if !self.prefs.yt_enabled {
+            self.toast(now, t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา"));
+            return;
+        }
         if self.overlay != Overlay::Search {
             self.query.clear();
             self.overlay = Overlay::Search;
@@ -987,7 +1004,7 @@ impl App {
         let Ok(r) = rx.try_recv() else { return };
         self.yt_rx = None;
         match r {
-            Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › ช่อง YouTube").into(),
+            Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › การค้นหา").into(),
             Ok(songs) => self.results = songs,
             Err(e) => self.yt_note = e,
         }
@@ -1293,6 +1310,9 @@ impl App {
             (Key::Tab, _) if m.shift => self.toggle_youtube(now),
             (Key::Tab, Overlay::Search) => {
                 self.mode = self.mode.next();
+                if self.mode == Mode::YouTube && !self.prefs.yt_enabled {
+                    self.mode = Mode::All;
+                }
                 self.research();
             }
             (Key::Backspace, Overlay::Search) => {
@@ -1300,7 +1320,7 @@ impl App {
                 self.research();
             }
             (Key::Enter, Overlay::Search) if self.results.is_empty() && !self.query.trim().is_empty() => {
-                if self.yt_rx.is_none() {
+                if self.yt_rx.is_none() && self.prefs.yt_enabled {
                     self.search_youtube();
                 }
             }
@@ -2156,7 +2176,7 @@ impl App {
                     painter.text(p + Vec2::new(0.0, 94.0), Align2::LEFT_TOP,
                         if s.kind == "YOUTUBE" { byline(s, self.pre_key) } else { format!("{}   ·   {}", byline(s, self.pre_key), s.kind) },
                         FontId::proportional(20.0), Color32::from_gray(200));
-                } else if self.mode == Mode::YouTube || !self.query.trim().is_empty() {
+                } else if self.mode == Mode::YouTube || (self.prefs.yt_enabled && !self.query.trim().is_empty()) {
                     let note = match self.yt_note.as_str() {
                         _ if self.yt_rx.is_some() => t("กำลังค้นใน YouTube…"),
                         "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter"),
@@ -2171,6 +2191,7 @@ impl App {
                 painter.text(r.left_bottom() + Vec2::new(24.0, -14.0), Align2::LEFT_BOTTOM,
                     if self.mode == Mode::YouTube && self.results.is_empty() { t("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
                     else if self.mode == Mode::YouTube { t("←/→ เลือก   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
+                    else if !self.prefs.yt_enabled { t("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }
                     else { t("←/→ เลือก   Tab โหมดค้นหา   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
             }
             Overlay::Playlist | Overlay::Medley(..) => {

@@ -16,7 +16,10 @@ pub(super) struct Job {
 
 /// The "save to the library" dialog.
 pub(super) struct Save {
+    /// Its code may be a template (`YT######`).
     song: Song,
+    /// The code that template gives now; `None` if it cannot be used.
+    next: Option<String>,
     root: String,
     /// The title on YouTube; `song` has names guessed from it.
     clip: String,
@@ -32,6 +35,15 @@ pub(super) struct Finder {
     recent: bool,
     rx: Option<std::sync::mpsc::Receiver<Result<Vec<Song>, String>>>,
     note: String,
+}
+
+/// The code a song gets: its own, or the next one of its template.
+fn code_of(db: &rusqlite::Connection, song: &Song, root: &str) -> Option<String> {
+    if !song.code.contains('#') {
+        return Some(song.code.clone());
+    }
+    let mut s = song.clone();
+    library::fill_codes(db, &song.code, std::iter::once(&mut s), &Place::Copy(root.into()), &Default::default()).then_some(s.code)
 }
 
 fn gb(bytes: u64) -> String {
@@ -97,7 +109,7 @@ impl App {
         kept.unwrap_or_else(|| song.path.clone())
     }
 
-    /// Settings › YouTube cache. The list is not part of the settings draft: what is removed is gone.
+    /// The cache part of Settings › Search. The list is not part of the settings draft: what is removed is gone.
     pub(super) fn page_cache(&mut self, ui: &mut egui::Ui) {
         let kept = ytcache::list(&self.db);
         ui.checkbox(&mut self.prefs.yt_cache, t("เก็บเพลงจาก YouTube ไว้ในเครื่อง"));
@@ -157,7 +169,9 @@ impl App {
             Some(f) => (f.to_string_lossy().into_owned(), None),
             None => ("youtube.mkv".into(), Some((video.path.clone(), id.to_string()))), // only its extension counts
         };
-        self.cache_save = Some(Save { song: Song { kind: "VIDEO".into(), title, artist, path, ..Default::default() }, root, clip: video.title.clone(), url });
+        let song = Song { kind: "VIDEO".into(), code: "YT#####".into(), title, artist, path, ..Default::default() };
+        let next = code_of(&self.db, &song, &root);
+        self.cache_save = Some(Save { song, next, root, clip: video.title.clone(), url });
     }
 
     pub(super) fn open_finder(&mut self) {
@@ -260,7 +274,7 @@ impl App {
     /// A video becomes a song of the library: its code, names, and a file in a song folder.
     fn cache_save_dialog(&mut self, ctx: &egui::Context) {
         let roots: Vec<String> = self.dirs_vec().into_iter().filter(|d| Path::new(d).is_dir()).collect();
-        let Some(Save { song, root, clip, url }) = &mut self.cache_save else { return };
+        let Some(Save { song, next, root, clip, url }) = &mut self.cache_save else { return };
         let back = self.finder.is_some();
         let (mut go, mut cancel) = (false, false);
         let r = manage::add_modal("cache-save").show(ctx, |ui| {
@@ -271,12 +285,13 @@ impl App {
             ui.add(egui::Label::new(RichText::new(clip.as_str()).color(theme::GOLD)).truncate()).on_hover_text(clip.as_str());
             ui.add_space(6.0);
             let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-            let mut enter = false;
+            let (mut enter, mut changed) = (false, false);
             egui::Grid::new("cache-save").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 ui.label(t("รหัสเพลง"));
                 let code = ui.add(egui::TextEdit::singleline(&mut song.code).layouter(&mut layout).desired_width(180.0));
                 enter = code.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if ui.memory(|m| m.focused().is_none()) && song.code.is_empty() {
+                changed |= code.changed();
+                if ui.memory(|m| m.focused().is_none()) && (song.code.is_empty() || song.code.contains('#')) {
                     code.request_focus();
                 }
                 ui.end_row();
@@ -294,14 +309,20 @@ impl App {
                     ui.label(t("โฟลเดอร์เพลง"));
                     egui::ComboBox::from_id_salt("cache-root").width(360.0).truncate().selected_text(root.as_str()).show_ui(ui, |ui| {
                         for r in &roots {
-                            ui.selectable_value(root, r.clone(), r);
+                            changed |= ui.selectable_value(root, r.clone(), r).changed();
                         }
                     });
                     ui.end_row();
                 }
             });
+            if changed {
+                *next = code_of(&self.db, song, root); // reads the library: not on every frame
+            }
+            let template = song.code.contains('#');
             let problem = if roots.is_empty() {
                 Some(t("ยังไม่มีโฟลเดอร์เพลง เพิ่มได้ที่ F12 › คลังเพลง").to_string())
+            } else if template {
+                next.is_none().then(|| t("รูปแบบรหัสต้องมี # ติดกันชุดเดียว ไม่เกิน 9 ตัว เช่น YT######").to_string())
             } else {
                 library::code_problem(&self.db, song, &Place::Copy(root.as_str().into())).map(|p| match p {
                     CodeProblem::Invalid if song.code.is_empty() => t("ใส่รหัสเพลงที่จะใช้ค้นหา").to_string(),
@@ -311,7 +332,10 @@ impl App {
                 })
             };
             let color = if song.code.is_empty() && !roots.is_empty() { theme::MUTED } else { theme::DANGER };
-            ui.label(RichText::new(problem.as_deref().unwrap_or(" ")).color(color));
+            match (&problem, &*next) {
+                (None, Some(code)) if template => ui.label(RichText::new(format!("{}: {code}", t("จะได้รหัส"))).color(theme::OK)),
+                _ => ui.label(RichText::new(problem.as_deref().unwrap_or(" ")).color(color)),
+            };
             ui.add_space(6.0);
             let ready = problem.is_none() && !song.title.trim().is_empty();
             ui.horizontal(|ui| {
@@ -321,6 +345,10 @@ impl App {
         });
         if go && let Some(Save { mut song, root, url, .. }) = self.cache_save.take() {
             self.finder = None;
+            if song.code.contains('#') {
+                let Some(code) = code_of(&self.db, &song, &root) else { return };
+                song.code = code;
+            }
             song.title = song.title.trim().into();
             song.artist = song.artist.trim().into();
             self.add_video(song, root.into(), url);

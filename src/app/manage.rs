@@ -236,6 +236,9 @@ enum Act {
     PlayFrom(u32),
 }
 
+/// The code template last used for picked files, in the settings table.
+const TEMPLATE_KEY: &str = "code_template";
+
 /// Songs picked to be added, to be given free codes and a place.
 struct AddAsk {
     songs: Vec<AddRow>,
@@ -243,6 +246,8 @@ struct AddAsk {
     refused: Vec<String>,
     /// The library folder to bring them into (`None`: they stay where they are).
     root: Option<String>,
+    /// Codes to give the songs, such as `YT######`.
+    template: String,
     /// Move them there instead of copying.
     moving: bool,
     /// Codes were changed or songs taken out: closing asks first.
@@ -267,7 +272,7 @@ impl AddRow {
 
 impl AddAsk {
     fn new(songs: Vec<Song>, refused: Vec<String>, db: &rusqlite::Connection) -> Self {
-        let mut ask = AddAsk { songs: songs.into_iter().map(|song| AddRow { song, clash: None, twice: false }).collect(), refused, root: None, moving: false, edited: false, leaving: false };
+        let mut ask = AddAsk { songs: songs.into_iter().map(|song| AddRow { song, clash: None, twice: false }).collect(), refused, root: None, template: library::get_setting(db, TEMPLATE_KEY), moving: false, edited: false, leaving: false };
         ask.check_all(db);
         ask
     }
@@ -310,6 +315,19 @@ impl AddAsk {
             CodeProblem::Used(title) => format!("{}: {title}", t("ซ้ำกับเพลงในคลัง")),
             CodeProblem::FileExists => t("มีไฟล์ชื่อนี้ในคลังแล้ว").to_string(),
         });
+    }
+
+    /// Give every song a code from the template, or only those with a problem. False if it cannot be used.
+    fn fill(&mut self, db: &rusqlite::Connection, all: bool) -> bool {
+        let place = self.place();
+        let (fill, keep): (Vec<_>, Vec<_>) = self.songs.iter_mut().partition(|r| all || r.problem().is_some());
+        let avoid = keep.iter().map(|r| r.song.code.to_lowercase()).collect();
+        let ok = library::fill_codes(db, &self.template, fill.into_iter().map(|r| &mut r.song), &place, &avoid);
+        if ok {
+            self.edited = true;
+            self.check_all(db);
+        }
+        ok
     }
 
     fn check_twice(&mut self) {
@@ -581,7 +599,7 @@ impl App {
     fn add_ask_ui(&mut self, ctx: &egui::Context) {
         let roots: Vec<String> = self.dirs_vec().into_iter().filter(|d| Path::new(d).is_dir()).collect();
         let Some(ask) = self.manage.as_mut().and_then(|m| m.add.as_mut()) else { return };
-        let (mut go, mut cancel, mut drop, mut moved, mut typed, mut remove) = (false, false, false, false, None, None);
+        let (mut go, mut cancel, mut drop, mut moved, mut typed, mut remove, mut fill) = (false, false, false, false, None, None, None);
         let wrong = ask.songs.iter().filter(|r| r.problem().is_some()).count();
         let room = ctx.content_rect().size();
         add_modal("add-songs").show(ctx, |ui| {
@@ -620,10 +638,22 @@ impl App {
                     None => theme::help(ui, t("ถ้าย้ายหรือลบไฟล์ เพลงจะเล่นไม่ได้")),
                 }
                 ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(t("รูปแบบรหัส"));
+                    ui.add(egui::TextEdit::singleline(&mut ask.template).hint_text("YT######").desired_width(130.0));
+                    let ready = !ask.template.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new(t("ใส่รหัสให้ทุกเพลง"))).clicked() {
+                        fill = Some(true);
+                    }
+                    if ui.add_enabled(ready && wrong > 0, egui::Button::new(t("เฉพาะเพลงที่รหัสมีปัญหา"))).clicked() {
+                        fill = Some(false);
+                    }
+                });
+                theme::help(ui, t("# คือเลขที่ระบบใส่ให้ เริ่มจาก 1 และข้ามรหัสที่มีแล้ว เช่น YT###### ได้ YT000001"));
                 if wrong > 0 {
                     ui.label(RichText::new(format!("{} {} {}", t("แก้รหัสเพลง เอาออก หรือข้าม:"), super::settings::thousands(wrong), t("เพลง"))).color(theme::GOLD));
                 }
-                egui::ScrollArea::vertical().id_salt("add-list").max_height((room.y - 480.0).clamp(100.0, 300.0)).auto_shrink([false, true]).show_rows(ui, 46.0, ask.songs.len(), |ui, range| {
+                egui::ScrollArea::vertical().id_salt("add-list").max_height((room.y - 550.0).clamp(100.0, 300.0)).auto_shrink([false, true]).show_rows(ui, 46.0, ask.songs.len(), |ui, range| {
                     for i in range {
                         let row = &mut ask.songs[i];
                         let problem = row.problem().map(str::to_string);
@@ -687,6 +717,14 @@ impl App {
             ask.edited = true;
             ask.check_twice();
         }
+        let mut bad_template = false;
+        if let Some(all) = fill {
+            if ask.fill(&self.db, all) {
+                library::set_setting(&self.db, TEMPLATE_KEY, ask.template.trim());
+            } else {
+                bad_template = true;
+            }
+        }
         go &= !moved && typed.is_none(); // what was just changed is shown before it is added
         if go && let Some(ask) = self.manage.as_mut().and_then(|m| m.add.take()) {
             let place = ask.place();
@@ -697,6 +735,10 @@ impl App {
             m.add = None;
         } else if cancel {
             self.cancel_add();
+        }
+        if bad_template {
+            let now = ctx.input(|i| i.time);
+            self.toast(now, t("รูปแบบรหัสต้องมี # ติดกันชุดเดียว ไม่เกิน 9 ตัว เช่น YT######"));
         }
     }
 
@@ -806,7 +848,7 @@ impl App {
         let Some(m) = &mut self.manage else { return };
         let mut act = None;
         let (mut open, mut refresh, mut delete, mut save, mut add, mut online) = (true, false, false, false, false, false);
-        let scanning = self.scan.is_some();
+        let (scanning, yt) = (self.scan.is_some(), self.prefs.yt_enabled);
         let adding = self.adding.as_ref();
         let room = ctx.content_rect();
         egui::Window::new(t("จัดการรายการเพลง"))
@@ -834,9 +876,9 @@ impl App {
                         .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
                     online = ui
-                        .add_enabled(!scanning && adding.is_none(), egui::Button::new(t("เพิ่มจาก YouTube…")))
+                        .add_enabled(yt && !scanning && adding.is_none(), egui::Button::new(t("เพิ่มจาก YouTube…")))
                         .on_hover_text(t("ค้นหาคลิปแล้วเก็บเป็นเพลงในคลัง ถ้ามีในแคชจะใช้ไฟล์นั้น ไม่ต้องโหลดใหม่"))
-                        .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
+                        .on_disabled_hover_text(if !yt { t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา") } else if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
                     if let Some(a) = adding {
                         ui.spinner();
@@ -977,6 +1019,13 @@ mod tests {
         ask.songs[0].song.code = "3".into();
         ask.check(&db, 0);
         assert_eq!(ask.songs.iter().filter(|r| r.problem().is_some()).count(), 1);
+        // only the song with a problem gets a code, and none that another row has
+        (ask.template, ask.songs[1].song.code) = ("##".into(), "01".into());
+        assert!(ask.fill(&db, false));
+        assert!(ask.songs.iter().all(|r| r.problem().is_none()));
+        assert_eq!(ask.songs.iter().filter(|r| r.song.code == "01").count(), 1);
+        assert!(ask.fill(&db, true));
+        assert_eq!(ask.songs.iter().map(|r| r.song.code.as_str()).collect::<Vec<_>>(), ["01", "02", "03", "04"]);
         // the button says what will happen to the files
         (ask.root, ask.moving) = (Some("/lib".into()), true);
         // (in either language: another test switches it)

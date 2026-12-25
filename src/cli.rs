@@ -20,6 +20,8 @@ const KEYS: &[(&str, &str)] = &[
     ("auto_next", "1/0: play the next queued song automatically"),
     ("keep_played", "1/0: keep played songs in the queue"),
     ("overlay_secs", "seconds before the search box and queue hide, 2-30"),
+    ("search_order", "song types listed first in search results, best first: VIDEO,MP3,MIDI or part of it (\"\" = by code only)"),
+    ("yt_enabled", "1/0: search karaoke on YouTube"),
     ("medley_bpm", "medley tempo, 40-240"),
     ("rhythm_on", "1/0: play a drum rhythm instead of the songs' own drums"),
     ("rhythm", "which rhythm, as its position in `rhythms`, from 0"),
