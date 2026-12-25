@@ -18,19 +18,9 @@ irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/ins
 
 script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
 
-ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video ถ้าติดตั้งไว้) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ปิดการตรวจสอบได้ใน F12 หรือจะรัน script ซ้ำเพื่ออัปเดตเองก็ได้
+ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ปิดการตรวจสอบได้ใน F12 หรือจะรัน script ซ้ำเพื่ออัปเดตเองก็ได้
 
-ติดตั้ง **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) เพิ่ม ต้องมี ffmpeg:
-
-```sh
-# Linux (glibc 2.38 ขึ้นไป เช่น Ubuntu 24.04)
-curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash -s -- --tools
-```
-
-```powershell
-# Windows
-$env:UK_TOOLS=1; irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
-```
+ได้ครบทั้งตัวเล่น **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) สองตัวหลังต้องมี ffmpeg และบน Linux ต้องเป็น glibc 2.38 ขึ้นไป (เช่น Ubuntu 24.04) ถ้าระบบเก่ากว่านั้นจะติดตั้งเฉพาะตัวเล่น
 
 โมเดล AI ของ Utils ไม่ได้อยู่ใน release โปรแกรมจะถามก่อนแล้วโหลดตอนใช้ครั้งแรก
 
@@ -169,7 +159,7 @@ cargo run --release -- song.emk a.kar    # เปิดเล่นไฟล์�
 ## Build
 
 - **Windows**: `cargo build --release` (ใช้ toolchain MSVC) หรือโหลด artifact จาก GitHub Actions
-- **Release**: push tag `vX.Y.Z` แล้ว CI จะแนบ `ultra-karaoke-linux-x86_64.tar.gz` และ `ultra-karaoke-windows-x86_64.zip` (โปรแกรม + icon + ไฟล์เมนู) ไว้ใน GitHub Releases ซึ่ง script ติดตั้งและเมนู "ตรวจสอบอัปเดต" ใช้
+- **Release**: push tag `vX.Y.Z` แล้ว CI จะแนบ `ultra-karaoke-linux-x86_64.tar.gz` และ `ultra-karaoke-windows-x86_64.zip` (ตัวเล่น + Utils + Video + icon + ไฟล์เมนู) ไว้ใน GitHub Releases ซึ่ง script ติดตั้งและเมนู "ตรวจสอบอัปเดต" ใช้
 - **Linux**: ต้องมี `libasound2-dev` และฟอนต์ภาษาไทย (เช่น `fonts-thai-tlwg` หรือ `fonts-noto-core`)
 
 ## รูปแบบไฟล์ EMK

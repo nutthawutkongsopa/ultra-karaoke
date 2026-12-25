@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Ultra Karaoke installer (Linux x86_64):
 #   curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
-# Installs the latest release for the current user (no sudo) into ~/.local and starts it.
-# Add `-s -- --tools` after `bash` to also install Utils and Video (needs glibc 2.38+ and ffmpeg).
+# Installs the latest release (player, Utils and Video) for the current user (no sudo) into ~/.local
+# and starts the player. Utils and Video need glibc 2.38+ and are left out on older systems.
 set -euo pipefail
 
 REPO="nutthawutkongsopa/ultra-karaoke"
 BIN_DIR="$HOME/.local/bin"
 BIN="$BIN_DIR/ultra-karaoke"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
-ICON="$DATA/icons/hicolor/scalable/apps/ultra-karaoke.svg"
 
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mnote:\033[0m %s\n' "$*"; }
@@ -33,12 +32,23 @@ if pgrep -x ultra-karaoke >/dev/null; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x ultra-karaoke >/dev/null || break; sleep 0.5; done
 fi
 
-say "Installing to $BIN"
-install -Dm755 "$tmp/ultra-karaoke" "$BIN"
-install -Dm644 "$tmp/ultra-karaoke.svg" "$ICON"
-# Absolute icon path: some icon themes resolve a name by dropping its suffix and show a stranger's icon.
-sed -e "s|@BIN@|$BIN|" -e "s|^Icon=.*|Icon=$ICON|" "$tmp/ultra-karaoke.desktop" > "$tmp/ultra-karaoke.desktop.out"
-install -Dm644 "$tmp/ultra-karaoke.desktop.out" "$DATA/applications/ultra-karaoke.desktop"
+apps=(ultra-karaoke)
+glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+if [ "$(printf '2.38\n%s\n' "$glibc" | sort -V | head -n1)" = 2.38 ]; then
+    apps+=(ultra-karaoke-utils ultra-karaoke-video)
+else
+    warn "Utils and Video need glibc 2.38 or newer (this system has ${glibc:-another libc}): installing only the player"
+fi
+
+say "Installing to $BIN_DIR"
+for app in "${apps[@]}"; do
+    icon="$DATA/icons/hicolor/scalable/apps/$app.svg"
+    install -Dm755 "$tmp/$app" "$BIN_DIR/$app"
+    install -Dm644 "$tmp/$app.svg" "$icon"
+    # Absolute icon path: some icon themes resolve a name by dropping its suffix and show a stranger's icon.
+    sed -e "s|@BIN@|$BIN_DIR/$app|" -e "s|^Icon=.*|Icon=$icon|" "$tmp/$app.desktop" > "$tmp/$app.desktop.out"
+    install -Dm644 "$tmp/$app.desktop.out" "$DATA/applications/$app.desktop"
+done
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$DATA/applications" || true
 # KDE matches windows to apps through its own cache; without this the taskbar shows a guessed icon.
 for k in kbuildsycoca6 kbuildsycoca5; do command -v "$k" >/dev/null && { "$k" >/dev/null 2>&1 || true; break; }; done
@@ -51,23 +61,7 @@ if command -v fc-list >/dev/null && [ -z "$(fc-list :lang=th family 2>/dev/null 
     warn "no Thai font found: install one (e.g. sudo apt install fonts-noto-core or fonts-thai-tlwg) for Thai lyrics"
 fi
 
-if [ "${1:-}" = --tools ]; then
-    glibc="$(getconf GNU_LIBC_VERSION | awk '{print $2}')"
-    [ "$(printf '2.38\n%s\n' "$glibc" | sort -V | head -n1)" = 2.38 ] || die "Utils and Video need glibc 2.38 or newer (this system has $glibc); the player is installed"
-    say "Downloading Utils and Video"
-    curl -fSL --progress-bar "https://github.com/$REPO/releases/latest/download/ultra-karaoke-tools-linux-x86_64.tar.gz" -o "$tmp/tools.tar.gz"
-    tar -xzf "$tmp/tools.tar.gz" -C "$tmp"
-    for app in ultra-karaoke-utils ultra-karaoke-video; do
-        icon="$DATA/icons/hicolor/scalable/apps/$app.svg"
-        install -Dm755 "$tmp/$app" "$BIN_DIR/$app"
-        install -Dm644 "$tmp/$app.svg" "$icon"
-        sed -e "s|@BIN@|$BIN_DIR/$app|" -e "s|^Icon=.*|Icon=$icon|" "$tmp/$app.desktop" > "$tmp/$app.desktop.out"
-        install -Dm644 "$tmp/$app.desktop.out" "$DATA/applications/$app.desktop"
-    done
-    command -v update-desktop-database >/dev/null && update-desktop-database -q "$DATA/applications" || true
-    for k in kbuildsycoca6 kbuildsycoca5; do command -v "$k" >/dev/null && { "$k" >/dev/null 2>&1 || true; break; }; done
-    command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils and Video need it (e.g. sudo apt install ffmpeg)"
-fi
+command -v ffmpeg >/dev/null || warn "ffmpeg not found: Utils and Video need it (e.g. sudo apt install ffmpeg)"
 
 say "Starting Ultra Karaoke"
 setsid "$BIN" >/dev/null 2>&1 < /dev/null &

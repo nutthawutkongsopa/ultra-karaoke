@@ -32,21 +32,9 @@ jobs:
         with:
           name: ultra-karaoke-${{ runner.os }}
           path: target/release/${{ matrix.bin }}
-      # release assets: the names install.sh / install.ps1 download
-      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
-        run: |
-          mkdir dist
-          cp target/release/ultra-karaoke packaging/linux/ultra-karaoke.svg packaging/linux/ultra-karaoke.desktop dist/
-          tar -czf ultra-karaoke-linux-x86_64.tar.gz -C dist .
-      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
-        run: Compress-Archive -Path target/release/ultra-karaoke.exe, packaging/windows/ultra-karaoke.ico -DestinationPath ultra-karaoke-windows-x86_64.zip
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ultra-karaoke-*-x86_64.*
 
-  # Utils and Video go in their own archive: the ONNX Runtime in Utils needs glibc 2.38,
-  # newer than what the player is built against.
+  # Built apart from the player: the ONNX Runtime in Utils needs glibc 2.38, newer than what the
+  # player is built against.
   tools:
     strategy:
       fail-fast: false
@@ -60,19 +48,32 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-thai-tlwg libmpv2 ffmpeg
       - run: cargo test -p ultra-karaoke-utils -p ultra-karaoke-video
       - run: cargo build --release -p ultra-karaoke-utils -p ultra-karaoke-video
-      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
-        run: |
-          mkdir dist
-          cp target/release/ultra-karaoke-utils target/release/ultra-karaoke-video dist/
-          cp packaging/linux/ultra-karaoke-{utils,video}.{svg,desktop} dist/
-          tar -czf ultra-karaoke-tools-linux-x86_64.tar.gz -C dist .
-      - if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
-        run: |
-          mkdir dist
-          Copy-Item target/release/ultra-karaoke-utils.exe, target/release/ultra-karaoke-video.exe, packaging/windows/ultra-karaoke-utils.ico, packaging/windows/ultra-karaoke-video.ico dist/
-          Copy-Item target/release/*.dll dist/ -ErrorAction SilentlyContinue
-          Compress-Archive -Path dist/* -DestinationPath ultra-karaoke-tools-windows-x86_64.zip
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: ultra-karaoke-tools-*-x86_64.*
+          name: ultra-karaoke-tools-${{ runner.os }}
+          path: |
+            target/release/ultra-karaoke-utils${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/release/ultra-karaoke-video${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/release/*.dll
+
+  # One archive per system with all three programs, published once everything has built.
+  # install.sh, install.ps1 and src/update.rs download them by these names.
+  release:
+    needs: [build, tools]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: |
+          mkdir linux windows
+          install -m755 artifacts/ultra-karaoke-Linux/* artifacts/ultra-karaoke-tools-Linux/* linux/ # artifacts lose the exec bit
+          cp packaging/linux/* linux/
+          tar -czf ultra-karaoke-linux-x86_64.tar.gz -C linux .
+          cp artifacts/ultra-karaoke-Windows/* artifacts/ultra-karaoke-tools-Windows/* packaging/windows/* windows/
+          zip -j ultra-karaoke-windows-x86_64.zip windows/*
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ultra-karaoke-*-x86_64.*

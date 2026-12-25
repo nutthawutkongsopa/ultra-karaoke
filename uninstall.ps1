@@ -31,7 +31,7 @@ if ($installed) {
     }
 }
 
-# Utils and Video, when installed: close them so their files are free.
+# Utils and Video: close them so their files are free.
 $tools = Get-Process ultra-karaoke-utils, ultra-karaoke-video -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir\*" }
 if ($tools) { Step 'Closing Utils and Video' { $tools | Stop-Process -Force; Start-Sleep -Milliseconds 500 } }
 foreach ($n in 'Ultra Karaoke Utils', 'Ultra Karaoke Video') {

@@ -26,8 +26,8 @@ pub struct Release {
     pub tag: String,
     /// Release page.
     pub url: String,
-    /// Archives to install: the player, plus Utils and Video when they are installed too.
-    archives: Vec<String>,
+    /// Download link of the archive with the player, Utils and Video.
+    archive: String,
 }
 
 fn exe_dir() -> Result<PathBuf, String> {
@@ -53,24 +53,19 @@ pub fn check() -> Result<Option<Release>, String> {
         })?;
     let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    let has_tools = exe_dir()?.join(EXE.replace("karaoke", "karaoke-utils")).exists();
-    parse_release(&v, has_tools)
+    parse_release(&v)
 }
 
-fn parse_release(v: &serde_json::Value, has_tools: bool) -> Result<Option<Release>, String> {
+fn parse_release(v: &serde_json::Value) -> Result<Option<Release>, String> {
     let tag = v["tag_name"].as_str().ok_or("no tag in release")?.to_string();
     if !newer(&tag, VERSION) {
         return Ok(None);
     }
     let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
-    let mut archives = Vec::new();
-    for app in ["ultra-karaoke", "ultra-karaoke-tools"].into_iter().take(1 + has_tools as usize) {
-        let name = format!("{app}-{}-{}.{ext}", std::env::consts::OS, std::env::consts::ARCH);
-        // CI attaches the archives one by one, so a fresh release can miss some for a few minutes
-        let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name.as_str());
-        archives.push(asset.and_then(|a| a["browser_download_url"].as_str()).ok_or(format!("{tag}: no {name} yet"))?.to_string());
-    }
-    Ok(Some(Release { url: v["html_url"].as_str().map_or_else(releases_page, str::to_string), tag, archives }))
+    let name = format!("ultra-karaoke-{}-{}.{ext}", std::env::consts::OS, std::env::consts::ARCH);
+    let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name.as_str());
+    let archive = asset.and_then(|a| a["browser_download_url"].as_str()).ok_or(format!("{tag}: no {name}"))?.to_string();
+    Ok(Some(Release { url: v["html_url"].as_str().map_or_else(releases_page, str::to_string), tag, archive }))
 }
 
 /// Download a release and put it in place of the running program (blocking).
@@ -100,16 +95,14 @@ fn fetch_and_swap(dir: &Path, work: &Path, rel: &Release) -> Result<(), String> 
     for d in [&new, &old] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    for url in &rel.archives {
-        let mut resp = ureq::get(url).header("User-Agent", "ultra-karaoke-update-check").call().map_err(|e| e.to_string())?;
-        let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
-        std::io::copy(&mut resp.body_mut().as_reader(), &mut file).map_err(|e| e.to_string())?;
-        drop(file);
-        // Windows 10+ ships bsdtar, which also reads zip
-        let ok = system_tool("tar").arg("-xf").arg(&archive).arg("-C").arg(&new).status().map_err(|e| format!("tar: {e}"))?;
-        if !ok.success() {
-            return Err(format!("tar: {ok}"));
-        }
+    let mut resp = ureq::get(&rel.archive).header("User-Agent", "ultra-karaoke-update-check").call().map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
+    std::io::copy(&mut resp.body_mut().as_reader(), &mut file).map_err(|e| e.to_string())?;
+    drop(file);
+    // Windows 10+ ships bsdtar, which also reads zip
+    let ok = system_tool("tar").arg("-xf").arg(&archive).arg("-C").arg(&new).status().map_err(|e| format!("tar: {e}"))?;
+    if !ok.success() {
+        return Err(format!("tar: {ok}"));
     }
     if !new.join(EXE).exists() {
         return Err(format!("no {EXE} in the download"));
@@ -126,7 +119,8 @@ fn swap_in(new: &Path, old: &Path, dir: &Path) -> std::io::Result<()> {
         for f in std::fs::read_dir(new)? {
             let name = f?.file_name();
             let dest = dir.join(&name);
-            // on Linux the archive also has menu files, which install.sh puts elsewhere
+            // on Linux only update what install.sh put here: it keeps menu files elsewhere, and leaves out
+            // Utils and Video when the system is too old for them
             if !(cfg!(windows) || name == EXE || dest.exists()) {
                 continue;
             }
@@ -185,12 +179,12 @@ mod tests {
     }
 
     #[test]
-    fn release_needs_every_archive() {
-        let name = |app: &str| format!("{app}-{}-{}.{}", std::env::consts::OS, std::env::consts::ARCH, if cfg!(windows) { "zip" } else { "tar.gz" });
-        let v = |tag: &str| serde_json::json!({"tag_name": tag, "assets": [{"name": name("ultra-karaoke"), "browser_download_url": "u"}]});
-        assert!(parse_release(&v("v0.0.1"), false).unwrap().is_none());
-        assert_eq!(parse_release(&v("v999.0.0"), false).unwrap().unwrap().archives, ["u"]);
-        assert!(parse_release(&v("v999.0.0"), true).is_err()); // tools archive not uploaded yet
+    fn release_needs_an_archive_for_this_system() {
+        let name = format!("ultra-karaoke-{}-{}.{}", std::env::consts::OS, std::env::consts::ARCH, if cfg!(windows) { "zip" } else { "tar.gz" });
+        let v = |tag: &str, name: &str| serde_json::json!({"tag_name": tag, "assets": [{"name": name, "browser_download_url": "u"}]});
+        assert!(parse_release(&v("v0.0.1", &name)).unwrap().is_none());
+        assert_eq!(parse_release(&v("v999.0.0", &name)).unwrap().unwrap().archive, "u");
+        assert!(parse_release(&v("v999.0.0", "other.zip")).is_err());
     }
 
     #[test]

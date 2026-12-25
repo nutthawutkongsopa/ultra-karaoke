@@ -1,7 +1,6 @@
 # Ultra Karaoke installer (Windows x64):
 #   irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
-# Set $env:UK_TOOLS=1 first to also install Utils and Video (needs ffmpeg on PATH).
-# Installs the latest release for the current user (no admin) and starts it.
+# Installs the latest release (player, Utils and Video) for the current user (no admin) and starts the player.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is much slower with the progress bar
 
@@ -19,7 +18,16 @@ try {
     $url = "https://github.com/$Repo/releases/latest/download/ultra-karaoke-windows-x86_64.zip"
     Say "Downloading $url"
     Invoke-WebRequest $url -OutFile "$tmp\ultra-karaoke.zip" -UseBasicParsing
-    Expand-Archive "$tmp\ultra-karaoke.zip" $tmp -Force
+    Expand-Archive "$tmp\ultra-karaoke.zip" "$tmp\new" -Force
+
+    # Utils and Video may hold unsaved work: ask them to close, never force them.
+    $tools = Get-Process ultra-karaoke-utils, ultra-karaoke-video -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir\*" }
+    if ($tools) {
+        Say 'Closing Utils and Video'
+        $tools | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+        for ($i = 0; $i -lt 20 -and ($tools | Get-Process -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+        if ($tools | Get-Process -ErrorAction SilentlyContinue) { throw 'Save your work and close Ultra Karaoke Utils and Video, then run this again.' }
+    }
 
     # A running copy holds the exe open: close it, then replace it.
     $running = Get-Process ultra-karaoke -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }
@@ -32,34 +40,26 @@ try {
 
     Say "Installing to $Dir"
     New-Item -ItemType Directory $Dir -Force | Out-Null
-    Copy-Item "$tmp\ultra-karaoke.exe", "$tmp\ultra-karaoke.ico" $Dir -Force
-    if ($env:UK_TOOLS) {
-        Say 'Downloading Utils and Video'
-        Invoke-WebRequest "https://github.com/$Repo/releases/latest/download/ultra-karaoke-tools-windows-x86_64.zip" -OutFile "$tmp\tools.zip" -UseBasicParsing
-        Expand-Archive "$tmp\tools.zip" $Dir -Force
-        foreach ($a in @(@('utils', 'Ultra Karaoke Utils'), @('video', 'Ultra Karaoke Video'))) {
-            $s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) "$($a[1]).lnk"))
-            $s.TargetPath = Join-Path $Dir "ultra-karaoke-$($a[0]).exe"
-            $s.WorkingDirectory = $Dir
-            $s.IconLocation = Join-Path $Dir "ultra-karaoke-$($a[0]).ico"
-            $s.Save()
-        }
-        if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning 'ffmpeg not found: Utils and Video need it (winget install ffmpeg)' }
-    }
+    Copy-Item "$tmp\new\*" $Dir -Force
+    if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning 'ffmpeg not found: Utils and Video need it (winget install ffmpeg)' }
     # The uninstaller lives next to the program, so Settings > Apps can run it.
     Invoke-WebRequest "https://raw.githubusercontent.com/$Repo/master/uninstall.ps1" -OutFile (Join-Path $Dir 'uninstall.ps1') -UseBasicParsing
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Start menu shortcut.
-$lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Ultra Karaoke.lnk'
-$sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-$sc.TargetPath = $Exe
-$sc.WorkingDirectory = $Dir
-$sc.IconLocation = (Join-Path $Dir 'ultra-karaoke.ico')
-$sc.Description = 'MIDI karaoke player (EMK, NCN, KAR)'
-$sc.Save()
+# Start menu shortcuts.
+foreach ($a in @(
+    @('ultra-karaoke', 'Ultra Karaoke', 'MIDI karaoke player (EMK, NCN, KAR)'),
+    @('ultra-karaoke-utils', 'Ultra Karaoke Utils', 'Remove vocals and time Thai lyrics'),
+    @('ultra-karaoke-video', 'Ultra Karaoke Video', 'Export songs as karaoke videos'))) {
+    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) "$($a[1]).lnk"))
+    $sc.TargetPath = Join-Path $Dir "$($a[0]).exe"
+    $sc.WorkingDirectory = $Dir
+    $sc.IconLocation = Join-Path $Dir "$($a[0]).ico"
+    $sc.Description = $a[2]
+    $sc.Save()
+}
 
 # `ultra-karaoke` from a terminal: add the folder to the user PATH once.
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not $userPath) { $userPath = '' }
