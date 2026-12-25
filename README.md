@@ -10,21 +10,29 @@
 curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
 ```
 
-**Windows** (x64, ไม่ต้องใช้สิทธิ์ admin) เปิด PowerShell แล้วรัน:
+script จะโหลด release ล่าสุด สร้างเมนูแอป แล้วเปิดโปรแกรมให้
+
+**Windows** (x64, Windows 10 ขึ้นไป): โหลด [ultra-karaoke-setup-x86_64.exe](https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe) แล้วเปิด ตัวติดตั้งจะถามว่าจะติดตั้งให้ทุกคนในเครื่อง (ต้องใช้สิทธิ์ admin) หรือเฉพาะคุณ ตัวติดตั้งยังไม่ได้เซ็นชื่อดิจิทัล ถ้า Windows ขึ้นคำเตือน ให้กด More info › Run anyway
+
+หรือติดตั้งเฉพาะคุณผ่าน PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
 ```
 
-script จะโหลด release ล่าสุด สร้างเมนูโปรแกรม (Linux: เมนูแอป, Windows: Start menu และ Settings › Apps) แล้วเปิดโปรแกรมให้ จากนั้นกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
+ถ้าไม่อยากติดตั้ง โหลด [ไฟล์ zip](https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip) ไปแตกแล้วเปิดใช้ได้เลย
 
-ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ปิดการตรวจสอบได้ใน F12 หรือจะรัน script ซ้ำเพื่ออัปเดตเองก็ได้
+ถ้าเคยติดตั้งด้วย PowerShell script รุ่นเก่า (ถึง 0.14.0) เลือกติดตั้งเฉพาะคุณเพื่อลงทับของเดิมได้เลย แต่ถ้าจะเปลี่ยนเป็นติดตั้งให้ทุกคน ให้ถอนของเดิมก่อน ไม่อย่างนั้นจะมีโปรแกรม 2 ชุด
+
+เปิดโปรแกรมแล้วกด F12 เพื่อใส่โฟลเดอร์เพลงและ SoundFont
+
+ทุกครั้งที่เปิด โปรแกรมจะตรวจสอบรุ่นใหม่และถามก่อนดาวน์โหลด เมื่อติดตั้งทับของเดิมแล้ว (รวม Utils กับ Video) จะถามว่าจะเปิดโปรแกรมใหม่เลยหรือไม่ ถ้าบน Windows ติดตั้งไว้ให้ทุกคน จะมีหน้าต่างขอสิทธิ์ admin ก่อนอัปเดต ปิดการตรวจสอบได้ใน F12 หรือจะรัน script หรือตัวติดตั้งรุ่นใหม่ซ้ำเพื่ออัปเดตเองก็ได้
 
 ได้ครบทั้งตัวเล่น **Utils** (ตัดเสียงร้อง / ปาดเนื้อ) และ **Video** (ส่งออกวิดีโอ) สองตัวหลังต้องมี ffmpeg และบน Linux ต้องเป็น glibc 2.38 ขึ้นไป (เช่น Ubuntu 24.04) ถ้าระบบเก่ากว่านั้นจะติดตั้งเฉพาะตัวเล่น
 
 โมเดล AI ของ Utils ไม่ได้อยู่ใน release โปรแกรมจะถามก่อนแล้วโหลดตอนใช้ครั้งแรก
 
-ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือ `-Purge` (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
+ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือตอบ "ใช่" เมื่อตัวถอนการติดตั้งถาม (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
 
 ## รองรับ
 

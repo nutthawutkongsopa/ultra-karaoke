@@ -26,8 +26,8 @@ pub struct Release {
     pub tag: String,
     /// Release page.
     pub url: String,
-    /// Download link of the archive with the player, Utils and Video.
-    archive: String,
+    /// Download link of the archive with the player, Utils and Video, or of the Windows setup (see `setup_mode`).
+    download: String,
 }
 
 fn exe_dir() -> Result<PathBuf, String> {
@@ -38,6 +38,26 @@ fn exe_dir() -> Result<PathBuf, String> {
 /// Work folder inside the program folder, so files move into place on the same disk.
 fn staging(dir: &Path) -> PathBuf {
     dir.join(".ultra-karaoke-update")
+}
+
+/// Which mode the Windows setup (packaging/setup.iss) must run in to update the copy in `dir`;
+/// `None` = unpacked from the zip, which is updated file by file.
+fn setup_mode(dir: &Path) -> Option<&'static str> {
+    if let Ok(ini) = std::fs::read_to_string(dir.join("setup.ini")) {
+        return Some(if ini.lines().any(|l| l.trim() == "mode=allusers") { "/ALLUSERS" } else { "/CURRENTUSER" });
+    }
+    // installed by install.ps1 up to 0.14.0: the setup takes that copy over
+    dir.join("uninstall.ps1").exists().then_some("/CURRENTUSER")
+}
+
+/// Name of the release file that updates the copy in `dir`.
+fn asset_name(dir: &Path) -> String {
+    let arch = std::env::consts::ARCH;
+    match cfg!(windows) {
+        true if setup_mode(dir).is_some() => format!("ultra-karaoke-setup-{arch}.exe"),
+        true => format!("ultra-karaoke-windows-{arch}.zip"),
+        false => format!("ultra-karaoke-{}-{arch}.tar.gz", std::env::consts::OS),
+    }
 }
 
 /// Ask GitHub for the latest release, `None` = up to date (blocking; run it off the UI thread).
@@ -53,33 +73,50 @@ pub fn check() -> Result<Option<Release>, String> {
         })?;
     let body = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    parse_release(&v)
+    parse_release(&v, &asset_name(&exe_dir()?))
 }
 
-fn parse_release(v: &serde_json::Value) -> Result<Option<Release>, String> {
+fn parse_release(v: &serde_json::Value, name: &str) -> Result<Option<Release>, String> {
     let tag = v["tag_name"].as_str().ok_or("no tag in release")?.to_string();
     if !newer(&tag, VERSION) {
         return Ok(None);
     }
-    let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
-    let name = format!("ultra-karaoke-{}-{}.{ext}", std::env::consts::OS, std::env::consts::ARCH);
-    let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name.as_str());
-    let archive = asset.and_then(|a| a["browser_download_url"].as_str()).ok_or(format!("{tag}: no {name}"))?.to_string();
-    Ok(Some(Release { url: v["html_url"].as_str().map_or_else(releases_page, str::to_string), tag, archive }))
+    let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name);
+    let download = asset.and_then(|a| a["browser_download_url"].as_str()).ok_or(format!("{tag}: no {name}"))?.to_string();
+    Ok(Some(Release { url: v["html_url"].as_str().map_or_else(releases_page, str::to_string), tag, download }))
 }
 
 /// Download a release and put it in place of the running program (blocking).
 /// Returns the program to start; the running copy is not affected.
 pub fn install(rel: &Release) -> Result<PathBuf, String> {
     let dir = exe_dir()?;
-    install_into(&dir, rel)?;
-    // install.ps1 puts the uninstaller next to the program: keep the version in Settings > Apps right
-    #[cfg(windows)]
-    if dir.join("uninstall.ps1").exists() {
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\UltraKaraoke";
-        let _ = system_tool("reg").args(["add", key, "/v", "DisplayVersion", "/d", rel.tag.trim_start_matches('v'), "/f"]).status();
+    match setup_mode(&dir).filter(|_| cfg!(windows)) {
+        Some(mode) => run_setup(&dir, mode, rel)?,
+        None => install_into(&dir, rel)?,
     }
     Ok(dir.join(EXE))
+}
+
+/// The setup moves the running programs aside, like `swap_in`. For all users Windows asks for permission first.
+fn run_setup(dir: &Path, mode: &str, rel: &Release) -> Result<(), String> {
+    let setup = std::env::temp_dir().join(format!("ultra-karaoke-setup-{}.exe", std::process::id()));
+    let r = download(&rel.download, &setup).and_then(|()| {
+        let mut dir_arg = std::ffi::OsString::from("/DIR=");
+        dir_arg.push(dir);
+        let mut c = std::process::Command::new(&setup);
+        c.args([mode, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).arg(dir_arg);
+        let s = c.status().map_err(|e| format!("setup: {e}"))?;
+        if s.success() { Ok(()) } else { Err(format!("setup: {s}")) }
+    });
+    let _ = std::fs::remove_file(&setup);
+    r
+}
+
+fn download(url: &str, to: &Path) -> Result<(), String> {
+    let mut resp = ureq::get(url).header("User-Agent", "ultra-karaoke-update-check").call().map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create(to).map_err(|e| e.to_string())?;
+    std::io::copy(&mut resp.body_mut().as_reader(), &mut file).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn install_into(dir: &Path, rel: &Release) -> Result<(), String> {
@@ -95,10 +132,7 @@ fn fetch_and_swap(dir: &Path, work: &Path, rel: &Release) -> Result<(), String> 
     for d in [&new, &old] {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut resp = ureq::get(&rel.archive).header("User-Agent", "ultra-karaoke-update-check").call().map_err(|e| e.to_string())?;
-    let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
-    std::io::copy(&mut resp.body_mut().as_reader(), &mut file).map_err(|e| e.to_string())?;
-    drop(file);
+    download(&rel.download, &archive)?;
     // Windows 10+ ships bsdtar, which also reads zip
     let ok = system_tool("tar").arg("-xf").arg(&archive).arg("-C").arg(&new).status().map_err(|e| format!("tar: {e}"))?;
     if !ok.success() {
@@ -180,11 +214,26 @@ mod tests {
 
     #[test]
     fn release_needs_an_archive_for_this_system() {
-        let name = format!("ultra-karaoke-{}-{}.{}", std::env::consts::OS, std::env::consts::ARCH, if cfg!(windows) { "zip" } else { "tar.gz" });
+        let name = asset_name(Path::new("no such folder"));
         let v = |tag: &str, name: &str| serde_json::json!({"tag_name": tag, "assets": [{"name": name, "browser_download_url": "u"}]});
-        assert!(parse_release(&v("v0.0.1", &name)).unwrap().is_none());
-        assert_eq!(parse_release(&v("v999.0.0", &name)).unwrap().unwrap().archive, "u");
-        assert!(parse_release(&v("v999.0.0", "other.zip")).is_err());
+        assert!(parse_release(&v("v0.0.1", &name), &name).unwrap().is_none());
+        assert_eq!(parse_release(&v("v999.0.0", &name), &name).unwrap().unwrap().download, "u");
+        assert!(parse_release(&v("v999.0.0", "other.zip"), &name).is_err());
+    }
+
+    #[test]
+    fn setup_mode_follows_how_it_was_installed() {
+        let dir = std::env::temp_dir().join(format!("uk-setup-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(setup_mode(&dir), None); // the zip
+        std::fs::write(dir.join("uninstall.ps1"), "").unwrap();
+        assert_eq!(setup_mode(&dir), Some("/CURRENTUSER"));
+        std::fs::write(dir.join("setup.ini"), "[setup]\r\nmode=allusers\r\n").unwrap();
+        assert_eq!(setup_mode(&dir), Some("/ALLUSERS"));
+        std::fs::write(dir.join("setup.ini"), "[setup]\r\nmode=currentuser\r\n").unwrap();
+        assert_eq!(setup_mode(&dir), Some("/CURRENTUSER"));
+        assert_eq!(asset_name(&dir).ends_with(".exe"), cfg!(windows));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

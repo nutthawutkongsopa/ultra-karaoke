@@ -56,10 +56,33 @@ jobs:
             target/release/ultra-karaoke-video${{ runner.os == 'Windows' && '.exe' || '' }}
             target/release/*.dll
 
-  # One archive per system with all three programs, published once everything has built.
+  # The Windows setup: the same files as the zip, for all users or only one.
+  installer:
+    needs: [build, tools]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ultra-karaoke-*Windows
+          merge-multiple: true
+          path: files
+      - shell: pwsh
+        run: |
+          Copy-Item packaging\windows\* files
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" "/DFiles=$PWD\files" "/O$PWD" packaging\setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          packaging\test-setup.ps1 "$PWD\ultra-karaoke-setup-x86_64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: ultra-karaoke-setup-x86_64.exe
+
+  # One archive per system with all three programs, plus the Windows setup, published once everything has built.
   # install.sh, install.ps1 and src/update.rs download them by these names.
   release:
-    needs: [build, tools]
+    needs: [build, tools, installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -74,6 +97,7 @@ jobs:
           tar -czf ultra-karaoke-linux-x86_64.tar.gz -C linux .
           cp artifacts/ultra-karaoke-Windows/* artifacts/ultra-karaoke-tools-Windows/* packaging/windows/* windows/
           zip -j ultra-karaoke-windows-x86_64.zip windows/*
+          mv artifacts/setup/ultra-karaoke-setup-x86_64.exe .
       - uses: softprops/action-gh-release@v2
         with:
           files: ultra-karaoke-*-x86_64.*
