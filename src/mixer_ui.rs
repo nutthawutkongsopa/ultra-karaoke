@@ -219,7 +219,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
     let sounds: Vec<(String, bool)> = (0..cfg.groups.len()).map(|g| patch_label(cfg, g)).collect();
     let mut strip = |ui: &mut egui::Ui, i: usize, g: &mut crate::engine::InstGroup, level: f32, fx_open: &mut Option<(bool, usize)>, vst: &mut VstUi| {
         let drum = g.drum;
-        let tip = group_tooltip(g);
+        let tip = format!("{}\n{}", g.name, group_tooltip(g));
         let icon = icons.get(ui.ctx(), &g.icon);
         let frame = egui::Frame::new()
             .fill(theme::NAVY_2)
@@ -229,7 +229,8 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
             .show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.set_width(74.0);
-                    ui.label(RichText::new(&g.name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT })).on_hover_text(&tip);
+                    let name = RichText::new(&g.name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT });
+                    ui.add(egui::Label::new(name).truncate().show_tooltip_when_elided(false)).on_hover_text(&tip); // the tip has the full name
                     if let Some(tex) = &icon {
                         ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(56.0))).on_hover_text(&tip);
                     } else if any_icon {
@@ -301,7 +302,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(74.0);
-                            ui.label(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT));
+                            ui.add(egui::Label::new(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT)).truncate());
                             if any_icon {
                                 ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                             }
@@ -463,20 +464,6 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
                 ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
                     .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
-                // tie the playing song to the active profile (songs not tied play with General)
-                if let Some(sp) = song_profile {
-                    ui.separator();
-                    if cfg.profile > 0 {
-                        let active = cfg.profiles[cfg.profile].name.clone();
-                        let mut tied = *sp == active;
-                        if ui.checkbox(&mut tied, t("ใช้โปรไฟล์นี้กับเพลงนี้ทุกครั้ง")).changed() {
-                            *sp = if tied { active } else { String::new() };
-                        }
-                    } else if !sp.is_empty() && ui.button(t("กลับไปใช้โปรไฟล์ทั่วไป")).clicked() {
-                        sp.clear();
-                        ui.close();
-                    }
-                }
                 ui.separator();
                 ui.label(t("เมื่อเปลี่ยนเพลง"));
                 ui.radio_value(&mut win.keep, false, t("เลือกโปรไฟล์ตามเพลง"));
@@ -489,6 +476,23 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                     ui.close();
                 }
             });
+            // tie the playing song to a profile (songs not tied play with General)
+            let (on, mut tied) = (song_profile.is_some(), song_profile.as_ref().map(|s| s.to_string()).unwrap_or_default());
+            let shown = if tied.is_empty() { profile_name(cfg, 0) } else { tied.clone() };
+            ui.add_enabled_ui(on, |ui| {
+                egui::ComboBox::from_id_salt("song-profile").width(150.0).wrap_mode(egui::TextWrapMode::Truncate).selected_text(if on { shown } else { "-".into() }).show_ui(ui, |ui| {
+                    for i in 0..cfg.profiles.len() {
+                        let name = if i == 0 { String::new() } else { cfg.profiles[i].name.clone() };
+                        if ui.selectable_value(&mut tied, name, profile_name(cfg, i)).clicked() {
+                            cfg.set_profile(i);
+                        }
+                    }
+                }).response.on_hover_text(if win.keep { t("จำไว้แล้ว แต่ยังไม่มีผล เพราะซินธ์มิกเซอร์ (F10) › ตัวเลือก ตั้งให้ค้างโปรไฟล์ปัจจุบันไว้") } else { t("เล่นเพลงนี้เมื่อไหร่ก็ใช้โปรไฟล์นี้") }).on_disabled_hover_text(t("เลือกได้เมื่อมีเพลง MIDI เล่นอยู่"));
+            });
+            if let Some(sp) = song_profile {
+                *sp = tied;
+            }
+            ui.label(t("โปรไฟล์ของเพลงนี้"));
         });
     });
 }

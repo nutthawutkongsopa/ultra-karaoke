@@ -92,49 +92,108 @@ pub fn file_name(p: &str) -> String {
     std::path::Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Text layout for every editable field. egui's shaper splits SARA AM (ำ) into two glyphs, while its
-/// cursor counts one glyph per char: drop the extra, zero-width one or typing lands off the cursor.
+/// Text layout for every editable field. egui's cursor counts one glyph per char, but its shaper may
+/// add zero-width ones: it splits SARA AM (ำ) in two, and puts a dotted circle under a lone Thai mark.
+/// Each Thai syllable gets a section of its own, so that its extra glyphs can be counted and dropped.
 pub fn layouter(font: FontId, multiline: bool) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> {
     move |ui, text, wrap| {
         let (text, color) = (text.as_str(), ui.visuals().text_color());
-        let job = if multiline {
+        let mut job = if multiline {
             egui::text::LayoutJob::simple(text.to_owned(), font.clone(), color, wrap)
         } else {
             egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), color)
         };
+        let parts = syllables(text);
+        if let [whole] = &job.sections[..] {
+            let format = whole.format.clone();
+            job.sections = parts.iter().map(|r| egui::text::LayoutSection::new(r.start.into()..r.end.into(), format.clone())).collect();
+        }
+        let (mut extra, mut at) = (Vec::new(), 0);
+        for r in parts {
+            let s = &text[r];
+            let chars = s.chars().filter(|c| *c != '\n').count();
+            let mut glyphs = chars;
+            if s.starts_with(mark) || s.contains(['\u{e33}', '\u{eb3}']) {
+                let alone = egui::text::LayoutJob::simple_singleline(s.to_owned(), font.clone(), color);
+                glyphs = ui.fonts_mut(|f| f.layout_job(alone)).rows.iter().map(|r| r.glyphs.len()).sum();
+                extra.push((at, glyphs, glyphs.saturating_sub(chars)));
+            }
+            at += glyphs;
+        }
         let mut galley = ui.fonts_mut(|f| f.layout_job(job));
-        fix_sara_am(&mut galley, text);
+        if extra.iter().any(|e| e.2 > 0) {
+            drop_extra_glyphs(&mut galley, extra);
+        }
         galley
     }
 }
 
-fn fix_sara_am(galley: &mut std::sync::Arc<egui::Galley>, text: &str) {
-    let chars: Vec<char> = text.chars().collect();
-    // char positions that got an extra glyph: just after the consonant carrying the ำ
-    let extra: std::collections::HashSet<usize> = (0..chars.len())
-        .filter(|&i| matches!(chars[i], '\u{e33}' | '\u{eb3}'))
-        .map(|i| {
-            let mut base = i;
-            while base > 0 && matches!(chars[base - 1], '\u{e48}'..='\u{e4b}' | '\u{ec8}'..='\u{ecb}') {
-                base -= 1;
-            }
-            if base > 0 && chars[base - 1] != '\n' { base } else { i }
-        })
-        .collect();
-    if extra.is_empty() {
-        return;
+/// A Thai or Lao vowel or tone mark that belongs to the letter before it.
+fn mark(c: char) -> bool {
+    matches!(c, '\u{e31}' | '\u{e33}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}' | '\u{eb1}' | '\u{eb3}'..='\u{ebc}' | '\u{ec8}'..='\u{ece}')
+}
+
+/// Byte ranges covering `text`: each Thai or Lao letter with its marks, and everything between them.
+fn syllables(text: &str) -> Vec<std::ops::Range<usize>> {
+    let thai = |c| matches!(c, '\u{e00}'..='\u{eff}');
+    let mut v: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut last = None;
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        match v.last_mut() {
+            Some(r) if last.is_some_and(|l| if thai(c) { mark(c) && thai(l) } else { !thai(l) }) => r.end = end,
+            _ => v.push(i..end),
+        }
+        last = Some(c);
     }
+    v
+}
+
+/// `extra`: (index of a syllable's first glyph, its glyphs, how many of them to drop), in order.
+fn drop_extra_glyphs(galley: &mut std::sync::Arc<egui::Galley>, extra: Vec<(usize, usize, usize)>) {
+    let mut extra = extra.into_iter().peekable();
     let mut at = 0;
     for placed in &mut std::sync::Arc::make_mut(galley).rows {
-        let newline = usize::from(placed.ends_with_newline);
-        let row = std::sync::Arc::make_mut(&mut placed.row);
-        let mut i = 0;
-        while i < row.glyphs.len() {
-            if extra.contains(&at) && i < row.glyphs.len() {
-                row.glyphs.remove(i);
+        std::sync::Arc::make_mut(&mut placed.row).glyphs.retain(|g| {
+            while extra.next_if(|(start, glyphs, _)| start + glyphs <= at).is_some() {}
+            let mut drop = false;
+            if let Some((start, _, n)) = extra.peek_mut() {
+                drop = *start <= at && *n > 0 && g.advance_width == 0.0;
+                *n -= usize::from(drop);
             }
-            (i, at) = (i + 1, at + 1);
-        }
-        at += newline;
+            at += 1;
+            !drop
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One glyph per char, and the cursor after each prefix stands where that prefix ends.
+    #[test]
+    fn cursor_follows_thai_text() {
+        let ctx = egui::Context::default();
+        crate::lyrics::ui_font(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // the font is there from the next frame on
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let lay = |s: &str, multiline| layouter(FontId::proportional(16.0), multiline)(ui, &s.to_string(), 120.0);
+            for s in ["", "ที่", "น้ำใจ", "หมอลำ", "DNAหมอลำ", "I survive หมอลำ (น้ำ) x", "่", "ี่ท", "a่ำb", "ำ", "กก่กำกำ", "Sax · ขลุ่ย"] {
+                let g = lay(s, false);
+                let row = &g.rows[0];
+                assert_eq!(row.glyphs.len(), s.chars().count(), "{s:?}");
+                for (i, (at, c)) in s.char_indices().enumerate() {
+                    if !matches!(c, '\u{e31}' | '\u{e33}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}') {
+                        let end = lay(&s[..at], false).rows[0].size.x;
+                        assert!((row.glyphs[i].pos.x - end).abs() < 1.5, "{s:?} at {i}: {} != {end}", row.glyphs[i].pos.x);
+                    }
+                }
+            }
+            let long = "DNA หมอลำ น้ำใจ\n\n่ำ ลำเพลิน ".repeat(8);
+            let glyphs: usize = lay(&long, true).rows.iter().map(|r| r.char_count_including_newline().0).sum();
+            assert_eq!(glyphs, long.chars().count());
+        });
+        out.textures_delta.clear();
     }
 }

@@ -70,8 +70,6 @@ struct Now {
     vocal_ch: u8,
     /// Where a MIDI song started: the cut's first tick in a medley, else 0.
     start: u32,
-    /// Mixer profile tied to this song ("" = default).
-    profile: String,
 }
 
 /// Something played while no song is.
@@ -621,8 +619,7 @@ impl App {
             let (a, b) = self.cut_of(&song, &l);
             (a * bar, b * bar)
         });
-        let profile = library::song_profile(&self.db, &song.path);
-        Ok((l.midi, Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0), profile }, cut))
+        Ok((l.midi, Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0) }, cut))
     }
 
     /// Switch to the song's own mixer profile, else the default one; synth_keep and a medley leave the current one.
@@ -696,7 +693,7 @@ impl App {
                         m.prefer(if self.vocal_off { self.vocal_side } else { Side::Both }, self.audio_track);
                         self.with_player(|p| p.stop());
                         self.media = Some(m);
-                        self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, start: 0, profile: String::new() });
+                        self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, start: 0 });
                         self.detail_until = f64::INFINITY;
                         return;
                     }
@@ -707,7 +704,7 @@ impl App {
             let title = song.title.clone();
             match self.prepare(song) {
                 Ok((midi, now, cut)) => {
-                    self.use_profile(&now.profile); // before load, so it seeks with it
+                    self.use_profile(&library::song_profile(&self.db, &now.song.path)); // before load, so it seeks with it
                     let mute = self.vocal_off.then_some(now.vocal_ch);
                     self.with_player(|p| {
                         p.melody_ch = now.vocal_ch;
@@ -948,6 +945,31 @@ impl App {
                     self.toast(t_now, format!("{} {k:+}", t("คีย์เพลง")));
                 }
             }
+        }
+    }
+
+    /// The song under the playlist cursor, played ones included.
+    fn sel_song(&self) -> Option<&Song> {
+        let h = self.hist_n();
+        if self.pl_sel < h { self.history.get(self.history.len() - h + self.pl_sel) } else { self.sel_queue().map(|i| &self.queue[i]) }
+    }
+
+    /// Tie the song under the playlist cursor to the previous / next mixer profile.
+    fn change_song_profile(&mut self, d: isize, t_now: f64) {
+        let Some(path) = self.sel_song().filter(|s| !library::is_media(s)).map(|s| s.path.clone()) else { return };
+        let profiles = &self.prefs.engine.profiles;
+        if profiles.len() < 2 {
+            return self.toast(t_now, t("ยังไม่มีโปรไฟล์อื่น เพิ่มได้ที่ ตั้งค่า (F12) › โปรไฟล์มิกเซอร์"));
+        }
+        let tied = library::song_profile(&self.db, &path);
+        let at = profiles.iter().skip(1).position(|p| p.name == tied).map_or(0, |i| i + 1);
+        let to = (at as isize + d).rem_euclid(profiles.len() as isize) as usize;
+        let name = if to == 0 { String::new() } else { profiles[to].name.clone() }; // 0 = General: not tied
+        library::set_song_profile(&self.db, &path, &name);
+        if self.prefs.synth_keep {
+            self.toast(t_now, t("จำไว้แล้ว แต่ยังไม่มีผล เพราะซินธ์มิกเซอร์ (F10) › ตัวเลือก ตั้งให้ค้างโปรไฟล์ปัจจุบันไว้"));
+        } else if self.now.as_ref().is_some_and(|n| n.song.path == path) {
+            self.use_profile(&name);
         }
     }
 
@@ -1204,6 +1226,7 @@ impl App {
             }
             (Key::ArrowUp, Overlay::Playlist) => self.pl_sel = self.pl_sel.saturating_sub(1),
             (Key::ArrowDown, Overlay::Playlist) => self.pl_sel = (self.pl_sel + 1).min(self.pl_total().saturating_sub(1)),
+            (Key::ArrowLeft | Key::ArrowRight, Overlay::Playlist) if !ctrl => self.change_song_profile(if key == Key::ArrowLeft { -1 } else { 1 }, now),
             (Key::Delete, Overlay::Playlist) => {
                 let h = self.hist_n();
                 if let Some(qi) = self.sel_queue() {
@@ -2033,7 +2056,7 @@ impl App {
                 let hist_n = self.hist_n();
                 let hist: Vec<Song> = self.history[self.history.len() - hist_n..].to_vec();
                 let total = hist_n + self.queue.len();
-                let h = (100.0 + row * total.max(1) as f32).min(rect.height() - 160.0);
+                let h = (118.0 + row * total.max(1) as f32).min(rect.height() - 160.0);
                 let r = Rect::from_min_size(Pos2::new(rect.right() - 540.0, rect.top() + 110.0), Vec2::new(516.0, h));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 painter.text(r.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP,
@@ -2042,7 +2065,7 @@ impl App {
                 if total == 0 {
                     painter.text(r.left_top() + Vec2::new(20.0, 52.0), Align2::LEFT_TOP, t("ยังไม่มีเพลงในคิว"), FontId::proportional(18.0), Color32::from_gray(170));
                 }
-                let visible = ((h - 100.0) / row).max(1.0) as usize;
+                let visible = ((h - 118.0) / row).max(1.0) as usize;
                 let first = self.pl_sel.saturating_sub(visible.saturating_sub(1));
                 for (i, s) in hist.iter().chain(self.queue.iter()).enumerate().skip(first).take(visible) {
                     let played = i < hist_n;
@@ -2052,20 +2075,27 @@ impl App {
                         painter.rect_filled(rr, CornerRadius::same(6), ACCENT.gamma_multiply(0.6));
                     }
                     let label = if played { format!("{}  {}  {}", t("เล่นแล้ว"), s.code, s.title) } else { format!("{}. {}  {}", i - hist_n + 1, s.code, s.title) };
-                    painter.text(rr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(18.0),
-                        if played { Color32::from_gray(140) } else { Color32::WHITE });
                     let mut right = key_label(&s.key, s.transpose);
                     if let (true, Some((a, b))) = (self.medley, s.cut) {
                         right = format!("{} {}-{}   {right}", t("ห้อง"), a + 1, b);
                     }
-                    painter.text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(16.0), GOLD);
+                    let profile = library::song_profile(&self.db, &s.path);
+                    if !profile.is_empty() && !library::is_media(s) {
+                        right = format!("[{profile}]   {right}");
+                    }
+                    let right = painter.text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(16.0), GOLD);
+                    let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(18.0), if played { Color32::from_gray(140) } else { Color32::WHITE });
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(right.left() - rr.left() - 24.0);
+                    let label = painter.layout_job(job);
+                    painter.galley(Pos2::new(rr.left() + 10.0, rr.center().y - label.size().y / 2.0), label, Color32::WHITE);
                 }
                 let hint = if self.medley {
-                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Space ตัดช่วงเมดเลย์  Ctrl+S/O บันทึก/เปิด")
+                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  ←/→ โปรไฟล์  Space ตัดช่วง  Ctrl+S/O บันทึก/เปิด")
                 } else {
-                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  Ctrl+↑↓ คีย์  Ctrl+S/O บันทึก/เปิด")
+                    t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  ←/→ โปรไฟล์  Ctrl+↑↓ คีย์  Ctrl+S/O บันทึก/เปิด")
                 };
-                painter.text(r.left_bottom() + Vec2::new(20.0, -12.0), Align2::LEFT_BOTTOM, hint, FontId::proportional(14.0), Color32::from_gray(150));
+                let hint = painter.layout(hint.to_string(), FontId::proportional(14.0), Color32::from_gray(150), r.width() - 40.0);
+                painter.galley(Pos2::new(r.left() + 20.0, r.bottom() - 12.0 - hint.size().y), hint, Color32::WHITE);
 
                 if let Overlay::Medley(a, b, bars) = self.overlay {
                     let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, 170.0));
@@ -2319,7 +2349,7 @@ impl eframe::App for App {
             let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep, fx: self.strip_fx, main_sf: self.sf_path.clone() };
             let vst = &mut self.vst;
             let icons = &mut self.icons;
-            let mut song = self.now.as_ref().map(|n| n.profile.clone());
+            let mut song = self.now.as_ref().filter(|n| !library::is_media(&n.song)).map(|n| library::song_profile(&self.db, &n.song.path));
             let song_before = song.clone();
             let mut body = |ui: &mut egui::Ui, win: &mut crate::mixer_ui::SynthWin| {
                 crate::mixer_ui::synth_tab(ui, &p, &mut cfg, icons, song.as_mut(), win, vst);
@@ -2350,10 +2380,9 @@ impl eframe::App for App {
             }
             self.strip_fx = win.fx;
             if song != song_before
-                && let (Some(n), Some(sp)) = (self.now.as_mut(), song)
+                && let (Some(n), Some(sp)) = (&self.now, song)
             {
                 library::set_song_profile(&self.db, &n.song.path, &sp);
-                n.profile = sp;
             }
             if (win.separate, win.on_top, win.keep) != (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) {
                 (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) = (win.separate, win.on_top, win.keep);
