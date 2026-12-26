@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ultra Karaoke โปรแกรมคาราโอเกะฟรี เล่น EMK NCN MIDI บน Windows และ Linux</title>
-<meta name="description" content="โปรแกรมคาราโอเกะฟรีสำหรับ Windows และ Linux รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ แสดงเนื้อเพลงตามจังหวะ ปรับคีย์และความเร็วได้ พร้อมเมดเลย์และซินธ์มิกเซอร์">
+<title>Ultra Karaoke โปรแกรมคาราโอเกะฟรี เล่น EMK NCN MIDI บน Windows, Linux และ Android</title>
+<meta name="description" content="โปรแกรมคาราโอเกะฟรีสำหรับ Windows, Linux, Android และ Android TV รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ แสดงเนื้อเพลงตามจังหวะ ปรับคีย์และความเร็วได้ พร้อมเมดเลย์และซินธ์มิกเซอร์">
 <link rel="canonical" href="https://nutthawutkongsopa.github.io/ultra-karaoke/">
 <link rel="icon" href="img/icon.png">
 <link rel="preload" href="fonts/noto-sans-thai-thai.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,7 +14,7 @@
 <meta property="og:locale" content="th_TH">
 <meta property="og:site_name" content="Ultra Karaoke">
 <meta property="og:title" content="Ultra Karaoke โปรแกรมคาราโอเกะฟรี">
-<meta property="og:description" content="รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ ใช้งานได้บน Windows และ Linux">
+<meta property="og:description" content="รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ ใช้งานได้บน Windows, Linux และ Android">
 <meta property="og:url" content="https://nutthawutkongsopa.github.io/ultra-karaoke/">
 <meta property="og:image" content="https://nutthawutkongsopa.github.io/ultra-karaoke/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -28,7 +28,7 @@
   "name": "Ultra Karaoke",
   "description": "โปรแกรมคาราโอเกะฟรี รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ",
   "applicationCategory": "MultimediaApplication",
-  "operatingSystem": "Windows 10, Windows 11, Linux",
+  "operatingSystem": "Windows 10, Windows 11, Linux, Android 8.0",
   "inLanguage": ["th", "en"],
   "url": "https://nutthawutkongsopa.github.io/ultra-karaoke/",
   "downloadUrl": "https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest",
@@ -150,7 +150,8 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
     <a href="#files">ไฟล์ที่รองรับ</a>
     <a href="#keys">ปุ่มลัด</a>
     <a href="#install">ติดตั้ง</a>
-    <a href="#remote">แอป Android</a>
+    <a href="#android">Android</a>
+    <a href="#remote">แอปรีโมต</a>
     <a href="https://github.com/nutthawutkongsopa/ultra-karaoke">GitHub</a>
   </nav>
   <div class="wrap lyrics">
@@ -158,12 +159,13 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
     <h1><span data-text="โปรแกรมคาราโอเกะฟรี">โปรแกรมคาราโอเกะฟรี</span> <span data-text="รองรับ EMK และ NCN">รองรับ EMK และ NCN</span></h1>
   </div>
   <div class="wrap lead">
-    <p>Ultra Karaoke เล่นเพลงคาราโอเกะที่มีอยู่ในเครื่องของคุณ ทั้งไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ <span class="w">ใช้งาน</span>ได้บน Windows และ Linux</p>
+    <p>Ultra Karaoke เล่นเพลงคาราโอเกะที่มีอยู่ในเครื่องของคุณ ทั้งไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ <span class="w">ใช้งาน</span>ได้บน Windows, Linux, <span class="w">โทรศัพท์</span> Android และ Android TV</p>
     <div class="get">
       <a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดสำหรับ Windows</a>
       <a class="btn second" href="#linux">ติดตั้งบน Linux</a>
+      <a class="btn second" href="#android">ติดตั้งบน Android</a>
     </div>
-    <small>ซอฟต์แวร์โอเพนซอร์ส ไม่มี<span class="w">ค่าใช้จ่าย</span> รองรับ Windows 10 ขึ้นไป และ Linux แบบ 64 บิต</small>
+    <small>ซอฟต์แวร์โอเพนซอร์ส ไม่มี<span class="w">ค่าใช้จ่าย</span> รองรับ Windows 10 ขึ้นไป Linux แบบ 64 บิต และ Android 8 ขึ้นไป</small>
   </div>
 </header>
 
@@ -186,6 +188,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
       <tr><th scope="row">MP3 / เสียง</th><td><code>.mp3</code> <code>.ogg</code> <code>.m4a</code> <code>.flac</code> เพิ่มเนื้อเพลงและแทร็กเสียงร้อง<span class="w">แยกต่างหาก</span>ได้</td></tr>
       <tr><th scope="row">วิดีโอ</th><td><code>.mp4</code> <code>.mkv</code> <code>.avi</code> <code>.mpg</code> <code>.vob</code> <code>.dat</code> <code>.wmv</code> <code>.mov</code> <code>.webm</code></td></tr>
     </table>
+    <p style="margin-top:1.5rem">เพลง EMK, NCN และ KAR เก็บเป็นไฟล์ <code>.zip</code> ในโฟลเดอร์เพลงได้โดยไม่ต้องแตกไฟล์</p>
   </div>
 </section>
 
@@ -211,17 +214,41 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
   </figure>
 </section>
 
+<section id="android" style="padding-top:0">
+  <div class="wrap">
+    <h2>Ultra Karaoke สำหรับ Android</h2>
+    <p>เล่นคาราโอเกะบน Android TV <span class="w">โทรศัพท์</span> หรือแท็บเล็ตได้โดยไม่ต้องใช้คอมพิวเตอร์ ควบคุมด้วยรีโมตของโทรทัศน์หรือสัมผัสหน้าจอ</p>
+    <p style="margin-block:1.5rem 2.5rem"><a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke-mobile/releases/latest/download/ultra-karaoke.apk">ดาวน์โหลดสำหรับ Android</a></p>
+    <div class="two">
+      <div>
+        <h3>วิธีติดตั้ง</h3>
+        <ol>
+          <li>เปิดไฟล์ APK เพื่อติดตั้ง หาก Android ถาม ให้อนุญาตการติดตั้งแอปจากแหล่งนี้</li>
+          <li>เปิดแอปและอนุญาตให้เข้าถึงไฟล์</li>
+          <li>คัดลอกเพลงหรือไฟล์ <code>.zip</code> ไปที่โฟลเดอร์ <code>Karaoke</code> และ<span class="w">ซาวด์ฟ้อนท์</span>ไปที่ <code>Karaoke/SoundFont</code></li>
+          <li>เปิด ตั้งค่า › คลังเพลง แล้วกดสแกนเพลง</li>
+        </ol>
+      </div>
+      <div>
+        <h3>ข้อแตกต่างจากรุ่นคอมพิวเตอร์</h3>
+        <p>ไม่รองรับปลั๊กอิน VST จอที่สอง คีย์บอร์ด MIDI และการเก็บคลิปจาก YouTube ไว้ในคลัง</p>
+        <p>ใช้กับ Android 8 <span class="w">ขึ้นไป</span> ทั้งแบบ 32 และ 64 บิต แอปตรวจหารุ่นใหม่และติดตั้งให้ได้</p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="files" id="remote">
   <div class="wrap remote">
     <div>
       <h2>ควบคุมจาก<span class="w">โทรศัพท์</span> Android</h2>
-      <p>แอป Ultra Karaoke Remote ใช้ค้นหาเพลง จัดคิว ปรับคีย์และเทมโป และปรับซินธ์มิกเซอร์จาก<span class="w">โทรศัพท์</span> รวมถึงเมดเลย์และจังหวะกลอง</p>
-      <p><a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest/download/ultra-karaoke-remote.apk">ดาวน์โหลดแอปสำหรับ Android</a></p>
+      <p>แอป Ultra Karaoke Remote ใช้ค้นหาเพลง จัดคิว ปรับคีย์และเทมโป และปรับซินธ์มิกเซอร์จาก<span class="w">โทรศัพท์</span> รวมถึงเมดเลย์และจังหวะกลอง ใช้ได้ทั้งกับ Ultra Karaoke บนคอมพิวเตอร์และบน Android</p>
+      <p><a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest/download/ultra-karaoke-remote.apk">ดาวน์โหลดแอปรีโมต</a></p>
       <h3>วิธีเชื่อมต่อ</h3>
       <ol>
-        <li>ที่คอมพิวเตอร์ กด <kbd>F12</kbd> เลือก รีโมต เปิดการควบคุมจาก<span class="w">โทรศัพท์</span> แล้วกดบันทึกเพื่อแสดง PIN</li>
+        <li>ที่คอมพิวเตอร์ กด <kbd>F12</kbd> (บน Android ให้เปิดหน้าตั้งค่า) เลือก รีโมต เปิดการควบคุมจาก<span class="w">โทรศัพท์</span> แล้วกดบันทึกเพื่อแสดง PIN</li>
         <li>เปิดไฟล์ APK บน<span class="w">โทรศัพท์</span>เพื่อติดตั้ง หาก Android ถาม ให้อนุญาตการติดตั้งแอปจากเบราว์เซอร์</li>
-        <li>เชื่อมต่อ Wi-Fi เดียวกับคอมพิวเตอร์ เปิดแอป เลือกเครื่อง แล้วใส่ PIN</li>
+        <li>เชื่อมต่อ Wi-Fi เดียวกับเครื่องที่เล่นเพลง เปิดแอป เลือกเครื่อง แล้วใส่ PIN</li>
       </ol>
       <p>ใช้กับ Android 8 <span class="w">ขึ้นไป</span> และ Ultra Karaoke 0.18.0 <span class="w">ขึ้นไป</span> ข้อมูลที่ส่งไม่ได้<span class="w">เข้ารหัส</span> จึงควรใช้เฉพาะเครือข่ายที่ไว้วางใจได้</p>
     </div>
@@ -249,7 +276,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
         <ol>
           <li><a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดตัวติดตั้ง</a>และเปิดไฟล์</li>
           <li>หาก Windows แสดงคำเตือน ให้กด More info แล้วเลือก Run anyway เนื่องจากตัวติดตั้งยังไม่มี<span class="w">ลายเซ็นดิจิทัล</span></li>
-          <li>เปิดโปรแกรม กด <kbd>F12</kbd> แล้วเลือกโฟลเดอร์เพลงและไฟล์ซาวด์ฟ้อนท์</li>
+          <li>เปิดโปรแกรม กด <kbd>F12</kbd> แล้วเลือกโฟลเดอร์เพลงและไฟล์<span class="w">ซาวด์ฟ้อนท์</span></li>
         </ol>
         <p>หากไม่ต้องการติดตั้ง ให้<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip">ดาวน์โหลดไฟล์ zip</a> แล้วแตกไฟล์เพื่อ<span class="w">ใช้งาน</span>ได้ทันที</p>
       </div>
