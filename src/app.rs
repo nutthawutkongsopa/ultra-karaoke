@@ -202,6 +202,8 @@ pub struct App {
     /// last `settings_rev` seen; the CLI bumps it, and the app then reloads its settings
     settings_rev: String,
     settings_rev_checked: f64,
+    /// when to write `prefs`: a fader changes them on every frame, the disk gets them once it rests
+    save_at: Option<f64>,
     /// Song folders as of the last scan (to flag an out-of-date library).
     scanned_dirs: String,
     /// Master VU peak-hold: (level, time it was set).
@@ -559,6 +561,7 @@ impl App {
             search_cache: false,
             settings_rev: String::new(),
             settings_rev_checked: 0.0,
+            save_at: None,
             scanned_dirs: String::new(),
             vu_hold: (0.0, 0.0),
             fx_open: false,
@@ -1786,7 +1789,7 @@ impl App {
             Action::MidiOuts | Action::Tweak => {
                 let reconnect = action == Action::MidiOuts;
                 self.prefs.engine = cfg.clone();
-                self.prefs.save(&self.db);
+                self.save_at = Some(now + 0.5);
                 let (outs, err) = if reconnect { connect_midi(&cfg) } else { (Vec::new(), None) };
                 let r = self.with_player(|p| {
                     if reconnect {
@@ -2550,6 +2553,9 @@ impl eframe::App for App {
             let _ = job.join();
         }
         self.editors.clear();
+        if self.save_at.take().is_some() {
+            self.prefs.save(&self.db);
+        }
         self.save_vst_states(true);
         // plugins left open crash while the process ends
         self.midi_in_conn = None;
@@ -2718,6 +2724,10 @@ impl eframe::App for App {
                 self.prefs.second_screen = false;
                 self.prefs.save(&self.db);
             }
+        }
+        // before the settings window: once it is open `prefs` is its unsaved draft
+        if self.save_at.take_if(|t| now >= *t || self.show_settings).is_some() {
+            self.prefs.save(&self.db);
         }
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);

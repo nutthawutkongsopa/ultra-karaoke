@@ -238,6 +238,7 @@ impl Prefs {
 
     pub fn save(&self, db: &Connection) {
         let b = |v: bool| if v { "1" } else { "0" };
+        let tx = db.unchecked_transaction().ok(); // one disk sync for all of them, not one each
         for (k, v) in [
             ("lang_en", b(self.english).to_string()),
             ("overlay_secs", self.overlay_secs.to_string()),
@@ -288,6 +289,9 @@ impl Prefs {
             ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
             set_setting(db, k, &v);
+        }
+        if let Some(tx) = tx {
+            let _ = tx.commit();
         }
     }
 }

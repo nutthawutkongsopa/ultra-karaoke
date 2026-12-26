@@ -202,7 +202,7 @@ impl App {
                 });
             });
         if before != (self.prefs.rhythm_on, self.prefs.rhythm, self.prefs.rhythms.clone()) {
-            self.prefs.save(&self.db);
+            self.save_at = Some(ctx.input(|i| i.time) + 0.5);
         }
         if open {
             self.rhythm_win = Some(w);
