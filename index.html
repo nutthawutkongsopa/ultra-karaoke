@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ultra Karaoke โปรแกรมคาราโอเกะฟรี เล่น EMK NCN MIDI บน Windows และ Linux</title>
+<meta name="description" content="โปรแกรมคาราโอเกะฟรีสำหรับ Windows และ Linux เล่นไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ ปาดเนื้อร้องภาษาไทย ปรับคีย์และเทมโปได้ มีซินธ์มิกเซอร์และเมดเลย์">
+<link rel="canonical" href="https://nutthawutkongsopa.github.io/ultra-karaoke/">
+<link rel="icon" href="img/icon.png">
+<link rel="preload" href="fonts/noto-sans-thai-thai.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="theme-color" content="#0a0e2c">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="th_TH">
+<meta property="og:site_name" content="Ultra Karaoke">
+<meta property="og:title" content="Ultra Karaoke โปรแกรมคาราโอเกะฟรี">
+<meta property="og:description" content="เล่นเพลง EMK, NCN, KAR, MP3 และวิดีโอ บน Windows และ Linux">
+<meta property="og:url" content="https://nutthawutkongsopa.github.io/ultra-karaoke/">
+<meta property="og:image" content="https://nutthawutkongsopa.github.io/ultra-karaoke/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="หน้าจอ Ultra Karaoke กำลังปาดเนื้อร้องภาษาไทย">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Ultra Karaoke",
+  "description": "โปรแกรมคาราโอเกะฟรี เล่นไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ",
+  "applicationCategory": "MultimediaApplication",
+  "operatingSystem": "Windows 10, Windows 11, Linux",
+  "inLanguage": ["th", "en"],
+  "url": "https://nutthawutkongsopa.github.io/ultra-karaoke/",
+  "downloadUrl": "https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest",
+  "screenshot": "https://nutthawutkongsopa.github.io/ultra-karaoke/img/og.png",
+  "license": "https://github.com/nutthawutkongsopa/ultra-karaoke/blob/master/LICENSE",
+  "author": { "@type": "Person", "name": "Nutthawut Kongsopa", "url": "https://github.com/nutthawutkongsopa" },
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "THB" }
+}
+</script>
+<style>
+@font-face { font-family: "Noto Sans Thai"; src: url(fonts/noto-sans-thai-thai.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC; }
+@font-face { font-family: "Noto Sans Thai"; src: url(fonts/noto-sans-thai-latin.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+/* the player's own colors (src/theme.rs) and stage */
+:root {
+  color-scheme: dark;
+  --navy: #0a0e2c; --navy-2: #121840; --navy-3: #1e2658; --line: #343e78;
+  --text: #e2e6f5; --muted: #a0a8cd; --gold: #ffcd46; --sung: #2f6bff; --plum: #280a3c;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+body { background: var(--navy); color: var(--text); font: 400 1.0625rem/1.75 "Noto Sans Thai", system-ui, sans-serif; }
+::selection { background: var(--sung); color: #fff; }
+a { color: #8fb8ff; text-underline-offset: .25em; }
+a:hover { color: #fff; }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.wrap { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
+h1, h2, h3 { line-height: 1.4; text-wrap: balance; }
+h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); font-weight: 700; color: var(--gold); margin-bottom: 1rem; }
+h3 { font-size: 1.25rem; font-weight: 700; margin-bottom: .25rem; }
+p { max-width: 65ch; text-wrap: pretty; }
+section { padding-block: clamp(3.5rem, 8vw, 6.5rem); }
+img { display: block; max-width: 100%; height: auto; }
+
+/* the first screen is the stage */
+.stage { min-height: 100svh; display: flex; flex-direction: column; background: linear-gradient(var(--navy), var(--plum)); }
+.bar { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; align-items: center; padding-block: 1.25rem; }
+.bar b { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; font-size: 1.125rem; }
+.bar a { color: var(--text); padding-block: .4rem; }
+.lyrics { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-block: 2rem; }
+.count { display: flex; gap: .6rem; margin-bottom: .75rem; }
+.count i { width: .85rem; height: .85rem; border-radius: 50%; background: var(--gold); }
+h1 { font-size: clamp(1.5rem, (100vw - 2.5rem) / 9.9, 6rem); font-weight: 800; line-height: 1.55; color: #fff; }
+h1 span { display: block; width: fit-content; position: relative; white-space: nowrap; }
+h1 span + span { margin-inline-start: auto; }
+h1 span::after {
+  content: attr(data-text); content: attr(data-text) / "";
+  position: absolute; inset: 0; color: var(--sung);
+  -webkit-text-stroke: .09em #fff; paint-order: stroke fill;
+  clip-path: inset(-.2em 100% -.2em -.1em);
+}
+h1 span:first-child::after { clip-path: inset(-.2em -.1em -.2em -.1em); }
+.lead { padding-block: 0 3rem; display: grid; gap: 1.5rem; }
+.lead p { font-size: 1.2rem; max-width: 48ch; text-wrap: balance; }
+.get { display: flex; flex-wrap: wrap; gap: .9rem; align-items: center; }
+.btn { display: inline-block; padding: .8rem 1.5rem; border-radius: 10px; font-weight: 700; text-decoration: none; background: var(--gold); color: var(--navy); }
+.btn:hover { background: #ffdc7d; color: var(--navy); }
+.btn.second { background: var(--navy-3); color: var(--text); box-shadow: inset 0 0 0 1px #6c78b4; }
+.btn.second:hover { background: #2c3878; color: #fff; }
+.lead small { color: #b9bfdd; font-size: .95rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .count i { animation: out .01s linear forwards; }
+  .count i:nth-child(3) { animation-delay: .6s; } .count i:nth-child(2) { animation-delay: 1.1s; } .count i:nth-child(1) { animation-delay: 1.6s; }
+  h1 span:first-child::after { animation: sing 2s 1.7s linear backwards; }
+  h1 span + span::after { animation: sing 2.2s 4s linear forwards; }
+  @keyframes out { to { opacity: .22; } }
+  @keyframes sing { from { clip-path: inset(-.2em 100% -.2em -.1em); } to { clip-path: inset(-.2em -.1em -.2em -.1em); } }
+}
+
+.shot { border: 1px solid var(--line); border-radius: 12px; }
+figcaption { color: var(--muted); margin-top: .75rem; font-size: .95rem; }
+.files { background: var(--navy-2); }
+table { border-collapse: collapse; width: 100%; margin-top: 1.5rem; }
+th, td { text-align: start; vertical-align: top; padding: .85rem 1rem .85rem 0; border-top: 1px solid var(--line); }
+th { font-weight: 700; white-space: nowrap; width: 11rem; }
+code, pre { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace; font-size: .92em; }
+code { overflow-wrap: anywhere; }
+.keys { display: grid; margin-top: 2rem; }
+.keys > div { display: grid; grid-template-columns: 11rem 1fr; gap: .25rem 1.5rem; padding-block: 1.4rem; border-top: 1px solid var(--line); }
+.keys dt { display: flex; gap: .4rem; align-items: center; height: 2.2rem; }
+.keys dd p { color: #c3c9e4; }
+kbd { font: 700 .95rem/1 "Noto Sans Thai", system-ui, sans-serif; padding: .55rem .75rem; background: var(--navy-3); border: 1px solid #6c78b4; border-bottom-width: 3px; border-radius: 7px; white-space: nowrap; }
+.mixer { padding-top: 0; }
+.tools { background: linear-gradient(var(--navy), var(--plum)); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2.5rem 4rem; }
+.two p + p, .two ol + p, .two pre + p { margin-top: .9rem; }
+ol { padding-inline-start: 1.4rem; } li + li { margin-top: .4rem; }
+pre { background: #060920; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-block: .75rem; white-space: pre-wrap; }
+li kbd { font-size: .85rem; padding: .15rem .45rem; border-bottom-width: 2px; }
+details { border-top: 1px solid var(--line); }
+details:last-of-type { border-bottom: 1px solid var(--line); }
+summary { padding-block: 1rem; font-weight: 700; cursor: pointer; }
+summary:hover { color: var(--gold); }
+details p { padding-bottom: 1.25rem; }
+.donate { background: var(--navy-2); }
+.donate .wrap { display: flex; flex-wrap: wrap; gap: 2rem 3.5rem; align-items: center; }
+.donate img { border-radius: 10px; }
+.donate p + p { margin-top: .75rem; }
+footer { padding-block: 2.5rem; color: var(--muted); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
+@media (max-width: 40rem) {
+  .keys > div { grid-template-columns: 1fr; gap: .75rem; }
+  th { width: auto; padding-inline-end: 1.25rem; }
+  .bar b { width: 100%; }
+}
+</style>
+</head>
+<body>
+<header class="stage">
+  <nav class="wrap bar" aria-label="เมนูหลัก">
+    <b><img src="img/icon.png" width="36" height="36" alt="">Ultra Karaoke</b>
+    <a href="#files">ไฟล์ที่เล่นได้</a>
+    <a href="#keys">ใช้งาน</a>
+    <a href="#install">ติดตั้ง</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke">GitHub</a>
+  </nav>
+  <div class="wrap lyrics">
+    <div class="count" aria-hidden="true"><i></i><i></i><i></i></div>
+    <h1><span data-text="โปรแกรมคาราโอเกะฟรี">โปรแกรมคาราโอเกะฟรี</span> <span data-text="เล่น EMK NCN MIDI">เล่น EMK NCN MIDI</span></h1>
+  </div>
+  <div class="wrap lead">
+    <p>Ultra Karaoke เล่นเพลง EMK, NCN, KAR, MP3 และวิดีโอ บน Windows และ Linux โดยใช้คลังเพลงที่คุณมีอยู่แล้ว</p>
+    <div class="get">
+      <a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดสำหรับ Windows</a>
+      <a class="btn second" href="#linux">ติดตั้งบน Linux</a>
+    </div>
+    <small>Windows 10 ขึ้นไป หรือ Linux แบบ 64 บิต เปิดซอร์สโค้ดภายใต้สัญญาอนุญาต MIT</small>
+  </div>
+</header>
+
+<main>
+<section>
+  <figure class="wrap">
+    <img class="shot" src="img/stage.webp" srcset="img/stage-720.webp 720w, img/stage.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="หน้าจอ Ultra Karaoke แสดงเนื้อร้องสองบรรทัด คำที่ร้องแล้วเปลี่ยนเป็นสีน้ำเงิน">
+    <figcaption>หน้าจอตอนร้อง เนื้อร้องเปลี่ยนสีตามจังหวะ และมีจุดนับถอยหลังก่อนเข้าท่อนร้อง</figcaption>
+  </figure>
+</section>
+
+<section class="files" id="files">
+  <div class="wrap">
+    <h2>ไฟล์เพลงที่เล่นได้</h2>
+    <p>ถ้าใช้ eXtreme Karaoke อยู่ ให้เพิ่มโฟลเดอร์หลักของโปรแกรมนั้น แล้ว Ultra Karaoke จะอ่านรายชื่อเพลงเดิมทั้งหมดให้</p>
+    <table>
+      <tr><th scope="row">EMK</th><td>ไฟล์ <code>.emk</code> ของ eXtreme Karaoke ที่เป็นเพลง MIDI</td></tr>
+      <tr><th scope="row">NCN</th><td>ไฟล์ <code>.mid</code> <code>.lyr</code> <code>.cur</code> แยกโฟลเดอร์ Song, Lyrics, Cursor หรือวางไว้ด้วยกันก็ได้</td></tr>
+      <tr><th scope="row">KAR / MIDI</th><td><code>.kar</code> และ <code>.mid</code> ที่มีเนื้อร้องอยู่ในไฟล์</td></tr>
+      <tr><th scope="row">MP3 / เสียง</th><td><code>.mp3</code> <code>.ogg</code> <code>.m4a</code> <code>.flac</code> ใส่เนื้อร้องและแทร็กเสียงร้องแยกได้</td></tr>
+      <tr><th scope="row">วิดีโอ</th><td><code>.mp4</code> <code>.mkv</code> <code>.avi</code> <code>.mpg</code> <code>.vob</code> <code>.dat</code> <code>.wmv</code> <code>.mov</code> <code>.webm</code></td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="keys">
+  <div class="wrap">
+    <h2>คุมด้วยคีย์บอร์ด</h2>
+    <p>พิมพ์รหัส ชื่อเพลง หรือศิลปิน ช่องค้นหาจะเปิดขึ้นเอง กด Enter เพื่อเพิ่มเข้าคิว</p>
+    <dl class="keys">
+      <div><dt><kbd>Insert</kbd> <kbd>Delete</kbd></dt><dd><h3>ขึ้นคีย์และลงคีย์</h3><p>ปรับขึ้นหรือลงได้ 12 ขั้น ตั้งแยกรายเพลงในคิวได้ ส่วนเทมโปใช้ Ctrl กับลูกศรซ้าย/ขวา</p></dd></div>
+      <div><dt><kbd>F1</kbd></dt><dd><h3>เปิดหรือปิดเสียงร้องนำ</h3><p>เพลง MP3 หรือวิดีโอที่แยกเสียงร้องไว้ข้างเดียวหรือคนละแทร็ก ก็ใช้ปุ่มนี้เลือกได้</p></dd></div>
+      <div><dt><kbd>Shift</kbd> <kbd>Tab</kbd></dt><dd><h3>ค้นคาราโอเกะใน YouTube</h3><p>แสดงวิดีโอจากค่ายเพลง ศิลปิน และผู้ผลิตคาราโอเกะที่รู้จัก แล้วเพิ่มเข้าคิวเดียวกับเพลงในเครื่อง</p></dd></div>
+      <div><dt><kbd>F4</kbd></dt><dd><h3>เมดเลย์</h3><p>เล่นเพลงในคิวต่อกันด้วยความเร็วเดียว เลือกได้ว่าจะใช้ห้องไหนของแต่ละเพลง</p></dd></div>
+      <div><dt><kbd>Ctrl</kbd> <kbd>R</kbd></dt><dd><h3>เปลี่ยนจังหวะกลอง</h3><p>ให้เพลง MIDI เล่นด้วยจังหวะสามช่า รำวง ลำซิ่ง ตะลุง หรือจังหวะที่ทำเอง พร้อมท่อนส่ง</p></dd></div>
+      <div><dt><kbd>F10</kbd></dt><dd><h3>ซินธ์มิกเซอร์</h3><p>ปรับเสียงแยกเครื่องดนตรี 42 กลุ่ม เลือกซาวด์ฟ้อนท์ให้แต่ละกลุ่ม หรือเล่นด้วยปลั๊กอิน VST แล้วเก็บเป็นโปรไฟล์ไว้ใช้กับเพลงที่ต้องการ</p></dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="mixer">
+  <figure class="wrap">
+    <img class="shot" src="img/mixer.webp" srcset="img/mixer-720.webp 720w, img/mixer.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="ซินธ์มิกเซอร์ของ Ultra Karaoke มีรูปเครื่องดนตรี ปุ่มปิดเสียง ฟังเดี่ยว และเฟดเดอร์ของแต่ละเครื่อง">
+    <figcaption>ซินธ์มิกเซอร์ แต่ละเครื่องมีเฟดเดอร์และช่องใส่เอฟเฟกต์ของตัวเอง</figcaption>
+  </figure>
+</section>
+
+<section class="tools">
+  <div class="wrap">
+    <h2>ทำเพลงคาราโอเกะเองได้</h2>
+    <div class="two">
+      <div><h3>Ultra Karaoke Utils</h3><p>แยกเสียงร้องออกจากเพลง ตัดคำภาษาไทย และจับเวลาเนื้อร้องให้อัตโนมัติ แก้ต่อเองบนแถบเวลาได้ แล้วส่งเพลงเข้าคลัง โมเดล AI จะโหลดตอนใช้ครั้งแรก</p></div>
+      <div><h3>Ultra Karaoke Video</h3><p>เลือกเพลงจากคลังแล้วส่งออกเป็นวิดีโอ MP4 ความละเอียด 1080p ตั้งฟอนต์ สี และพื้นหลังได้</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>ติดตั้ง</h2>
+    <div class="two">
+      <div>
+        <h3>Windows</h3>
+        <ol>
+          <li>โหลด<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ตัวติดตั้ง</a>แล้วเปิดไฟล์</li>
+          <li>ถ้า Windows ขึ้นคำเตือน ให้กด More info แล้วกด Run anyway เพราะตัวติดตั้งยังไม่ได้เซ็นชื่อดิจิทัล</li>
+          <li>เปิดโปรแกรม กด <kbd>F12</kbd> แล้วเพิ่มโฟลเดอร์เพลงและซาวด์ฟ้อนท์</li>
+        </ol>
+        <p>ถ้าไม่อยากติดตั้ง โหลด<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip">ไฟล์ zip</a> ไปแตกแล้วเปิดใช้ได้</p>
+      </div>
+      <div id="linux">
+        <h3>Linux</h3>
+        <p>รันคำสั่งนี้ ไม่ต้องใช้ sudo โปรแกรมจะติดตั้งให้เฉพาะผู้ใช้ของคุณ</p>
+        <pre><code>curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash</code></pre>
+        <p>ถ้าจะเล่น MP3 หรือวิดีโอ ให้ติดตั้ง libmpv ด้วย บน Ubuntu และ Debian ใช้ <code>sudo apt install libmpv2</code></p>
+        <p>Utils และ Video ต้องใช้ระบบที่ใหม่เท่า Ubuntu 24.04 ขึ้นไป</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <h2>คำถามที่พบบ่อย</h2>
+    <details><summary>มีเพลงมาให้ในโปรแกรมไหม</summary><p>ไม่มี คุณต้องใช้ไฟล์เพลงของตัวเอง หรือค้นคาราโอเกะจาก YouTube ในโปรแกรม</p></details>
+    <details><summary>ซาวด์ฟ้อนท์คืออะไร ต้องมีไหม</summary><p>เป็นไฟล์ <code>.sf2</code> ที่เก็บเสียงเครื่องดนตรี เพลง EMK, NCN และ KAR ต้องใช้ไฟล์นี้จึงจะมีเสียง เลือกไฟล์ได้ที่ F12 › ซาวด์ฟ้อนท์ ส่วน MP3 กับวิดีโอไม่ต้องใช้</p></details>
+    <details><summary>เล่น YouTube ไม่ได้ ทำอย่างไร</summary><p>อัปเดต yt-dlp เป็นรุ่นล่าสุดก่อน บน Windows ให้รัน <code>yt-dlp.exe -U</code> ในโฟลเดอร์โปรแกรม บน Linux ให้โหลดจากหน้า <a href="https://github.com/yt-dlp/yt-dlp/releases/latest">yt-dlp</a> เพราะรุ่นใน apt มักเก่าเกินไป</p></details>
+    <details><summary>เมนูเป็นภาษาอะไร</summary><p>ภาษาไทยหรืออังกฤษ คลิกขวาที่หน้าจอแล้วเลือก ภาษา</p></details>
+  </div>
+</section>
+
+<section class="donate" id="donate">
+  <div class="wrap">
+    <img src="img/donate-promptpay.png" width="240" height="240" loading="lazy" alt="QR พร้อมเพย์สำหรับสนับสนุน Ultra Karaoke">
+    <div>
+      <h2>สนับสนุนโปรเจกต์</h2>
+      <p>ถ้าโปรแกรมนี้มีประโยชน์ เลี้ยงกาแฟผู้พัฒนาได้ผ่านพร้อมเพย์ สแกนได้จากแอปของทุกธนาคาร</p>
+      <p>ขอบคุณที่ช่วยให้ Ultra Karaoke พัฒนาต่อไปได้ ขอให้ร้องเพลงอย่างมีความสุข</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke#readme">คู่มือฉบับเต็ม</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases">รุ่นทั้งหมด</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/issues">แจ้งปัญหา</a>
+    <span>Ultra Karaoke ไม่มีส่วนเกี่ยวข้องกับ eXtreme Karaoke</span>
+  </div>
+</footer>
+</body>
+</html>
