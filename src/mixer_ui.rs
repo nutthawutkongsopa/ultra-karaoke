@@ -177,7 +177,9 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                         let title = if ch == 9 { format!("10 · {}", t("กลอง")) } else { format!("{}", ch + 1) };
                         ui.label(RichText::new(title).strong());
                         let family = if ch == 9 { t("กลอง").to_string() } else { gm::GROUPS[(progs[c] / 8) as usize].to_string() };
-                        ui.label(RichText::new(family).color(theme::GOLD).size(13.0)).on_hover_text(patch_name(ch, progs[c]));
+                        // the number of the instrument that sounds now, counted as in the list below
+                        let sound = RichText::new(format!("{} {family}", progs[c])).color(theme::GOLD).size(13.0);
+                        ui.add(egui::Label::new(sound).truncate().show_tooltip_when_elided(false)).on_hover_text(format!("{} {}", progs[c], patch_name(ch, progs[c])));
                         patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), strip_w(96.0));
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
