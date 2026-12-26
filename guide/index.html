@@ -73,6 +73,9 @@ html { scroll-padding-top: 1.5rem; }
 .clip { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--navy-2); }
 .clip video { display: block; width: 100%; height: auto; background: #0a0e2c; }
 .clip figcaption { display: flex; gap: 1rem; align-items: center; justify-content: space-between; min-height: 4.25rem; margin: 0; padding: .75rem 1rem; color: var(--text); font-size: 1.0625rem; }
+.side { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 2rem; align-items: start; }
+.side p { margin-top: 1rem; }
+.side img { border: 1px solid var(--line); border-radius: 12px; }
 .cue { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center; }
 .cue kbd { background: var(--gold); color: var(--navy); border-color: #a87c10; font-size: .9rem; padding: .35rem .6rem; }
 .snd { flex: none; font: 700 .95rem/1 "Noto Sans Thai", system-ui, sans-serif; padding: .8rem 1rem; border-radius: 10px; border: 1px solid #6c78b4; background: var(--navy-3); color: var(--text); cursor: pointer; }
@@ -83,7 +86,7 @@ html { scroll-padding-top: 1.5rem; }
   .toc { position: static; }
   .guide th { width: auto; }
 }
-@media (max-width: 40rem) { .clip figcaption { min-height: 6.5rem; } }
+@media (max-width: 40rem) { .clip:has(video) figcaption { min-height: 6.5rem; } .side { grid-template-columns: minmax(0, 1fr); } .side img { width: 13rem; } }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 </style>
 </head>
@@ -103,11 +106,17 @@ html { scroll-padding-top: 1.5rem; }
       <li><a href="#queue">คิว คีย์ และเทมโป</a></li>
       <li><a href="#mixer">มิกเซอร์ เอฟเฟกต์ และจังหวะ</a></li>
       <li><a href="#youtube">ค้นหาจาก YouTube</a></li>
+      <li><a href="#medley">เมดเลย์</a></li>
+      <li><a href="#manage">จัดการรายการเพลง</a></li>
+      <li><a href="#android">รีโมตและแอป Android</a></li>
+      <li><a href="#tools">สร้างเพลงและวิดีโอ</a></li>
+      <li><a href="#keys">ปุ่มลัดทั้งหมด</a></li>
+      <li><a href="#help">แก้ปัญหาที่พบบ่อย</a></li>
     </ol>
   </nav>
   <main>
   <h1>คู่มือการใช้งาน</h1>
-  <p>สำหรับ Ultra Karaoke บน Windows และ Linux ปุ่มที่แสดงในวิดีโอเป็นปุ่มบนคีย์บอร์ด</p>
+  <p>สำหรับ Ultra Karaoke บน Windows และ Linux</p>
   <section id="start">
     <h2>เริ่มใช้งาน</h2>
     <p>เมื่อเปิดโปรแกรมครั้งแรก ให้กำหนดโฟลเดอร์เพลงและไฟล์<span class="w">ซาวด์ฟ้อนท์ก่อน</span> โปรแกรมไม่มีเพลงและซาวด์ฟ้อนท์มาให้</p>
@@ -117,7 +126,7 @@ html { scroll-padding-top: 1.5rem; }
     </figure>
     <ol>
       <li>กด <kbd>F12</kbd> เพื่อเปิดหน้าตั้งค่า</li>
-      <li>ที่หน้า คลังเพลง กด เพิ่มโฟลเดอร์ แล้วเลือกโฟลเดอร์เพลง หากใช้ eXtreme Karaoke อยู่แล้ว ให้เลือกโฟลเดอร์หลักของ eXtreme Karaoke</li>
+      <li>ที่หน้า คลังเพลง กด เพิ่มโฟลเดอร์ แล้วเลือกโฟลเดอร์เพลง หากใช้ eXtreme Karaoke อยู่แล้ว ให้เลือกโฟลเดอร์หลักของโปรแกรมนั้น</li>
       <li>กด สแกนเพลงตอนนี้ และรอจนรายชื่อเพลงครบ</li>
       <li>ที่หน้า ซาวด์ฟ้อนท์ กด เพิ่มซาวด์ฟ้อนท์ แล้วเลือกไฟล์ <code>.sf2</code></li>
       <li>กด บันทึก แล้วกด <kbd>Esc</kbd> เพื่อปิดหน้าตั้งค่า</li>
@@ -144,7 +153,7 @@ html { scroll-padding-top: 1.5rem; }
   </section>
   <section id="queue">
     <h2>คิว คีย์ และเทมโป</h2>
-    <p>จัดลำดับเพลงและปรับเพลงให้เข้ากับเสียงของผู้ร้องได้โดยไม่ต้องหยุดเพลง</p>
+    <p>จัดคิว ปรับคีย์ และปรับความเร็วได้ขณะเพลงเล่นอยู่</p>
     <figure class="clip" id="clip-queue">
       <video src="media/queue.mp4" poster="media/queue.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีจัดคิว ปรับคีย์ และปรับเทมโป"></video>
       <figcaption><p class="cue"></p><button type="button" class="snd" aria-pressed="false">เปิดเสียง</button></figcaption>
@@ -164,7 +173,7 @@ html { scroll-padding-top: 1.5rem; }
       <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span></th><td>เพิ่มหรือลดระดับเสียง</td></tr>
       <tr><th scope="row"><span class="combo"><kbd>Space</kbd></span></th><td>แสดงรายละเอียดเพลงและแถบควบคุม 4 วินาที</td></tr>
     </table>
-    <p>หากกด <kbd>Insert</kbd> หรือ <kbd>Delete</kbd> ขณะเปิดช่องค้นหา จะเป็นการกำหนดคีย์ล่วงหน้าให้เพลงที่เลือก</p>
+    <p>หากกด <kbd>Insert</kbd> หรือ <kbd>Delete</kbd> ขณะเปิดช่องค้นหา จะตั้งคีย์ของเพลงที่เลือกไว้ก่อนเล่น</p>
   </section>
   <section id="mixer">
     <h2>มิกเซอร์ เอฟเฟกต์ และจังหวะ</h2>
@@ -183,7 +192,7 @@ html { scroll-padding-top: 1.5rem; }
     <h3>เปลี่ยนจังหวะกลอง</h3>
     <table>
       <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>R</kbd></span></th><td>ใช้จังหวะที่เลือกแทนกลองของเพลง กดอีกครั้งเพื่อกลับไปใช้กลองเดิม</td></tr>
-      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>1</kbd></span></th><td>เล่นท่อนส่ง มี 4 แบบ ตั้งแต่ Ctrl+1 ถึง Ctrl+4</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>1</kbd></span></th><td>เล่นท่อนส่ง (ลูกส่งกลองก่อนขึ้นท่อนใหม่) มี 4 แบบ ตั้งแต่ Ctrl+1 ถึง Ctrl+4</td></tr>
       <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>Enter</kbd></span></th><td>เล่นหรือหยุดจังหวะโดยไม่มีเพลง</td></tr>
     </table>
     <p>เลือกจังหวะได้จากเมนูคลิกขวา › จังหวะ มีสามช่า ชะชะช่า <span class="w">กลองยาว</span> รำวง ลำซิ่ง ตะลุง และบีกิน ใช้กับเพลงที่มีอัตราจังหวะ 4/4</p>
@@ -202,7 +211,153 @@ html { scroll-padding-top: 1.5rem; }
       <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>V</kbd></span></th><td>วางลิงก์วิดีโอที่หน้าจอหลักเพื่อเปิดวิดีโอนั้นโดยตรง</td></tr>
     </table>
     <p>เพิ่มหรือนำช่องออกได้ที่ F12 › การค้นหา › รายการช่อง</p>
-    <p>บน Windows มีโปรแกรมที่จำเป็นมาให้แล้ว ส่วน Linux ต้องติดตั้ง libmpv และ <a href="https://github.com/yt-dlp/yt-dlp/releases/latest">yt-dlp</a> รุ่นล่าสุด หากเล่นวิดีโอไม่ได้ ให้อัปเดต yt-dlp ก่อน</p>
+    <p>รุ่น Windows มี libmpv และ yt-dlp มาให้แล้ว ส่วน Linux ต้องติดตั้ง libmpv และ <a href="https://github.com/yt-dlp/yt-dlp/releases/latest">yt-dlp</a> รุ่นล่าสุด หากเล่นวิดีโอไม่ได้ ให้อัปเดต yt-dlp ก่อน</p>
+  </section>
+  <section id="medley">
+    <h2>เมดเลย์</h2>
+    <p>เมดเลย์เล่นเพลงในคิวต่อกันที่ความเร็วเดียว โดยเล่นเฉพาะช่วงที่เลือกของแต่ละเพลง การเลือกช่วงใช้ได้กับเพลง EMK, NCN และ KAR</p>
+    <figure class="clip">
+      <img src="media/medley.webp" width="1280" height="720" loading="lazy" alt="คิวเพลงในโหมดเมดเลย์ และกล่องตัดช่วงของเพลงลาวเจริญศรี ห้อง 7 ถึง 12">
+      <figcaption>แถบสีน้ำเงินคือช่วงที่จะเล่น</figcaption>
+    </figure>
+    <ol>
+      <li>เพิ่มเพลงเข้าคิว แล้วกด <kbd>F4</kbd> เพื่อเปิดเมดเลย์ กดอีกครั้งเพื่อปิด</li>
+      <li>กด <kbd>↑</kbd> หรือ <kbd>↓</kbd> เพื่อเลือกเพลงในคิว แล้วกด <kbd>Space</kbd></li>
+      <li>กด <kbd>←</kbd> <kbd>→</kbd> เพื่อเลื่อนห้องเริ่ม และ <kbd>Ctrl</kbd> <kbd>←</kbd> <kbd>→</kbd> เพื่อเลื่อนห้องจบ</li>
+      <li>กด <kbd>Enter</kbd> เพื่อบันทึก</li>
+    </ol>
+    <p>หากไม่ได้เลือกช่วง โปรแกรมจะเล่น 16 ห้องนับจากเนื้อร้องแรก เมื่อกดเพลงถัดไป เพลงจะเปลี่ยนตอนจบห้อง จังหวะจึงไม่สะดุด</p>
+    <p>ช่วงที่เลือกในคิวใช้กับคิวนั้นเท่านั้น หากต้องการให้เพลงเล่นช่วงเดิมทุกครั้ง ให้บันทึกไว้ที่<a href="#manage">จัดการรายการเพลง</a> ส่วนความเร็วของเมดเลย์กำหนดได้ที่ F12 › การเล่น</p>
+  </section>
+  <section id="manage">
+    <h2>จัดการรายการเพลง</h2>
+    <p>คลิกขวาที่หน้าจอหลัก แล้วเลือก จัดการรายการเพลง เพื่อเพิ่ม แก้ไข หรือลบเพลงในคลัง</p>
+    <figure class="clip">
+      <img src="media/manage.webp" width="1280" height="720" loading="lazy" alt="หน้าต่างจัดการรายการเพลง มีรายชื่อเพลง ช่องแก้ชื่อเพลง ศิลปิน และคีย์ และแถบเวลาสำหรับเลือกช่วงเมดเลย์">
+      <figcaption>คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์</figcaption>
+    </figure>
+    <h3>เพิ่มเพลง</h3>
+    <ol>
+      <li>กด เพิ่มเพลง แล้วเลือกไฟล์ เลือกพร้อมกันได้หลายไฟล์</li>
+      <li>เลือกว่าจะใช้ไฟล์จากที่อยู่ปัจจุบัน คัดลอก หรือย้ายเข้าโฟลเดอร์เพลง</li>
+      <li>แก้รหัสที่ซ้ำ หรือใส่รูปแบบรหัส เช่น <code>YT#####</code> เพื่อให้โปรแกรมใส่เลขที่ว่างให้</li>
+      <li>กดปุ่มเพิ่มที่ด้านล่าง เพลงที่เพิ่มแล้วจะไม่หายเมื่อสแกนใหม่</li>
+    </ol>
+    <p>หากต้องการเก็บคลิปจาก YouTube ไว้ในคลัง ให้กด เพิ่มจาก YouTube แล้วพิมพ์ชื่อเพลงหรือวางลิงก์ ผู้ใช้ต้องปฏิบัติตามเงื่อนไขของ YouTube และกฎหมายลิขสิทธิ์เอง</p>
+    <h3>ลบเพลง</h3>
+    <p>ทำเครื่องหมายหน้าเพลงที่ต้องการ แล้วกด ลบเพลงที่เลือก โปรแกรมจะถามก่อนว่าต้องการลบไฟล์เพลงด้วยหรือไม่ สำหรับเพลงเดียว กด <kbd>Ctrl</kbd> <kbd>Delete</kbd> ขณะค้นหาก็ได้</p>
+  </section>
+  <section id="android">
+    <h2>รีโมตและแอป Android</h2>
+    <p>มีแอป Android สองแอป <a href="https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest">Ultra Karaoke Remote</a> ใช้โทรศัพท์ควบคุมเครื่องที่เล่นเพลง ส่วน <a href="https://github.com/nutthawutkongsopa/ultra-karaoke-mobile/releases/latest">Ultra Karaoke สำหรับ Android</a> เล่นเพลงได้เองบน Android TV โทรศัพท์ และแท็บเล็ต ทั้งสองแอปใช้กับ Android 8 ขึ้นไป</p>
+    <h3>เชื่อมต่อรีโมต</h3>
+    <div class="side">
+      <div>
+        <ol>
+          <li>ที่เครื่องเล่นเพลง เปิด F12 › รีโมต เลือก ควบคุมจากมือถือ Android ได้ แล้วกด บันทึก</li>
+          <li>ให้โทรศัพท์ใช้ Wi-Fi เดียวกับเครื่องเล่นเพลง แล้วเปิดแอป</li>
+          <li>เลือกชื่อเครื่อง แล้วใส่ PIN 6 หลักที่แสดงในหน้ารีโมต</li>
+        </ol>
+        <p>หาก Windows ถามเรื่องไฟร์วอลล์ ให้อนุญาตสำหรับเครือข่ายส่วนตัว</p>
+        <p>ข้อมูลระหว่างแอปกับเครื่องไม่ได้เข้ารหัส ควรใช้เฉพาะเครือข่ายที่ไว้วางใจได้</p>
+      </div>
+      <img src="../img/remote.webp" width="640" height="1422" loading="lazy" alt="หน้ามิกเซอร์ในแอป Ultra Karaoke Remote">
+    </div>
+    <h3>เล่นเพลงบน Android</h3>
+    <ol>
+      <li>เปิดแอปและอนุญาตให้เข้าถึงไฟล์</li>
+      <li>คัดลอกเพลงไปที่โฟลเดอร์ <code>Karaoke</code> และไฟล์ .sf2 ไปที่ <code>Karaoke/SoundFont</code></li>
+      <li>เปิด ตั้งค่า › คลังเพลง แล้วกดสแกนเพลง จากนั้นเลือกซาวด์ฟ้อนท์ที่ ตั้งค่า › ซาวด์ฟ้อนท์</li>
+    </ol>
+    <p>บนโทรทัศน์ กด OK เพื่อค้นหาเพลง กดขึ้นหรือลงเพื่อเปิดคิว และกดย้อนกลับเพื่อเปิดเมนู บนโทรศัพท์ ให้แตะหน้าจอเพื่อเปิดเมนู</p>
+  </section>
+  <section id="tools">
+    <h2>สร้างเพลงและวิดีโอคาราโอเกะ</h2>
+    <p>Utils และ Video ติดตั้งมาพร้อมโปรแกรมหลัก เปิดได้จากเมนูโปรแกรมของเครื่อง บน Linux ต้องมี ffmpeg และ glibc 2.38 ขึ้นไป เช่น Ubuntu 24.04</p>
+    <h3>ทำเพลงด้วย Ultra Karaoke Utils</h3>
+    <ol>
+      <li>กด เปิดไฟล์เพลง หรือลากไฟล์มาวาง</li>
+      <li>กด แยกเสียงร้อง หากเป็น MP3 หรือวิดีโอ แบบเน้นคุณภาพช้ากว่าหลายเท่าและใช้หน่วยความจำประมาณ 8 GB</li>
+      <li>พิมพ์เนื้อเพลง แล้วกด ตัดคำอัตโนมัติ เนื้อเพลงหนึ่งบรรทัดคือหนึ่งบรรทัดบนจอ</li>
+      <li>กด ปาดเนื้ออัตโนมัติ เพื่อจับเวลาของแต่ละคำ แล้วลากคำที่เวลาไม่ตรงบนแถบเวลา</li>
+      <li>กด ส่งออก แล้วเลือก วิดีโอ, 3 ไฟล์ หรือ เข้าคลัง</li>
+    </ol>
+    <p>โปรแกรมจะถามก่อนดาวน์โหลดโมเดล AI ในการใช้งานครั้งแรก หากยังทำไม่เสร็จ กด <kbd>Ctrl</kbd> <kbd>S</kbd> เพื่อบันทึกเป็นโปรเจกต์ไว้ทำต่อ</p>
+    <h3>ส่งออกวิดีโอด้วย Ultra Karaoke Video</h3>
+    <p>ค้นหาเพลงจากคลัง กำหนดฟอนต์ สี และพื้นหลัง แล้วกด ส่งออกวิดีโอ จะได้ไฟล์ MP4 ความละเอียด 1080p เลื่อนดูตัวอย่างได้ก่อนส่งออก</p>
+  </section>
+  <section id="keys">
+    <h2>ปุ่มลัดทั้งหมด</h2>
+    <p>ดูรายการนี้ในโปรแกรมได้ที่ F12 › ปุ่มลัด</p>
+    <h3>ค้นหาและคิว</h3>
+    <table>
+      <tr><th scope="row">พิมพ์ข้อความ</th><td>ค้นหาเพลงด้วยรหัส ชื่อเพลง หรือศิลปิน</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>←</kbd> <kbd>→</kbd></span></th><td>เปิดผลการค้นหาล่าสุด และเลื่อนดูผลการค้นหา</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Tab</kbd></span></th><td>เปลี่ยนโหมดค้นหา</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Shift</kbd> <kbd>Tab</kbd></span></th><td>สลับระหว่างคลังเพลงกับ YouTube</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Enter</kbd></span></th><td>เพิ่มเพลงเข้าคิว หรือเล่นเพลงที่เลือกในคิวทันที</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>V</kbd></span></th><td>เปิดวิดีโอจากลิงก์ที่คัดลอกไว้</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>Delete</kbd></span></th><td>ลบเพลงออกจากคลัง ขณะค้นหา</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>↑</kbd> <kbd>↓</kbd></span></th><td>เปิดคิวและเลือกเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>PgUp</kbd> <kbd>PgDn</kbd></span></th><td>เลื่อนลำดับเพลงในคิว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>←</kbd> <kbd>→</kbd></span></th><td>เลือกโปรไฟล์มิกเซอร์ให้เพลง ขณะเปิดคิว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>S</kbd></span></th><td>บันทึกรายการเล่น ขณะเปิดคิว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>O</kbd></span></th><td>เปิดรายการเล่น ขณะเปิดคิว</td></tr>
+    </table>
+    <h3>เล่นเพลง</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>F5</kbd></span></th><td>เล่น</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F6</kbd></span></th><td>พัก</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F7</kbd></span></th><td>หยุด</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Home</kbd></span></th><td>เริ่มเพลงใหม่ หรือเล่นเพลงล่าสุดหากไม่มีเพลงเล่นอยู่</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F8</kbd></span></th><td>เพลงก่อนหน้า</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F9</kbd></span></th><td>เพลงถัดไป ใช้ปุ่ม End ก็ได้</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Insert</kbd> <kbd>Delete</kbd></span></th><td>เพิ่มหรือลดคีย์</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>←</kbd> <kbd>→</kbd></span></th><td>ลดหรือเพิ่มความเร็ว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span></th><td>เพิ่มหรือลดระดับเสียง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F1</kbd></span></th><td>เปิดหรือปิดเสียงร้องนำ ใช้ปุ่ม * ก็ได้</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Shift</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span></th><td>ปรับระดับเสียงร้องของเพลงที่มีแทร็กเสียงร้องแยก</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Space</kbd></span></th><td>แสดงรายละเอียดเพลงและแถบควบคุม หรือเลือกช่วงเมดเลย์ขณะเปิดคิว</td></tr>
+    </table>
+    <h3>เสียงและจังหวะ</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>F2</kbd></span></th><td>มิกเซอร์ 16 ช่อง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F3</kbd></span></th><td>เอฟเฟกต์</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F10</kbd></span></th><td>ซินธ์มิกเซอร์</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F4</kbd></span></th><td>เปิดหรือปิดเมดเลย์</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>R</kbd></span></th><td>ใช้จังหวะที่เลือกแทนกลองของเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>Enter</kbd></span></th><td>เล่นหรือหยุดจังหวะโดยไม่มีเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>1</kbd></span></th><td>ท่อนส่ง ใช้ได้ตั้งแต่ Ctrl+1 ถึง Ctrl+4</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>M</kbd></span></th><td>กลองจากคีย์บอร์ด กด Ctrl กับ M K J H L U I O หรือ P</td></tr>
+    </table>
+    <h3>หน้าจอ</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>F11</kbd></span></th><td>เต็มจอ</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F12</kbd></span></th><td>ตั้งค่า</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>B</kbd></span></th><td>แสดงหรือซ่อนแถบความคืบหน้า</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Esc</kbd></span></th><td>ปิดหน้าต่างที่เปิดอยู่</td></tr>
+      <tr><th scope="row">คลิกขวา</th><td>เมนูหลัก</td></tr>
+    </table>
+  </section>
+  <section id="help">
+    <h2>แก้ปัญหาที่พบบ่อย</h2>
+    <h3>เพลง MIDI ไม่มีเสียง</h3>
+    <p>ตรวจสอบว่าได้เพิ่มไฟล์ .sf2 ที่ F12 › ซาวด์ฟ้อนท์ แล้ว หากมีแล้ว ให้ตรวจสอบอุปกรณ์เสียงออกที่ F12 › เสียงและอุปกรณ์</p>
+    <h3>ค้นหาเพลงที่เพิ่งคัดลอกมาไม่พบ</h3>
+    <p>กด สแกนเพลงตอนนี้ ที่ F12 › คลังเพลง อีกครั้ง หากโฟลเดอร์มีไฟล์ <code>Data/SONG.DBF</code> โปรแกรมจะอ่านรายชื่อเพลง MIDI จากไฟล์นั้น เพลงที่ไม่อยู่ในรายชื่อให้เพิ่มที่<a href="#manage">จัดการรายการเพลง</a></p>
+    <h3>เพลงเดียวกันขึ้นสองรายการ</h3>
+    <p>มักเกิดจากมีทั้งไฟล์ .zip และเพลงที่แตกออกมาแล้วในโฟลเดอร์เดียวกัน ให้เก็บไว้อย่างเดียว แล้วสแกนใหม่</p>
+    <h3>เล่น MP3 หรือวิดีโอบน Linux ไม่ได้</h3>
+    <p>ติดตั้ง libmpv ก่อน บน Ubuntu และ Debian ใช้คำสั่ง <code>sudo apt install libmpv2</code></p>
+    <h3>เล่นวิดีโอจาก YouTube ไม่ได้</h3>
+    <p>อัปเดต yt-dlp ก่อน บน Windows ให้เรียกใช้ <code>yt-dlp.exe -U</code> ในโฟลเดอร์ของโปรแกรม บน Linux ให้ดาวน์โหลดจาก<a href="https://github.com/yt-dlp/yt-dlp/releases/latest">หน้าของ yt-dlp</a> เพราะรุ่นจาก apt มักเก่าเกินไป</p>
+    <h3>แอปรีโมตหาเครื่องไม่พบ</h3>
+    <p>ตรวจสอบว่าโทรศัพท์ใช้ Wi-Fi เดียวกัน และไฟร์วอลล์อนุญาตพอร์ต 47810 หากยังไม่พบ ให้ใส่ที่อยู่ที่แสดงใน F12 › รีโมต ลงในแอป</p>
+    <h3>ปรับมิกเซอร์หรือจังหวะจากโทรศัพท์ไม่ได้</h3>
+    <p>ปิดหน้าตั้งค่า (F12) ที่เครื่องเล่นเพลงก่อน</p>
+    <h3>เพลงถัดไปไม่เล่นต่อเอง</h3>
+    <p>เปิด เล่นเพลงถัดไปในคิวอัตโนมัติ ที่ F12 › การเล่น</p>
+    <p>หากยังแก้ไม่ได้ ให้<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/issues">แจ้งปัญหา</a>พร้อมระบุรุ่นของโปรแกรม ดูได้จากเมนูคลิกขวา › เกี่ยวกับ</p>
   </section>
   </main>
 </div>
@@ -213,9 +368,9 @@ html { scroll-padding-top: 1.5rem; }
   </div>
 </footer>
 <script>
-const CUES = {"start": [[0, ["F12"], "เปิดหน้าตั้งค่า"], [3.2, [], "กด “เพิ่มโฟลเดอร์” แล้วเลือกโฟลเดอร์เพลง"], [6.4, [], "กด “สแกนเพลงตอนนี้” เพื่อสร้างรายชื่อเพลง"], [9.6, [], "เปิดหน้า “ซาวด์ฟ้อนท์” แล้วเพิ่มไฟล์ .sf2"], [14.8, [], "กด “บันทึก” เพื่อใช้การตั้งค่า"], [17.6, ["Esc"], "ปิดหน้าตั้งค่า พร้อมร้องเพลง"]], "sing": [[0, [], "พิมพ์ชื่อเพลง ศิลปิน หรือรหัสเพลงได้ทันที"], [3.5, ["←", "→"], "ดูเพลงอื่นในผลการค้นหา"], [6.5, [], "พิมพ์ต่อเพื่อค้นหาให้แคบลง"], [8.8, ["Enter"], "เพิ่มเข้าคิว และเริ่มเล่นหากยังไม่มีเพลงเล่นอยู่"], [13.5, [], "จุดนับถอยหลังบอกจังหวะเริ่มร้อง เนื้อเพลงเปลี่ยนสีตามจังหวะ"]], "queue": [[0, ["↑", "↓"], "เปิดคิวและเลือกเพลง"], [4.7, ["PgUp", "PgDn"], "เลื่อนลำดับเพลงในคิว"], [7.1, ["Insert"], "เพิ่มคีย์ครั้งละครึ่งเสียง"], [11.8, ["Delete"], "ลดคีย์"], [15.0, ["Ctrl", "←", "→"], "ปรับความเร็วครั้งละ 1 BPM"], [19.0, ["Space"], "ดูรายละเอียดเพลงและแถบควบคุม"]], "mixer": [[0, ["F10"], "เปิดซินธ์มิกเซอร์"], [3.8, [], "ลากเฟดเดอร์เพื่อปรับเสียงของเครื่องดนตรีนั้น"], [7.4, [], "กด S เพื่อฟังเฉพาะเครื่องนั้น หรือ M เพื่อปิดเสียง"], [10.5, ["Ctrl", "R"], "เปลี่ยนกลองของเพลงเป็นจังหวะที่เลือก เช่น สามช่า"], [18.4, ["Ctrl", "1"], "เล่นท่อนส่ง มีให้เลือกตั้งแต่ 1 ถึง 4"], [23.0, ["Ctrl", "R"], "กดอีกครั้งเพื่อกลับไปใช้กลองของเพลง"]], "youtube": [[0, ["Shift", "Tab"], "สลับไปค้นหาจาก YouTube"], [2.9, [], "พิมพ์ชื่อเพลง"], [5.7, ["Enter"], "เริ่มค้นหา"], [13.3, ["←", "→"], "เลือกวิดีโอ แล้วกด Enter เพื่อเพิ่มเข้าคิว"]]};
+const CUES = {"start": [[0, ["F12"], "เปิดหน้าตั้งค่า"], [3.2, [], "กด “เพิ่มโฟลเดอร์” แล้วเลือกโฟลเดอร์เพลง"], [6.4, [], "กด “สแกนเพลงตอนนี้” เพื่อสร้างรายชื่อเพลง"], [9.6, [], "เปิดหน้า “ซาวด์ฟ้อนท์” แล้วเพิ่มไฟล์ .sf2"], [14.8, [], "กด “บันทึก” เพื่อใช้การตั้งค่า"], [17.6, ["Esc"], "ปิดหน้าตั้งค่า"]], "sing": [[0, [], "พิมพ์ชื่อเพลง ศิลปิน หรือรหัสเพลงได้ทันที"], [3.5, ["←", "→"], "ดูเพลงอื่นในผลการค้นหา"], [6.5, [], "พิมพ์ต่อเพื่อค้นหาให้แคบลง"], [8.8, ["Enter"], "เพิ่มเข้าคิว และเริ่มเล่นหากยังไม่มีเพลงเล่นอยู่"], [13.5, [], "จุดนับถอยหลังบอกจังหวะเริ่มร้อง เนื้อเพลงเปลี่ยนสีตามจังหวะ"]], "queue": [[0, ["↑", "↓"], "เปิดคิวและเลือกเพลง"], [4.7, ["PgUp", "PgDn"], "เลื่อนลำดับเพลงในคิว"], [7.1, ["Insert"], "เพิ่มคีย์ครั้งละครึ่งเสียง"], [11.8, ["Delete"], "ลดคีย์"], [15.0, ["Ctrl", "←", "→"], "ปรับความเร็วครั้งละ 1 BPM"], [19.0, ["Space"], "ดูรายละเอียดเพลงและแถบควบคุม"]], "mixer": [[0, ["F10"], "เปิดซินธ์มิกเซอร์"], [3.8, [], "ลากเฟดเดอร์เพื่อปรับเสียงของเครื่องดนตรีนั้น"], [7.4, [], "กด S เพื่อฟังเฉพาะเครื่องนั้น หรือ M เพื่อปิดเสียง"], [10.5, ["Ctrl", "R"], "เปลี่ยนกลองของเพลงเป็นจังหวะที่เลือก เช่น สามช่า"], [18.4, ["Ctrl", "1"], "เล่นท่อนส่ง มีให้เลือกตั้งแต่ 1 ถึง 4"], [23.0, ["Ctrl", "R"], "กดอีกครั้งเพื่อกลับไปใช้กลองของเพลง"]], "youtube": [[0, ["Shift", "Tab"], "สลับไปค้นหาจาก YouTube"], [2.9, [], "พิมพ์ชื่อเพลง"], [5.7, ["Enter"], "เริ่มค้นหา"], [13.3, ["←", "→"], "เลือกวิดีโอ แล้วกด Enter เพื่อเพิ่มเข้าคิว"]]};
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const clips = [...document.querySelectorAll('.clip')];
+const clips = [...document.querySelectorAll('.clip:has(video)')];
 const seen = new IntersectionObserver(es => es.forEach(e => {
   const v = e.target;
   if (!e.isIntersecting) { if (!v.paused) { v.pause(); v.dataset.auto = 1; } }
