@@ -128,8 +128,24 @@ fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
 /// Official karaoke videos for `query`, best match first (blocking; run it off the UI thread).
 /// Official = from `channels`, or with `verified` also from verified channels that say so.
 pub fn search(query: &str, channels: &[Channel], verified: bool) -> Result<Vec<Song>, String> {
-    let v = ytdlp(&format!("ytsearch30:{query} คาราโอเกะ official karaoke"), t("ค้นใน YouTube ไม่สำเร็จ"))?;
-    Ok(v["entries"].as_array().into_iter().flatten().filter(|e| official(e, channels, verified)).filter_map(song).collect())
+    // Titles mostly start with "คาราโอเกะ"; extra words push some of those out but bring in others, so ask both ways.
+    let ask = |words: String| ytdlp(&format!("ytsearch30:{words}"), t("ค้นใน YouTube ไม่สำเร็จ"));
+    let (plain, more) = std::thread::scope(|s| {
+        let more = s.spawn(|| ask(format!("คาราโอเกะ {query} official karaoke")));
+        (ask(format!("คาราโอเกะ {query}")), more.join().unwrap())
+    });
+    let found = match (plain, more) {
+        (Err(e), Err(_)) => return Err(e),
+        (a, b) => [a, b].into_iter().flatten().collect::<Vec<_>>(),
+    };
+    Ok(merge(&found, channels, verified))
+}
+
+/// The official videos of several searches, each once.
+fn merge(found: &[Value], channels: &[Channel], verified: bool) -> Vec<Song> {
+    let mut seen = std::collections::HashSet::new();
+    let all = found.iter().filter_map(|v| v["entries"].as_array()).flatten();
+    all.filter(|e| official(e, channels, verified)).filter_map(song).filter(|s| seen.insert(s.path.clone())).collect()
 }
 
 /// Videos to add to the library: the one a link leads to, official or not, else what a search finds (blocking).
@@ -217,6 +233,14 @@ mod tests {
     }
 
     #[test]
+    fn merged_searches() {
+        let list = default_channels();
+        let v = |ids: &[&str]| json!({"entries": ids.iter().map(|id| json!({"id": id, "title": "คาราโอเกะ", "channel_id": list[0].id, "duration": 300.0})).collect::<Vec<_>>()});
+        let got = merge(&[v(&["a", "b"]), v(&["b", "c"])], &list, false);
+        assert_eq!(got.iter().map(|s| &s.path[s.path.len() - 1..]).collect::<String>(), "abc");
+    }
+
+    #[test]
     fn known_errors() {
         assert!(known("ERROR: [youtube] 00000000000: This video is unavailable").is_some());
         assert!(known("ERROR: Unable to download API page: Failed to resolve 'www.youtube.com'").is_some());
@@ -246,6 +270,9 @@ mod tests {
         let one = find("https://www.youtube.com/watch?v=IAL4GxuFHG0&list=RDIAL4GxuFHG0", &[], false).unwrap();
         assert_eq!((one.len(), one[0].path.as_str()), (1, "https://www.youtube.com/watch?v=IAL4GxuFHG0"));
         assert!(find("@gmmkaraoke", &[], false).is_err());
+        // YouTube ranks this one out when the title's own words are not first
+        let found = search("อดีตฮักมักสาวครู", &default_channels(), false).unwrap();
+        assert!(found.iter().any(|s| s.title.contains("มักสาวครู") && s.title.contains("Original Karaoke")), "{:?}", found.iter().map(|s| &s.title).collect::<Vec<_>>());
         println!("{:?}", channel("@nosuchchannel998877").unwrap_err());
     }
 
