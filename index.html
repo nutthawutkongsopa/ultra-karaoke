@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ultra Karaoke โปรแกรมคาราโอเกะฟรี เล่น EMK NCN MIDI บน Windows และ Linux</title>
-<meta name="description" content="โปรแกรมคาราโอเกะฟรีสำหรับ Windows และ Linux เปิดเพลง EMK, NCN, KAR, MP3 และวิดีโอได้ เนื้อเพลงวิ่งตามจังหวะ ปรับคีย์ ปรับความเร็ว ต่อเมดเลย์ และแต่งเสียงเครื่องดนตรีเองได้">
+<meta name="description" content="โปรแกรมคาราโอเกะฟรีสำหรับ Windows และ Linux รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ แสดงเนื้อเพลงตามจังหวะ ปรับคีย์และความเร็วได้ พร้อมเมดเลย์และซินธ์มิกเซอร์">
 <link rel="canonical" href="https://nutthawutkongsopa.github.io/ultra-karaoke/">
 <link rel="icon" href="img/icon.png">
 <link rel="preload" href="fonts/noto-sans-thai-thai.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,7 +14,7 @@
 <meta property="og:locale" content="th_TH">
 <meta property="og:site_name" content="Ultra Karaoke">
 <meta property="og:title" content="Ultra Karaoke โปรแกรมคาราโอเกะฟรี">
-<meta property="og:description" content="เปิดเพลง EMK, NCN, KAR, MP3 และวิดีโอ ร้องได้ทั้งบน Windows และ Linux">
+<meta property="og:description" content="รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ ใช้งานได้บน Windows และ Linux">
 <meta property="og:url" content="https://nutthawutkongsopa.github.io/ultra-karaoke/">
 <meta property="og:image" content="https://nutthawutkongsopa.github.io/ultra-karaoke/img/og.png">
 <meta property="og:image:width" content="1200">
@@ -26,7 +26,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Ultra Karaoke",
-  "description": "โปรแกรมคาราโอเกะฟรี เปิดเพลง EMK, NCN, KAR, MP3 และวิดีโอ",
+  "description": "โปรแกรมคาราโอเกะฟรี รองรับไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "Windows 10, Windows 11, Linux",
   "inLanguage": ["th", "en"],
@@ -61,6 +61,7 @@ h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); font-weight: 700; color:
 h3 { font-size: 1.25rem; font-weight: 700; margin-bottom: .25rem; }
 p { max-width: 75ch; text-wrap: balance; }
 section { padding-block: clamp(3.5rem, 8vw, 6.5rem); }
+.w { white-space: nowrap; }
 img { display: block; max-width: 100%; height: auto; }
 
 /* the first screen is the stage */
@@ -141,22 +142,22 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 <header class="stage">
   <nav class="wrap bar" aria-label="เมนูหลัก">
     <b><img src="img/icon.png" width="36" height="36" alt="">Ultra Karaoke</b>
-    <a href="#files">ไฟล์ที่เปิดได้</a>
+    <a href="#files">ไฟล์ที่รองรับ</a>
     <a href="#keys">ปุ่มลัด</a>
     <a href="#install">ติดตั้ง</a>
     <a href="https://github.com/nutthawutkongsopa/ultra-karaoke">GitHub</a>
   </nav>
   <div class="wrap lyrics">
     <div class="count" aria-hidden="true"><i></i><i></i><i></i></div>
-    <h1><span data-text="โปรแกรมคาราโอเกะฟรี">โปรแกรมคาราโอเกะฟรี</span> <span data-text="เล่นได้ทั้ง EMK, NCN">เล่นได้ทั้ง EMK, NCN</span></h1>
+    <h1><span data-text="โปรแกรมคาราโอเกะฟรี">โปรแกรมคาราโอเกะฟรี</span> <span data-text="รองรับ EMK และ NCN">รองรับ EMK และ NCN</span></h1>
   </div>
   <div class="wrap lead">
-    <p>มีเพลงคาราโอเกะอยู่ในเครื่องแล้ว เปิดร้องได้เลย ทั้ง EMK, NCN, KAR, MP3 และวิดีโอ ใช้ได้ทั้ง Windows และ Linux</p>
+    <p>Ultra Karaoke เล่นเพลงคาราโอเกะที่มีอยู่ในเครื่องของคุณ ทั้งไฟล์ EMK, NCN, KAR, MP3 และวิดีโอ <span class="w">ใช้งาน</span>ได้บน Windows และ Linux</p>
     <div class="get">
       <a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดสำหรับ Windows</a>
       <a class="btn second" href="#linux">ติดตั้งบน Linux</a>
     </div>
-    <small>โอเพนซอร์ส ใช้ฟรี รองรับ Windows 10 ขึ้นไป และ Linux 64 บิต</small>
+    <small>ซอฟต์แวร์โอเพนซอร์ส ไม่มี<span class="w">ค่าใช้จ่าย</span> รองรับ Windows 10 ขึ้นไป และ Linux แบบ 64 บิต</small>
   </div>
 </header>
 
@@ -164,19 +165,19 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 <section>
   <figure class="wrap">
     <img class="shot" src="img/stage.webp" srcset="img/stage-720.webp 720w, img/stage.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="หน้าจอ Ultra Karaoke มีเนื้อเพลงสองบรรทัด คำที่ร้องไปแล้วเป็นสีน้ำเงิน">
-    <figcaption>หน้าจอตอนร้อง เนื้อเพลงเปลี่ยนสีตามจังหวะ ก่อนเข้าท่อนร้องมีจุดนับถอยหลังให้</figcaption>
+    <figcaption>หน้าจอขณะร้องเพลง เนื้อเพลงเปลี่ยนสีตามจังหวะ และมีจุด<span class="w">นับถอยหลัง</span>ก่อนเริ่มท่อนร้อง</figcaption>
   </figure>
 </section>
 
 <section class="files" id="files">
   <div class="wrap">
-    <h2>เปิดไฟล์อะไรได้บ้าง</h2>
-    <p>ใครใช้ eXtreme Karaoke อยู่ แค่เลือกโฟลเดอร์ของ eXtreme เพลงที่มีอยู่ก็จะขึ้นมาให้ทั้งหมด</p>
+    <h2>ไฟล์ที่รองรับ</h2>
+    <p>ผู้ที่ใช้ eXtreme Karaoke อยู่แล้วสามารถเลือกโฟลเดอร์ของ eXtreme Karaoke เพื่อนำรายชื่อเพลงทั้งหมดมาใช้ได้ทันที</p>
     <table>
       <tr><th scope="row">EMK</th><td>ไฟล์ <code>.emk</code> ของ eXtreme Karaoke (เฉพาะเพลง MIDI)</td></tr>
-      <tr><th scope="row">NCN</th><td><code>.mid</code> <code>.lyr</code> <code>.cur</code> จะแยกโฟลเดอร์ Song, Lyrics, Cursor หรือเก็บไว้ด้วยกันก็ได้</td></tr>
+      <tr><th scope="row">NCN</th><td><code>.mid</code> <code>.lyr</code> <code>.cur</code> แยกเก็บในโฟลเดอร์ Song, Lyrics และ Cursor หรือเก็บรวมในโฟลเดอร์เดียวกัน</td></tr>
       <tr><th scope="row">KAR / MIDI</th><td><code>.kar</code> และ <code>.mid</code> ที่มีเนื้อเพลงอยู่ในไฟล์</td></tr>
-      <tr><th scope="row">MP3 / เสียง</th><td><code>.mp3</code> <code>.ogg</code> <code>.m4a</code> <code>.flac</code> จะใส่เนื้อเพลงหรือแยกแทร็กเสียงร้องด้วยก็ได้</td></tr>
+      <tr><th scope="row">MP3 / เสียง</th><td><code>.mp3</code> <code>.ogg</code> <code>.m4a</code> <code>.flac</code> เพิ่มเนื้อเพลงและแทร็กเสียงร้อง<span class="w">แยกต่างหาก</span>ได้</td></tr>
       <tr><th scope="row">วิดีโอ</th><td><code>.mp4</code> <code>.mkv</code> <code>.avi</code> <code>.mpg</code> <code>.vob</code> <code>.dat</code> <code>.wmv</code> <code>.mov</code> <code>.webm</code></td></tr>
     </table>
   </div>
@@ -184,15 +185,15 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 
 <section id="keys">
   <div class="wrap">
-    <h2>ใช้คีย์บอร์ดอย่างเดียวก็ร้องได้</h2>
-    <p>อยากร้องเพลงไหน พิมพ์ชื่อเพลง ชื่อนักร้อง หรือรหัสเพลงได้เลย เจอแล้วกด Enter เพลงก็เข้าคิว</p>
+    <h2>ควบคุมด้วยคีย์บอร์ด</h2>
+    <p>พิมพ์ชื่อเพลง ชื่อศิลปิน หรือรหัสเพลงเพื่อค้นหา แล้วกด Enter เพื่อเพิ่มเพลงเข้าคิว</p>
     <dl class="keys">
-      <div><dt><kbd>Insert</kbd> <kbd>Delete</kbd></dt><dd><h3>เพิ่มคีย์ ลดคีย์</h3><p>ปรับได้ถึง 12 ขั้น และตั้งคีย์รอไว้ให้แต่ละเพลงในคิวได้ ถ้าเพลงเร็วหรือช้าไป กด Ctrl กับลูกศรซ้ายหรือขวา</p></dd></div>
-      <div><dt><kbd>F1</kbd></dt><dd><h3>เปิดหรือปิดเสียงร้องนำ</h3><p>ใช้กับ MP3 และวิดีโอที่แยกเสียงร้องไว้คนละข้างหรือคนละแทร็กได้ด้วย</p></dd></div>
-      <div><dt><kbd>Shift</kbd> <kbd>Tab</kbd></dt><dd><h3>หาคาราโอเกะจาก YouTube</h3><p>ในเครื่องไม่มีเพลงที่อยากร้อง ก็ค้นจากช่องของค่ายเพลง ศิลปิน และคนทำคาราโอเกะ แล้วเอามาต่อคิวได้เลย</p></dd></div>
-      <div><dt><kbd>F4</kbd></dt><dd><h3>ร้องเมดเลย์</h3><p>เพลงในคิวจะเล่นต่อกันด้วยความเร็วเดียวกัน เลือกเอาเฉพาะช่วงที่อยากร้องของแต่ละเพลงได้</p></dd></div>
-      <div><dt><kbd>Ctrl</kbd> <kbd>R</kbd></dt><dd><h3>เปลี่ยนจังหวะกลอง</h3><p>เปลี่ยนเพลง MIDI ให้เป็นสามช่า รำวง ลำซิ่ง หรือตะลุง มีท่อนส่งให้กด และทำจังหวะของตัวเองได้</p></dd></div>
-      <div><dt><kbd>F10</kbd></dt><dd><h3>ซินธ์มิกเซอร์</h3><p>ปรับเสียงดังเบาของเครื่องดนตรีได้ 42 กลุ่ม เปลี่ยนเสียงด้วยซาวด์ฟ้อนท์หรือปลั๊กอิน VST แล้วบันทึกเก็บไว้ใช้กับเพลงอื่นได้</p></dd></div>
+      <div><dt><kbd>Insert</kbd> <kbd>Delete</kbd></dt><dd><h3>ปรับคีย์</h3><p>เพิ่มหรือลดได้สูงสุด 12 ขั้น และกำหนดคีย์<span class="w">ล่วงหน้า</span>ให้แต่ละเพลงในคิวได้ หากต้องการปรับความเร็ว ให้กด Ctrl พร้อมลูกศรซ้ายหรือขวา</p></dd></div>
+      <div><dt><kbd>F1</kbd></dt><dd><h3>เปิดหรือปิดเสียงร้องนำ</h3><p>ใช้ได้กับ MP3 และวิดีโอที่แยกเสียงร้องไว้คนละข้างหรือคนละแทร็กด้วย</p></dd></div>
+      <div><dt><kbd>Shift</kbd> <kbd>Tab</kbd></dt><dd><h3>ค้นหาคาราโอเกะจาก YouTube</h3><p>ค้นหาจากช่องของค่ายเพลง ศิลปิน และผู้ผลิตคาราโอเกะ แล้วเพิ่มเข้าคิวร่วมกับเพลงในเครื่องได้</p></dd></div>
+      <div><dt><kbd>F4</kbd></dt><dd><h3>เมดเลย์</h3><p>เล่นเพลงในคิวต่อเนื่องกันด้วยความเร็วเดียวกัน และเลือกช่วงที่ต้องการร้องของแต่ละเพลงได้</p></dd></div>
+      <div><dt><kbd>Ctrl</kbd> <kbd>R</kbd></dt><dd><h3>เปลี่ยนจังหวะกลอง</h3><p>เปลี่ยนจังหวะของเพลง MIDI เป็นสามช่า รำวง ลำซิ่ง หรือตะลุง มีท่อนส่งให้เลือกใช้ และสร้างจังหวะเองได้</p></dd></div>
+      <div><dt><kbd>F10</kbd></dt><dd><h3>ซินธ์มิกเซอร์</h3><p>ปรับระดับเสียงแยกตามกลุ่มเครื่องดนตรี 42 กลุ่ม เปลี่ยนเสียงด้วยซาวด์ฟ้อนท์หรือปลั๊กอิน VST และบันทึกเป็นโปรไฟล์เพื่อใช้กับเพลงอื่นได้</p></dd></div>
     </dl>
   </div>
 </section>
@@ -200,17 +201,17 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 <section class="mixer">
   <figure class="wrap">
     <img class="shot" src="img/mixer.webp" srcset="img/mixer-720.webp 720w, img/mixer.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="ซินธ์มิกเซอร์ของ Ultra Karaoke มีรูปเครื่องดนตรีพร้อมที่ปรับเสียงของแต่ละเครื่อง">
-    <figcaption>ซินธ์มิกเซอร์ ปรับเสียงและใส่เอฟเฟกต์ให้เครื่องดนตรีทีละชิ้นได้</figcaption>
+    <figcaption>ซินธ์มิกเซอร์สำหรับปรับเสียงและใส่เอฟเฟกต์แยกตามเครื่องดนตรี</figcaption>
   </figure>
 </section>
 
 <section class="tools">
   <div class="wrap">
-    <h2>ทำคาราโอเกะเองก็ได้</h2>
-    <p style="margin-bottom:1.5rem">มีอีกสองโปรแกรมแถมมาให้ตอนติดตั้ง</p>
+    <h2>สร้างเพลงคาราโอเกะ</h2>
+    <p style="margin-bottom:1.5rem">ชุดติดตั้งมีโปรแกรมสำหรับสร้างเพลงคาราโอเกะให้อีกสองโปรแกรม</p>
     <div class="two">
-      <div><h3>Ultra Karaoke Utils</h3><p>เอาเพลงที่มีมาทำเป็นคาราโอเกะ โปรแกรมช่วยตัดเสียงร้อง แบ่งคำ และจับเนื้อเพลงให้ตรงจังหวะ ตรงไหนยังไม่พอดีก็แก้เองได้ ใช้ครั้งแรกต้องโหลดโมเดล AI ก่อน</p></div>
-      <div><h3>Ultra Karaoke Video</h3><p>ทำเพลงในคลังให้เป็นวิดีโอคาราโอเกะ MP4 แบบ 1080p เลือกฟอนต์ สี และพื้นหลังเองได้</p></div>
+      <div><h3>Ultra Karaoke Utils</h3><p>ตัดเสียงร้องออกจากเพลง แบ่งคำ และจับเวลาเนื้อเพลงให้โดยอัตโนมัติ จากนั้นปรับแก้เองได้ <span class="w">การใช้งาน</span>ครั้งแรกต้องดาวน์โหลดโมเดล AI ก่อน</p></div>
+      <div><h3>Ultra Karaoke Video</h3><p>ส่งออกเพลงในคลังเป็นวิดีโอคาราโอเกะ MP4 <span class="w">ความละเอียด</span> 1080p โดยกำหนดฟอนต์ สี และพื้นหลังได้</p></div>
     </div>
   </div>
 </section>
@@ -222,19 +223,19 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
       <div>
         <h3>Windows</h3>
         <ol>
-          <li><a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดตัวติดตั้ง</a> แล้วเปิดไฟล์</li>
-          <li>ถ้า Windows ขึ้นเตือน ให้กด More info แล้วกด Run anyway (ตัวติดตั้งยังไม่มีลายเซ็นดิจิทัล)</li>
-          <li>เปิดโปรแกรม กด <kbd>F12</kbd> แล้วเลือกโฟลเดอร์เพลงกับไฟล์ซาวด์ฟ้อนท์</li>
+          <li><a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe">ดาวน์โหลดตัวติดตั้ง</a>และเปิดไฟล์</li>
+          <li>หาก Windows แสดงคำเตือน ให้กด More info แล้วเลือก Run anyway เนื่องจากตัวติดตั้งยังไม่มี<span class="w">ลายเซ็นดิจิทัล</span></li>
+          <li>เปิดโปรแกรม กด <kbd>F12</kbd> แล้วเลือกโฟลเดอร์เพลงและไฟล์ซาวด์ฟ้อนท์</li>
         </ol>
-        <p>ไม่อยากติดตั้งก็<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip">โหลดไฟล์ zip</a> มาแตกแล้วเปิดใช้ได้เลย</p>
+        <p>หากไม่ต้องการติดตั้ง ให้<a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip">ดาวน์โหลดไฟล์ zip</a> แล้วแตกไฟล์เพื่อ<span class="w">ใช้งาน</span>ได้ทันที</p>
       </div>
       <div id="linux">
         <h3>Linux</h3>
-        <p>เปิด Terminal แล้ววางคำสั่งนี้ ไม่ต้องใช้ sudo</p>
+        <p>เปิด Terminal แล้วเรียกใช้<span class="w">คำสั่ง</span>ต่อไปนี้ โดยไม่ต้องใช้ sudo</p>
         <pre><code>curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash</code></pre>
-        <p>ติดตั้งเสร็จแล้วกด <kbd>F12</kbd> เลือกโฟลเดอร์เพลงกับไฟล์ซาวด์ฟ้อนท์เหมือนบน Windows</p>
-        <p>ถ้าจะเปิด MP3 หรือวิดีโอ ต้องมี libmpv ด้วย Ubuntu กับ Debian ลงได้ด้วย <code>sudo apt install libmpv2</code></p>
-        <p>Utils กับ Video ใช้ได้บน Ubuntu 24.04 ขึ้นไป หรือ Linux อื่นที่มี glibc 2.38 ขึ้นไป</p>
+        <p>เมื่อติดตั้งเสร็จ ให้กด <kbd>F12</kbd> แล้วเลือกโฟลเดอร์เพลงและไฟล์ซาวด์ฟ้อนท์</p>
+        <p>การเล่น MP3 และวิดีโอต้องใช้ libmpv สำหรับ Ubuntu และ Debian ติดตั้งได้ด้วย<span class="w">คำสั่ง</span> <code>sudo apt install libmpv2</code></p>
+        <p>Utils และ Video ต้องใช้ Ubuntu 24.04 ขึ้นไป หรือ Linux ที่มี glibc 2.38 ขึ้นไป</p>
       </div>
     </div>
   </div>
@@ -243,10 +244,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 <section style="padding-top:0">
   <div class="wrap">
     <h2>คำถามที่พบบ่อย</h2>
-    <details><summary>มีเพลงแถมมาให้ไหม</summary><p>ไม่มี ต้องใช้เพลงที่คุณมีอยู่เอง หรือค้นคาราโอเกะจาก YouTube ในโปรแกรม</p></details>
-    <details><summary>ซาวด์ฟ้อนท์คืออะไร จำเป็นไหม</summary><p>คือไฟล์ <code>.sf2</code> ที่เก็บเสียงเครื่องดนตรีไว้ ถ้าจะเปิดเพลง EMK, NCN หรือ KAR ต้องมี ไม่งั้นจะไม่มีเสียง เลือกไฟล์ได้ที่ F12 › ซาวด์ฟ้อนท์ ถ้าเปิดแค่ MP3 กับวิดีโอก็ไม่ต้องใช้</p></details>
-    <details><summary>เปิดเพลงจาก YouTube ไม่ได้ ทำยังไงดี</summary><p>ลองอัปเดต yt-dlp ก่อน บน Windows ให้รัน <code>yt-dlp.exe -U</code> ในโฟลเดอร์ของโปรแกรม บน Linux ให้โหลดรุ่นล่าสุดจาก<a href="https://github.com/yt-dlp/yt-dlp/releases/latest">หน้าของ yt-dlp</a> เพราะรุ่นที่ลงผ่าน apt มักเก่าไป</p></details>
-    <details><summary>เปลี่ยนเมนูเป็นภาษาอังกฤษได้ไหม</summary><p>ได้ คลิกขวาที่หน้าจอ เลือก ภาษา แล้วเลือก English</p></details>
+    <details><summary>โปรแกรมมีเพลงให้หรือไม่</summary><p>ไม่มี ผู้ใช้ต้องเตรียมไฟล์เพลงเอง หรือค้นหาคาราโอเกะจาก YouTube ผ่านโปรแกรม</p></details>
+    <details><summary>ซาวด์ฟ้อนท์คืออะไร และจำเป็นหรือไม่</summary><p>ซาวด์ฟ้อนท์คือไฟล์ <code>.sf2</code> ที่เก็บเสียงเครื่องดนตรี จำเป็นสำหรับเพลง EMK, NCN และ KAR หากไม่มีจะไม่ได้ยินเสียงดนตรี เลือกไฟล์ได้ที่ F12 › ซาวด์ฟ้อนท์ ส่วน MP3 และวิดีโอไม่ต้องใช้</p></details>
+    <details><summary>เล่นเพลงจาก YouTube ไม่ได้ ควรทำอย่างไร</summary><p>ให้อัปเดต yt-dlp เป็นรุ่นล่าสุดก่อน บน Windows ให้เรียกใช้ <code>yt-dlp.exe -U</code> ในโฟลเดอร์ของโปรแกรม บน Linux ให้ดาวน์โหลดจาก<a href="https://github.com/yt-dlp/yt-dlp/releases/latest">หน้าของ <span class="w">yt-dlp</span></a> เนื่องจากรุ่นที่ติดตั้งผ่าน apt มักไม่เป็นรุ่นล่าสุด</p></details>
+    <details><summary>เปลี่ยนเมนูเป็นภาษาอังกฤษได้หรือไม่</summary><p>ได้ โดยคลิกขวาที่หน้าจอ เลือก ภาษา แล้วเลือก English</p></details>
   </div>
 </section>
 
@@ -254,9 +255,9 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
   <div class="wrap">
     <img src="img/donate-promptpay.png" width="240" height="240" loading="lazy" alt="QR พร้อมเพย์สำหรับสนับสนุน Ultra Karaoke">
     <div>
-      <h2>เลี้ยงกาแฟคนทำ</h2>
-      <p>Ultra Karaoke ใช้ได้ฟรี ถ้าชอบก็เลี้ยงกาแฟคนทำสักแก้วได้ สแกนพร้อมเพย์จากแอปธนาคารไหนก็ได้</p>
-      <p>ขอบคุณมากที่ช่วยให้มีแรงทำต่อ ขอให้ร้องเพลงกันสนุกๆ</p>
+      <h2>สนับสนุนผู้พัฒนา</h2>
+      <p>Ultra Karaoke ให้<span class="w">ใช้งาน</span>โดยไม่มี<span class="w">ค่าใช้จ่าย</span> หากต้องการสนับสนุนผู้พัฒนา สามารถสแกน QR พร้อมเพย์ด้วยแอปของทุกธนาคาร</p>
+      <p>ขอขอบคุณทุกการสนับสนุน และขอให้มีความสุขกับการร้องเพลง</p>
     </div>
   </div>
 </section>
@@ -264,8 +265,8 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 
 <footer>
   <div class="wrap">
-    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke#readme">คู่มือ</a>
-    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases">ทุกรุ่น</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke#readme">คู่มือการใช้งาน</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/releases">รุ่นที่เผยแพร่ทั้งหมด</a>
     <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/issues">แจ้งปัญหา</a>
     <span>โปรเจกต์นี้ไม่ได้เกี่ยวข้องกับ eXtreme Karaoke</span>
   </div>
