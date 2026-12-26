@@ -26,6 +26,7 @@ mod vst2;
 mod vst3_host;
 mod youtube;
 mod ytcache;
+mod zipfile;
 
 fn main() -> eframe::Result {
     if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {

@@ -105,7 +105,7 @@ fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
     match a.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(HELP.into()),
         ["keys"] => Ok(KEYS.iter().map(|(k, d)| format!("{k:<20} {d}")).collect::<Vec<_>>().join("\n")),
-        ["list"] => library::export_settings(db).map_err(|e| e.to_string()),
+        ["list"] => library::export_settings(db, &library::ALL_PARTS).map_err(|e| e.to_string()),
         ["get", key] => {
             known(key)?;
             Ok(show(db, key))
@@ -150,13 +150,13 @@ fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
             Ok(String::new())
         }
         ["export", file] => {
-            let j = library::export_settings(db).map_err(|e| e.to_string())?;
+            let j = library::export_settings(db, &library::ALL_PARTS).map_err(|e| e.to_string())?;
             std::fs::write(file, j).map_err(|e| e.to_string())?;
             Ok(String::new())
         }
         ["import", file] => {
             let j = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            library::import_settings(db, &j)?;
+            library::import_settings(db, &j, &library::ALL_PARTS)?;
             Prefs::load(db).save(db);
             bump(db);
             Ok(String::new())

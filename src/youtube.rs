@@ -55,9 +55,9 @@ pub fn error_of(child: &mut Child) -> String {
 fn known(err: &str) -> Option<&'static str> {
     let err = err.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| err.contains(w));
-    if has(&["video unavailable", "video is unavailable", "private video", "video has been removed", "not available in your country"]) {
+    if has(&["video unavailable", "video is unavailable", "private video", "contentnotavailable", "privatecontent", "geographicrestriction", "video has been removed", "not available in your country"]) {
         Some(t("คลิปนี้เปิดไม่ได้ อาจถูกลบ เป็นส่วนตัว หรือไม่เปิดให้ดูในประเทศนี้"))
-    } else if has(&["failed to resolve", "getaddrinfo", "name resolution", "name or service not known", "network is unreachable", "connection refused", "timed out"]) {
+    } else if has(&["failed to resolve", "unable to resolve host", "sockettimeout", "getaddrinfo", "name resolution", "name or service not known", "network is unreachable", "connection refused", "timed out"]) {
         Some(t("ต่อ YouTube ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่"))
     } else {
         None
@@ -78,7 +78,32 @@ pub fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The same from `MainActivity.youtube`, which stands in for yt-dlp on Android.
+#[cfg(target_os = "android")]
+fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
+    match target.strip_prefix("ytsearch30:") {
+        Some(query) => extract("search", query),
+        None => extract("link", target),
+    }
+    .map_err(|e| known(&e).map_or_else(|| format!("{failed}: {e}"), str::to_string))
+}
+
+#[cfg(target_os = "android")]
+fn extract(what: &str, text: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(&rfd::activity("youtube", &[what, text]).unwrap_or_default()).map_err(|e| e.to_string())?;
+    v["error"].as_str().map_or(Ok(()), |e| Err(e.to_string())).map(|()| v)
+}
+
+/// Where to stream a video from: the picture, and the sound where it is apart (blocking).
+#[cfg(target_os = "android")]
+pub fn stream(url: &str) -> Result<(String, Option<String>), String> {
+    let v = extract("stream", url).map_err(|e| known(&e).map_or(e, str::to_string))?;
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    Ok((text("video").ok_or("no stream")?, text("audio")))
+}
+
 /// Run yt-dlp and read its JSON (blocking). `failed`: what to tell the user went wrong.
+#[cfg(not(target_os = "android"))]
 fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
     let mut c = command();
     c.args(["--flat-playlist", "--no-playlist", "--no-warnings", "--socket-timeout", "10", "-J"]);

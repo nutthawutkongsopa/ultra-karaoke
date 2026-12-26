@@ -15,6 +15,35 @@ pub const GOLD: Color32 = Color32::from_rgb(255, 205, 70);
 pub const DANGER: Color32 = Color32::from_rgb(255, 110, 100);
 pub const OK: Color32 = Color32::from_rgb(90, 220, 140);
 
+pub const ANDROID: bool = cfg!(target_os = "android");
+
+/// A phone or tablet, worked by its screen.
+pub fn touch() -> bool {
+    #[cfg(target_os = "android")]
+    return !crate::IS_TV.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_os = "android"))]
+    false
+}
+
+/// How tall anything pressed is: 28 for a mouse, more for a finger (48 dp) and for a TV across the room.
+pub fn press_h() -> f32 {
+    if !ANDROID { 28.0 } else if touch() { 48.0 } else { 40.0 }
+}
+
+/// Height of a list row that is `desktop` high for a mouse.
+pub fn row_h(desktop: f32) -> f32 {
+    if ANDROID { desktop.max(press_h()) } else { desktop }
+}
+
+/// A big window: on Android it takes the whole screen and stays there.
+pub fn full<'a>(ctx: &egui::Context, w: egui::Window<'a>) -> egui::Window<'a> {
+    if !ANDROID {
+        return w;
+    }
+    let edge = if touch() { 4.0 } else { 20.0 }; // a TV may cut its edges off
+    w.pivot(egui::Align2::LEFT_TOP).collapsible(false).resizable(false).movable(false).fixed_rect(ctx.content_rect().shrink(edge))
+}
+
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     let mut v = Visuals::dark();
@@ -62,7 +91,39 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(12.0, 5.0);
         s.spacing.interact_size.y = 28.0;
         s.spacing.window_margin = Margin::same(16);
+        if ANDROID {
+            s.spacing.interact_size.y = press_h();
+            s.spacing.icon_width = 24.0;
+            s.spacing.icon_width_inner = 14.0;
+            s.spacing.slider_width = 200.0;
+        }
+        if ANDROID {
+            s.text_styles.insert(TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional));
+            s.spacing.window_margin = Margin::same(10); // the screens are low, and all title bar otherwise
+        }
+        if touch() {
+            s.interaction.interact_radius = 12.0;
+        }
     });
+}
+
+/// An on/off button. A mouse finds out by hovering that it is one; elsewhere it looks like a button when off, too.
+pub fn toggle(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    if !ANDROID {
+        return ui.toggle_value(on, text);
+    }
+    let button = egui::Button::selectable(*on, text).frame_when_inactive(true).min_size(egui::vec2(48.0, press_h()));
+    let mut resp = ui.add(button);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// A one-line text field.
+pub fn field(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
 /// Section title inside a settings page.
@@ -79,6 +140,12 @@ pub fn help(ui: &mut egui::Ui, text: &str) {
 
 /// Small colored status tag.
 pub fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+    if ANDROID {
+        // a frame in a row grows as tall as the buttons beside it, and looks like one
+        let tag = egui::Button::new(egui::RichText::new(text).color(color).size(13.0)).small().fill(color.gamma_multiply(0.18)).stroke(Stroke::new(1.0, color.gamma_multiply(0.7)));
+        ui.add(tag.corner_radius(CornerRadius::same(8)).sense(egui::Sense::empty()));
+        return;
+    }
     egui::Frame::new()
         .fill(color.gamma_multiply(0.18))
         .stroke(Stroke::new(1.0, color.gamma_multiply(0.7)))

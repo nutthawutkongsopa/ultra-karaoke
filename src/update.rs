@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const REPO: &str = "nutthawutkongsopa/ultra-karaoke";
+pub const REPO: &str = if cfg!(target_os = "android") { "nutthawutkongsopa/ultra-karaoke-mobile" } else { "nutthawutkongsopa/ultra-karaoke" };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn releases_page() -> String {
@@ -52,6 +52,9 @@ fn setup_mode(dir: &Path) -> Option<&'static str> {
 
 /// Name of the release file that updates the copy in `dir`.
 fn asset_name(dir: &Path) -> String {
+    if cfg!(target_os = "android") {
+        return "ultra-karaoke.apk".into();
+    }
     let arch = std::env::consts::ARCH;
     match cfg!(windows) {
         true if setup_mode(dir).is_some() => format!("ultra-karaoke-setup-{arch}.exe"),
@@ -88,7 +91,21 @@ fn parse_release(v: &serde_json::Value, name: &str) -> Result<Option<Release>, S
 
 /// Download a release and put it in place of the running program (blocking).
 /// Returns the program to start; the running copy is not affected.
+/// On Android the system asks the user, then replaces and restarts the app itself.
 pub fn install(rel: &Release) -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    {
+        let apk = std::env::temp_dir().join("update.apk");
+        let r = download(&rel.download, &apk).and_then(|()| rfd::activity("installApk", &[&apk.to_string_lossy()]).filter(|e| !e.is_empty()).map_or(Ok(()), Err));
+        let _ = std::fs::remove_file(&apk); // the installer has its own copy
+        return r.map(|()| apk);
+    }
+    #[cfg(not(target_os = "android"))]
+    install_program(rel)
+}
+
+#[cfg(not(target_os = "android"))]
+fn install_program(rel: &Release) -> Result<PathBuf, String> {
     let dir = exe_dir()?;
     match setup_mode(&dir).filter(|_| cfg!(windows)) {
         Some(mode) => run_setup(&dir, mode, rel)?,

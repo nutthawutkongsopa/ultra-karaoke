@@ -57,7 +57,20 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Self {
-        Renderer { fonts: FontSystem::new(), cache: SwashCache::new() }
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+        let mut fonts = FontSystem::new();
+        #[cfg(target_os = "android")]
+        {
+            // fontdb does not know where Android keeps its fonts
+            // (the serif ones are left out, or they get picked for what this one lacks)
+            for f in std::fs::read_dir("/system/fonts").into_iter().flatten().flatten() {
+                if !f.file_name().to_string_lossy().contains("Serif") {
+                    let _ = fonts.db_mut().load_font_file(f.path());
+                }
+            }
+            fonts.db_mut().set_sans_serif_family(FONT);
+        }
+        Renderer { fonts, cache: SwashCache::new() }
     }
 
     /// Font family names installed on the system (for the settings picker).

@@ -72,7 +72,7 @@ impl App {
             }
         }
         // while the settings are open `prefs` is only a draft
-        if !self.prefs.yt_cache || self.settings_saved.is_some() {
+        if ANDROID || !self.prefs.yt_cache || self.settings_saved.is_some() {
             return;
         }
         let dir = ytcache::dir();
@@ -210,7 +210,7 @@ impl App {
             theme::help(ui, t("ค้นหาคลิปแล้วเก็บเป็นเพลงในคลัง ถ้ามีในแคชจะใช้ไฟล์นั้น ไม่ต้องโหลดใหม่"));
             ui.horizontal(|ui| {
                 let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-                let field = ui.add_enabled(f.rx.is_none(), egui::TextEdit::singleline(&mut f.text).layouter(&mut layout).hint_text(t("ชื่อเพลง หรือลิงก์คลิป")).desired_width(ui.available_width() - 68.0));
+                let field = ui.add_enabled(f.rx.is_none(), theme::field(&mut f.text).layouter(&mut layout).hint_text(t("ชื่อเพลง หรือลิงก์คลิป")).desired_width(ui.available_width() - 68.0));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if focus && ui.memory(|m| m.focused().is_none()) {
                     field.request_focus();
@@ -288,7 +288,7 @@ impl App {
             let (mut enter, mut changed) = (false, false);
             egui::Grid::new("cache-save").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                 ui.label(t("รหัสเพลง"));
-                let code = ui.add(egui::TextEdit::singleline(&mut song.code).layouter(&mut layout).desired_width(180.0));
+                let code = ui.add(theme::field(&mut song.code).layouter(&mut layout).desired_width(180.0));
                 enter = code.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 changed |= code.changed();
                 if ui.memory(|m| m.focused().is_none()) && (song.code.is_empty() || song.code.contains('#')) {
@@ -297,7 +297,7 @@ impl App {
                 ui.end_row();
                 for (label, text) in [(t("ชื่อเพลง"), &mut song.title), (t("ศิลปิน"), &mut song.artist)] {
                     ui.label(label);
-                    ui.add(egui::TextEdit::singleline(text).layouter(&mut layout).desired_width(360.0));
+                    ui.add(theme::field(text).layouter(&mut layout).desired_width(360.0));
                     ui.end_row();
                 }
                 ui.label("");

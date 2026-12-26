@@ -66,6 +66,15 @@ pub fn xor(data: &[u8]) -> Vec<u8> {
 }
 
 pub fn decode(raw: &[u8]) -> Result<Emk, String> {
+    read(raw, false)
+}
+
+/// Only what the song is called, without unpacking the rest.
+pub fn decode_info(raw: &[u8]) -> Result<Emk, String> {
+    read(raw, true)
+}
+
+fn read(raw: &[u8], info_only: bool) -> Result<Emk, String> {
     let d = xor(raw);
     if !d.starts_with(b".SFDS") {
         return Err("not an EMK file (bad magic / unknown key)".into());
@@ -90,6 +99,9 @@ pub fn decode(raw: &[u8]) -> Result<Emk, String> {
         r.take(16)?; // md5
         r.val()?;
         r.val()?;
+        if info_only && tag != b"SONG_INFO" {
+            continue;
+        }
 
         let mut out = Vec::new();
         ZlibDecoder::new(d.get(begin..end).ok_or("EMK: bad data range")?)
@@ -158,6 +170,8 @@ pub(crate) mod tests {
         assert_eq!(e.info("TITLE"), "ทดสอบ");
         assert_eq!(e.midi, b"MThd");
         assert_eq!(e.cursor, [1, 0, 2, 0]);
+        let i = decode_info(&raw).unwrap();
+        assert!(i.info("TITLE") == "ทดสอบ" && i.midi.is_empty());
         assert!(decode(b"garbage that is long enough to index 0x32 ....................").is_err());
     }
 

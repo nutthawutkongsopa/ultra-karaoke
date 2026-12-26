@@ -169,12 +169,12 @@ impl Rows {
         ui.style_mut().interaction.selectable_labels = false; // they would take the row's clicks
         ui.visuals_mut().selection.bg_fill = theme::ACCENT.gamma_multiply(0.35); // muted text stays readable
         let mut all = n > 0 && self.picked.len() == n;
-        let mut table = TableBuilder::new(ui).id_salt("list").striped(true).sense(egui::Sense::click()).auto_shrink([false, false]).min_scrolled_height(60.0).cell_layout(egui::Layout::left_to_right(egui::Align::Center)).column(Column::exact(28.0)).column(Column::remainder().clip(true));
+        let mut table = TableBuilder::new(ui).id_salt("list").striped(true).sense(egui::Sense::click()).auto_shrink([false, false]).min_scrolled_height(60.0).cell_layout(egui::Layout::left_to_right(egui::Align::Center)).column(Column::exact(theme::row_h(28.0))).column(Column::remainder().clip(true));
         for _ in 1..titles.len() {
             table = table.column(Column::auto().at_least(150.0));
         }
         table
-            .header(30.0, |mut h| {
+            .header(theme::row_h(30.0), |mut h| {
                 h.col(|ui| {
                     if ui.checkbox(&mut all, "").on_hover_text(t("เลือกทั้งหมด")).changed() {
                         self.picked = if all { (0..n).collect() } else { Default::default() };
@@ -187,7 +187,7 @@ impl Rows {
                 }
             })
             .body(|body| {
-                body.rows(38.0, n, |mut r| {
+                body.rows(theme::row_h(38.0), n, |mut r| {
                     let i = r.index();
                     let mut on = self.picked.contains(&i);
                     r.set_selected(on);
@@ -202,6 +202,19 @@ impl Rows {
                 });
             });
     }
+}
+
+/// Tick boxes for the parts of a settings file; only those it `has`.
+fn pick_parts(ui: &mut egui::Ui, has: &library::Parts, chosen: &mut library::Parts) {
+    let mut all = chosen == has;
+    if ui.checkbox(&mut all, RichText::new(t("เลือกทั้งหมด")).strong()).changed() {
+        *chosen = if all { *has } else { Default::default() };
+    }
+    ui.indent("parts", |ui| {
+        for (i, name) in library::PARTS.iter().enumerate().filter(|(i, _)| has[*i]) {
+            ui.checkbox(&mut chosen[i], t(name));
+        }
+    });
 }
 
 impl App {
@@ -226,7 +239,8 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต")).color(theme::GOLD));
+                        let why = if self.scanned_dirs.is_empty() { t("ยังไม่ได้สแกนเพลงในโฟลเดอร์ด้านล่าง") } else { t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต") };
+                        ui.label(RichText::new(why).color(theme::GOLD));
                         if ui.add_enabled(self.adding.is_none(), egui::Button::new(t("สแกนเพลงตอนนี้"))).clicked() {
                             self.start_scan();
                         }
@@ -284,6 +298,7 @@ impl App {
         });
         theme::help(ui, t("เพิ่มโฟลเดอร์หลักของ eXtreme Karaoke (โฟลเดอร์ที่มี Data/SONG.DBF) โปรแกรมจะอ่านรายชื่อเพลงทั้งหมดภายในไม่กี่วินาที"));
         theme::help(ui, t("สำหรับโฟลเดอร์อื่น โปรแกรมจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor), KAR, MP3 และวิดีโอ ทีละไฟล์"));
+        theme::help(ui, t("เพลง EMK, NCN และ KAR เก็บเป็นไฟล์ .zip ในโฟลเดอร์เพลงได้เลย ไม่ต้องแตกไฟล์"));
     }
 
     /// Settings › SoundFonts: the files groups can play from; the first is the default.
@@ -508,7 +523,7 @@ impl App {
         ui.label(RichText::new("YouTube").size(18.0).strong());
         ui.checkbox(&mut self.prefs.yt_enabled, t("เปิดใช้งานการค้นหาใน YouTube"));
         ui.horizontal(|ui| {
-            for (cache, label) in [(false, t("รายการช่อง")), (true, t("แคช"))] {
+            for (cache, label) in [(false, t("รายการช่อง")), (true, t("แคช"))].into_iter().take(if ANDROID { 0 } else { 2 }) { // Android only streams
                 ui.selectable_value(&mut self.search_cache, cache, label);
             }
         });
@@ -516,20 +531,28 @@ impl App {
         if self.search_cache { self.page_cache(ui) } else { self.page_youtube(ui) }
     }
 
+    /// Put a channel that was looked up in the list. Returns what to say, and whether it went wrong.
+    pub(super) fn add_channel(&mut self, found: Result<crate::prefs::Channel, String>) -> (String, bool) {
+        match found {
+            Ok(c) if self.prefs.yt_channels.iter().any(|x| x.id == c.id) => (format!("{}: {}", t("มีช่องนี้ในรายการแล้ว"), c.name), false),
+            Ok(c) => {
+                let note = (format!("{}: {}", t("เพิ่มช่องแล้ว"), c.name), false);
+                self.prefs.yt_channels.insert(0, c); // on top, where it is seen
+                note
+            }
+            Err(e) => (e, true),
+        }
+    }
+
     /// The channels part of Settings › Search: whose karaoke videos the search shows.
     fn page_youtube(&mut self, ui: &mut egui::Ui) {
         if let Some(r) = self.yt_add_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.yt_add_rx = None;
-            self.yt_add_note = match r {
-                Ok(c) if self.prefs.yt_channels.iter().any(|x| x.id == c.id) => (format!("{}: {}", t("มีช่องนี้ในรายการแล้ว"), c.name), false),
-                Ok(c) => {
-                    let note = (format!("{}: {}", t("เพิ่มช่องแล้ว"), c.name), false);
-                    self.prefs.yt_channels.insert(0, c); // on top, where it is seen
-                    self.yt_link.clear();
-                    note
-                }
-                Err(e) => (e, true),
-            };
+            let n = self.prefs.yt_channels.len();
+            self.yt_add_note = self.add_channel(r);
+            if self.prefs.yt_channels.len() > n {
+                self.yt_link.clear();
+            }
         }
         theme::help(ui, t("ค้นใน YouTube (Shift+Tab) จะแสดงคลิปคาราโอเกะจากช่องในรายการนี้"));
         ui.checkbox(&mut self.prefs.yt_verified, t("แสดงช่อง official นอกรายการด้วย"));
@@ -537,7 +560,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let busy = self.yt_add_rx.is_some();
-            let field = ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.yt_link).desired_width(380.0).hint_text(t("ลิงก์ช่อง ลิงก์คลิป หรือ @ชื่อช่อง")));
+            let field = ui.add_enabled(!busy, theme::field(&mut self.yt_link).desired_width(380.0).hint_text(t("ลิงก์ช่อง ลิงก์คลิป หรือ @ชื่อช่อง")));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let ready = !busy && !self.yt_link.trim().is_empty();
             let add = ui.add_enabled(ready, egui::Button::new(t("+ เพิ่มช่อง"))).clicked();
@@ -716,7 +739,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(t("ชื่อ"));
                     let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-                    ui.add(egui::TextEdit::singleline(&mut cfg.groups[gi].name).desired_width(200.0).layouter(&mut layout));
+                    ui.add(theme::field(&mut cfg.groups[gi].name).desired_width(200.0).layouter(&mut layout));
                     theme::badge(ui, if cfg.groups[gi].drum { t("ชิ้นกลอง (ช่อง 10)") } else { t("เครื่องดนตรี") }, if cfg.groups[gi].drum { theme::GOLD } else { theme::ACCENT });
                 });
                 ui.horizontal(|ui| {
@@ -937,12 +960,14 @@ impl App {
             });
         }
 
-        theme::section(ui, t("หน้าต่าง"));
-        ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
-        ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
-        theme::help(ui, t("เปิดหน้าต่างเนื้อร้องเพิ่มอีกหนึ่งหน้าต่าง ลากไปยังจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อแสดงเต็มจอ"));
-        ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
-        theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
+        theme::section(ui, if ANDROID { t("หน้าจอ") } else { t("หน้าต่าง") });
+        if !ANDROID {
+            ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
+            ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
+            theme::help(ui, t("เปิดหน้าต่างเนื้อร้องเพิ่มอีกหนึ่งหน้าต่าง ลากไปยังจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อแสดงเต็มจอ"));
+            ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
+            theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
+        }
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_welcome, t("แสดงข้อความบนหน้าจอรอเพลง"));
         ui.checkbox(&mut self.prefs.show_info, t("แสดงข้อมูลเพลงมุมซ้ายบนตอนเริ่มเพลง"));
@@ -974,9 +999,11 @@ impl App {
         theme::help(ui, t("เพลงที่เล่นแล้วจะแสดงเป็นสีจางเหนือรายการคิว เลือกเพลงแล้วกด Enter เพื่อเล่นซ้ำ"));
         ui.add_space(6.0);
         egui::Grid::new("playback").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
-            row(ui, t("ซ่อนช่องค้นหาและคิวหลัง"), |ui| {
-                ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).suffix(t(" วินาที")));
-            });
+            if !ANDROID {
+                row(ui, t("ซ่อนช่องค้นหาและคิวหลัง"), |ui| {
+                    ui.add(egui::Slider::new(&mut self.prefs.overlay_secs, 2.0..=15.0).suffix(t(" วินาที")));
+                });
+            }
             row(ui, t("ความเร็วของเมดเลย์"), |ui| {
                 ui.add(egui::Slider::new(&mut self.prefs.medley_bpm, 60.0..=200.0).suffix(" BPM"));
             });
@@ -992,39 +1019,81 @@ impl App {
             }
         });
         theme::help(ui, format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION).as_str());
+        if ANDROID {
+            // on the desktop these are in the right-click menu
+            ui.horizontal(|ui| {
+                if ui.button(t("สนับสนุนโปรเจกต์")).clicked() {
+                    self.donate = qr_texture(ui.ctx());
+                }
+                if ui.button(t("เกี่ยวกับ…")).clicked() {
+                    self.about_open = true;
+                }
+            });
+        }
     }
 
     fn page_backup(&mut self, ui: &mut egui::Ui) {
-        let now = ui.ctx().input(|i| i.time);
-        theme::help(ui, t("ไฟล์ตั้งค่ามีโปรไฟล์มิกเซอร์ การตั้งค่าทุกหน้า และโปรไฟล์ที่ผูกกับเพลง ใช้สำรองไว้หรือย้ายไปเครื่องอื่น"));
+        let now = 0.0; // the file dialogs take longer than a toast stays: its clock starts at the next frame
+        theme::help(ui, t("บันทึกการตั้งค่าเป็นไฟล์เพื่อสำรองไว้หรือย้ายไปเครื่องอื่น เลือกเฉพาะส่วนที่ต้องการได้"));
         theme::help(ui, t("ตำแหน่งไฟล์ (โฟลเดอร์เพลง ซาวด์ฟ้อนท์ รูปพื้นหลัง) ใช้ตามเดิม ถ้าเครื่องใหม่เก็บไว้ที่อื่นต้องเลือกใหม่"));
         ui.add_space(8.0);
         theme::section(ui, t("ส่งออก"));
         if self.settings_dirty() {
             theme::badge(ui, t("จะส่งออกเฉพาะค่าที่บันทึกแล้ว"), theme::GOLD);
         }
-        if ui.button(t("ส่งออกการตั้งค่า…")).clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name("ultra-karaoke-settings.json").save_file()
+        pick_parts(ui, &library::ALL_PARTS, &mut self.export_parts);
+        if ui.add_enabled(self.export_parts.contains(&true), egui::Button::new(t("ส่งออกส่วนที่เลือก…"))).clicked()
+            && let Some(mut f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name("ultra-karaoke-settings.json").save_file()
         {
-            let res = library::export_settings(&self.db).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&f, j).map_err(|e| e.to_string()));
+            if f.extension().is_none() {
+                f.set_extension("json");
+            }
+            Prefs::load(&self.db).save(&self.db); // settings never saved so far are exported as they are now: the defaults
+            let res = library::export_settings(&self.db, &self.export_parts).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&f, j).map_err(|e| e.to_string()));
             match res {
                 Ok(()) => self.toast(now, t("ส่งออกการตั้งค่าแล้ว")),
                 Err(e) => self.toast(now, format!("{}: {e}", t("ส่งออกไม่สำเร็จ"))),
             }
         }
+        ui.add_space(8.0);
         theme::section(ui, t("นำเข้า"));
-        theme::help(ui, t("ค่าในไฟล์จะแทนที่การตั้งค่าปัจจุบันทันที รวมถึงค่าที่ยังไม่บันทึก"));
-        if ui.button(t("นำเข้าการตั้งค่า…")).clicked()
+        let mut opened = false;
+        if ui.button(t("เลือกไฟล์ตั้งค่า…")).clicked()
             && let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file()
         {
-            let res = std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|j| library::import_settings(&mut self.db, &j));
-            match res {
+            self.import_file = None;
+            match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|j| library::parts_in(&j).map(|p| (j, p))) {
+                Ok((_, p)) if !p.contains(&true) => self.toast(now, t("ไฟล์นี้ไม่มีการตั้งค่า")),
+                Ok((j, p)) => {
+                    self.import_file = Some((f, j, p, p));
+                    opened = true;
+                }
+                Err(e) => self.toast(now, format!("{}: {e}", t("นำเข้าไม่สำเร็จ"))),
+            }
+        }
+        let Some((file, json, has, chosen)) = &mut self.import_file else { return };
+        ui.label(RichText::new(theme::file_name(&file.to_string_lossy())).strong());
+        pick_parts(ui, has, chosen);
+        theme::help(ui, t("ส่วนที่เลือกจะแทนที่ค่าปัจจุบันทันที ส่วนอื่นคงเดิม ค่าที่แก้ไว้แต่ยังไม่บันทึกจะหายไป"));
+        let (mut go, mut cancel) = (false, false);
+        let row = ui.horizontal(|ui| {
+            go = ui.add_enabled(chosen.contains(&true), egui::Button::new(t("นำเข้าส่วนที่เลือก"))).clicked();
+            cancel = ui.button(t("ยกเลิก")).clicked();
+        });
+        if opened {
+            row.response.scroll_to_me(None); // it opens below the edge of a small screen
+        }
+        if go {
+            match library::import_settings(&mut self.db, json, chosen) {
                 Ok(()) => {
                     self.reload_settings();
                     self.toast(now, t("นำเข้าการตั้งค่าแล้ว"));
                 }
                 Err(e) => self.toast(now, format!("{}: {e}", t("นำเข้าไม่สำเร็จ"))),
             }
+        }
+        if go || cancel {
+            self.import_file = None;
         }
     }
 
@@ -1132,7 +1201,7 @@ impl App {
         let mut groups = None;
         let dirty = self.settings_dirty();
         let (mut save, mut cancel) = (false, false);
-        egui::Window::new(t("ตั้งค่า (F12)"))
+        let window = egui::Window::new(t("ตั้งค่า (F12)"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1142,32 +1211,39 @@ impl App {
                 [(r.width() - 80.0).clamp(860.0, 1200.0), (r.height() - 80.0).clamp(560.0, 860.0)]
             })
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
+            .default_pos(ctx.content_rect().center());
+        theme::full(ctx, window)
             .show(ctx, |ui| {
                 // save bar at the bottom, the pages fill the rest
-                egui::Panel::bottom("settings-save").frame(egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() })).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if dirty {
-                            theme::badge(ui, t("มีการเปลี่ยนแปลงที่ยังไม่บันทึก"), theme::GOLD);
-                        } else {
-                            theme::help(ui, t("บันทึกแล้วทั้งหมด"));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = egui::Button::new(RichText::new(t("บันทึก")).color(Color32::WHITE).strong()).fill(if dirty { theme::ACCENT } else { theme::NAVY_3 });
-                            save = ui.add_enabled(dirty, b).clicked();
-                            cancel = ui.add_enabled(dirty, egui::Button::new(t("ยกเลิก"))).on_hover_text(t("กลับไปใช้ค่าที่บันทึกไว้ล่าสุด")).clicked();
+                // (on Android only once there is something to save: the pages need the room)
+                if dirty || !ANDROID {
+                    egui::Panel::bottom("settings-save").frame(egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() })).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if dirty {
+                                theme::badge(ui, t("มีการเปลี่ยนแปลงที่ยังไม่บันทึก"), theme::GOLD);
+                            } else {
+                                theme::help(ui, t("บันทึกแล้วทั้งหมด"));
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let b = egui::Button::new(RichText::new(t("บันทึก")).color(Color32::WHITE).strong()).fill(if dirty { theme::ACCENT } else { theme::NAVY_3 });
+                                save = ui.add_enabled(dirty, b).clicked();
+                                cancel = ui.add_enabled(dirty, egui::Button::new(t("ยกเลิก"))).on_hover_text(t("กลับไปใช้ค่าที่บันทึกไว้ล่าสุด")).clicked();
+                            });
                         });
                     });
-                });
+                }
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(180.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         egui::ScrollArea::vertical().id_salt("settings-tabs").auto_shrink([false, true]).show(ui, |ui| {
                             for (i, name) in TABS.iter().enumerate() {
+                                if cfg!(target_os = "android") && matches!(i, 3 | 11) {
+                                    continue; // no VST plugins and no function keys there
+                                }
                                 let sel = self.settings_tab == i;
                                 let text = RichText::new(t(name)).size(17.0).color(if sel { Color32::WHITE } else { theme::MUTED });
-                                if ui.add_sized([180.0, 36.0], egui::Button::selectable(sel, text)).clicked() {
+                                if ui.add_sized([180.0, theme::row_h(36.0)], egui::Button::selectable(sel, text)).clicked() {
                                     self.settings_tab = i;
                                 }
                             }
@@ -1175,8 +1251,10 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(t(TABS[self.settings_tab])).size(24.0).strong());
-                        ui.add_space(4.0);
+                        if !touch() {
+                            ui.label(RichText::new(t(TABS[self.settings_tab])).size(24.0).strong());
+                            ui.add_space(4.0);
+                        }
                         // these scroll their table, so that its buttons stay in view
                         match self.settings_tab {
                             1 => return self.page_soundfonts(ui),

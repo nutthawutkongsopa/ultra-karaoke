@@ -23,6 +23,8 @@ pub(super) struct Manage {
     /// The one ticked song being edited: its path, title, artist, key.
     edit: Option<(String, String, String, String)>,
     cut: Option<Cut>,
+    /// Android: the one song's details stand in for the list, which has no room beside them.
+    details: bool,
     /// The question about songs picked to be added.
     add: Option<AddAsk>,
 }
@@ -112,7 +114,7 @@ impl Cut {
         let (a, b, bars) = (self.a, self.b, self.bars);
         let grab_at = |p: Pos2| {
             let (da, db) = ((p.x - x_of(a)).abs(), (p.x - x_of(b)).abs());
-            if da.min(db) <= 8.0 {
+            if da.min(db) <= if crate::app::ANDROID { 24.0 } else { 8.0 } {
                 if da < db { Grab::Start } else { Grab::End }
             } else if (x_of(a)..x_of(b)).contains(&p.x) {
                 Grab::Move(bar_at(p) - a as f32)
@@ -198,11 +200,11 @@ impl Cut {
             }
             ui.label(t("ห้องจบ"));
             ui.add(egui::DragValue::new(&mut self.b).range(self.a + 1..=self.bars));
-            theme::help(ui, &format!("{} {}  ·  {}  →  {}", self.b - self.a, t("ห้อง"), self.lyric(self.a), self.lyric(self.b - 1)));
+            theme::help(ui, &format!("{} {}  ·  {}  {}  {}", self.b - self.a, t("ห้อง"), self.lyric(self.a), if crate::app::ANDROID { "-" } else { "→" }, self.lyric(self.b - 1)));
         });
         let numbers = before != (self.a, self.b);
         let (dragged, play) = self.timeline(ui, (playing || previewing).then_some(tick));
-        theme::help(ui, t("คลิก เล่นจากตรงนั้น  ·  ลากขอบหรือทั้งช่วงสีทอง  ·  Ctrl+คลิกซ้าย ปักจุดเริ่ม  ·  Ctrl+คลิกขวา ปักจุดจบ"));
+        theme::help(ui, if crate::app::ANDROID { t("แตะแถบเพื่อเล่นจากตรงนั้น หรือลากขอบสีทองเพื่อปรับช่วง") } else { t("คลิก เล่นจากตรงนั้น  ·  ลากขอบหรือทั้งช่วงสีทอง  ·  Ctrl+คลิกซ้าย ปักจุดเริ่ม  ·  Ctrl+คลิกขวา ปักจุดจบ") });
         // what is being listened to follows the cut
         if previewing && (numbers || dragged) {
             act = Some(Act::Follow);
@@ -448,6 +450,11 @@ impl App {
         self.manage = Some(Manage { rows: library::search(&self.db, "", Mode::All, LIMIT), ..Default::default() });
     }
 
+    /// Back from a song's details to the list. False when the list is up already.
+    pub(super) fn leave_details(&mut self) -> bool {
+        self.manage.as_mut().is_some_and(|m| std::mem::take(&mut m.details) && m.selected.len() == 1)
+    }
+
     pub(super) fn close_manage(&mut self) {
         // the question that follows reading has nowhere to be asked; adding goes on
         if let Some(a) = self.adding.as_ref().filter(|a| a.reading) {
@@ -640,7 +647,7 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(t("รูปแบบรหัส"));
-                    ui.add(egui::TextEdit::singleline(&mut ask.template).hint_text("YT######").desired_width(130.0));
+                    ui.add(theme::field(&mut ask.template).hint_text("YT######").desired_width(130.0));
                     let ready = !ask.template.trim().is_empty();
                     if ui.add_enabled(ready, egui::Button::new(t("ใส่รหัสให้ทุกเพลง"))).clicked() {
                         fill = Some(true);
@@ -661,7 +668,7 @@ impl App {
                         ui.push_id(s.path.clone(), |ui| ui.horizontal(|ui| {
                             ui.set_height(46.0);
                             let mut layout = theme::layouter(FontId::proportional(16.0), false);
-                            let code = egui::TextEdit::singleline(&mut s.code).layouter(&mut layout).desired_width(130.0);
+                            let code = theme::field(&mut s.code).layouter(&mut layout).desired_width(130.0);
                             if ui.add(code).changed() {
                                 typed = Some(i);
                             }
@@ -851,18 +858,19 @@ impl App {
         let (scanning, yt) = (self.scan.is_some(), self.prefs.yt_enabled);
         let adding = self.adding.as_ref();
         let room = ctx.content_rect();
-        egui::Window::new(t("จัดการรายการเพลง"))
+        let window = egui::Window::new(t("จัดการรายการเพลง"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .fixed_size([(room.width() - 80.0).clamp(760.0, 1100.0), (room.height() - 100.0).clamp(480.0, 820.0)])
             .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(room.center())
+            .default_pos(room.center());
+        theme::full(ctx, window)
             .show(ctx, |ui| {
                 let font = FontId::proportional(16.0);
                 ui.horizontal(|ui| {
                     let mut layout = theme::layouter(font.clone(), false);
-                    let find = egui::TextEdit::singleline(&mut m.query)
+                    let find = theme::field(&mut m.query)
                         .hint_text(t("ค้นหาด้วยรหัส ชื่อเพลง หรือศิลปิน"))
                         .layouter(&mut layout)
                         .desired_width(300.0);
@@ -875,11 +883,19 @@ impl App {
                         .on_hover_text(t("เลือกไฟล์เพลงได้หลายไฟล์ ถ้ามี .lyr และ .cur ชื่อเดียวกันครบ จะใช้ชื่อเพลงและศิลปินจาก .lyr ถ้าไม่ครบจะอ่านจาก tag"))
                         .on_disabled_hover_text(if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
-                    online = ui
+                    online = !crate::app::ANDROID && ui // it is kept in a file, and Android only streams
                         .add_enabled(yt && !scanning && adding.is_none(), egui::Button::new(t("เพิ่มจาก YouTube…")))
                         .on_hover_text(t("ค้นหาคลิปแล้วเก็บเป็นเพลงในคลัง ถ้ามีในแคชจะใช้ไฟล์นั้น ไม่ต้องโหลดใหม่"))
                         .on_disabled_hover_text(if !yt { t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา") } else if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
+                    if crate::app::ANDROID {
+                        // in this row rather than in rows of their own: every song in view counts
+                        let mut all = !m.rows.is_empty() && m.selected.len() == m.rows.len();
+                        if !m.details && ui.checkbox(&mut all, t("เลือกทั้งหมด")).changed() {
+                            m.selected = if all { m.rows.iter().map(|s| s.path.clone()).collect() } else { HashSet::new() };
+                        }
+                        delete = !m.selected.is_empty() && ui.button(RichText::new(format!("{} ({})", t("ลบเพลงที่เลือก"), m.selected.len())).color(theme::DANGER)).clicked();
+                    }
                     if let Some(a) = adding {
                         ui.spinner();
                         ui.label(a.label());
@@ -890,45 +906,61 @@ impl App {
                     }
                 });
                 ui.add_space(6.0);
+                let details = m.details && m.selected.len() == 1;
+                let row = theme::row_h(24.0);
+                let list_h = if crate::app::ANDROID { ui.available_height() } else { (ui.available_height() - 305.0).max(120.0) };
+                // the columns share a narrow screen
+                let fit = ((ui.available_width() - 100.0) / COLS.iter().map(|c| c.1).sum::<f32>()).min(1.0);
                 let widths = |ui: &mut egui::Ui, cells: [RichText; 5]| {
-                    let mut clicked = false;
                     for (text, (_, w)) in cells.into_iter().zip(COLS) {
-                        ui.allocate_ui_with_layout(egui::vec2(w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.set_min_width(w);
-                            clicked |= ui.add(egui::Label::new(text).truncate().selectable(false).sense(egui::Sense::click())).clicked();
+                        ui.allocate_ui_with_layout(egui::vec2(w * fit, row), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(w * fit);
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
                         });
                     }
-                    clicked
                 };
-                ui.horizontal(|ui| {
-                    let mut all = !m.rows.is_empty() && m.selected.len() == m.rows.len();
-                    if ui.checkbox(&mut all, "").on_hover_text(t("เลือกทั้งหมดในรายการ")).changed() {
-                        m.selected = if all { m.rows.iter().map(|s| s.path.clone()).collect() } else { HashSet::new() };
-                    }
-                    widths(ui, COLS.map(|(name, _)| RichText::new(t(name)).color(theme::MUTED)));
-                });
-                ui.separator();
-                let list_h = (ui.available_height() - 305.0).max(120.0);
-                egui::ScrollArea::vertical().max_height(list_h).auto_shrink(false).show_rows(ui, 24.0, m.rows.len(), |ui, range| {
-                    for s in &m.rows[range] {
+                if !details {
+                    if crate::app::ANDROID {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                    } else {
                         ui.horizontal(|ui| {
-                            let mut on = m.selected.contains(&s.path);
-                            if ui.checkbox(&mut on, "").changed() {
-                                if on {
-                                    m.selected.insert(s.path.clone());
-                                } else {
-                                    m.selected.remove(&s.path);
-                                }
+                            let mut all = !m.rows.is_empty() && m.selected.len() == m.rows.len();
+                            if ui.checkbox(&mut all, "").on_hover_text(t("เลือกทั้งหมดในรายการ")).changed() {
+                                m.selected = if all { m.rows.iter().map(|s| s.path.clone()).collect() } else { HashSet::new() };
                             }
-                            let cells = [&s.code, &s.title, &s.artist, &s.key, &s.kind].map(RichText::new);
-                            // a click on the row itself picks that song alone
-                            if widths(ui, cells) {
-                                m.selected = HashSet::from([s.path.clone()]);
-                            }
+                            widths(ui, COLS.map(|(name, _)| RichText::new(t(name)).color(theme::MUTED)));
                         });
+                        ui.separator();
                     }
-                });
-                ui.separator();
+                    egui::ScrollArea::vertical().max_height(list_h).auto_shrink(false).show_rows(ui, row, m.rows.len(), |ui, range| {
+                        for s in &m.rows[range] {
+                            ui.horizontal(|ui| {
+                                let mut on = m.selected.contains(&s.path);
+                                if ui.checkbox(&mut on, "").changed() {
+                                    if on {
+                                        m.selected.insert(s.path.clone());
+                                    } else {
+                                        m.selected.remove(&s.path);
+                                    }
+                                }
+                                // a click anywhere else on the row picks that song alone
+                                let r = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row));
+                                let resp = ui.interact(r, ui.scope_id().with(&s.path), Sense::click());
+                                if on || resp.hovered() {
+                                    ui.painter().rect_filled(r, 4.0, if on { theme::ACCENT.gamma_multiply(0.25) } else { theme::NAVY_2 });
+                                }
+                                if resp.clicked() {
+                                    m.selected = HashSet::from([s.path.clone()]);
+                                    m.details = crate::app::ANDROID;
+                                }
+                                widths(ui, [&s.code, &s.title, &s.artist, &s.key, &s.kind].map(RichText::new));
+                            });
+                        }
+                    });
+                }
+                if !crate::app::ANDROID {
+                    ui.separator();
+                }
 
                 // details of a single ticked song
                 let one = (m.selected.len() == 1).then(|| m.rows.iter().find(|s| m.selected.contains(&s.path))).flatten();
@@ -940,27 +972,41 @@ impl App {
                     None => (m.edit, m.cut) = (None, None),
                     _ => {}
                 }
-                if let Some((path, title, artist, key)) = &mut m.edit {
-                    ui.horizontal(|ui| {
-                        for (name, value, w) in [("ชื่อเพลง", title, 300.0), ("ศิลปิน", artist, 200.0), ("คีย์", key, 50.0)] {
-                            ui.label(t(name));
-                            let mut layout = theme::layouter(font.clone(), false);
-                            ui.add(egui::TextEdit::singleline(value).layouter(&mut layout).desired_width(w));
+                if crate::app::ANDROID && !details {
+                    // the details have a page of their own
+                } else if let Some((path, title, artist, key)) = &mut m.edit {
+                    let body = |ui: &mut egui::Ui| {
+                        if details && ui.button(t("กลับไปรายการเพลง")).clicked() {
+                            m.details = false;
                         }
-                        save = ui.add_enabled(self.tagging.is_none(), egui::Button::new(t("บันทึก"))).on_disabled_hover_text(t("กำลังบันทึกลงไฟล์เพลง")).clicked();
-                    });
-                    ui.add(egui::Label::new(RichText::new(path.as_str()).size(13.0).color(theme::MUTED)).truncate()).on_hover_text(path.as_str());
-                    if let Some(c) = &mut m.cut {
-                        let playing = self.now.as_ref().is_some_and(|n| n.song.path == c.song.path);
-                        act = c.ui(ui, self.preview == Some(Preview::Cut), playing, tick, self.now.is_none());
+                        ui.horizontal_wrapped(|ui| {
+                            for (name, value, w) in [("ชื่อเพลง", title, 300.0), ("ศิลปิน", artist, 200.0), ("คีย์", key, if crate::app::ANDROID { 64.0 } else { 50.0 })] {
+                                ui.label(t(name));
+                                let mut layout = theme::layouter(font.clone(), false);
+                                ui.add(theme::field(value).layouter(&mut layout).desired_width(w));
+                            }
+                            save = ui.add_enabled(self.tagging.is_none(), egui::Button::new(t("บันทึก"))).on_disabled_hover_text(t("กำลังบันทึกลงไฟล์เพลง")).clicked();
+                        });
+                        ui.add(egui::Label::new(RichText::new(path.as_str()).size(13.0).color(theme::MUTED)).truncate()).on_hover_text(path.as_str());
+                        if let Some(c) = &mut m.cut {
+                            let playing = self.now.as_ref().is_some_and(|n| n.song.path == c.song.path);
+                            act = c.ui(ui, self.preview == Some(Preview::Cut), playing, tick, self.now.is_none());
+                        }
+                    };
+                    if details {
+                        egui::ScrollArea::vertical().id_salt("details").auto_shrink(false).show(ui, body); // longer than a phone's screen
+                    } else {
+                        body(ui);
                     }
                 } else {
                     theme::help(ui, t("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์ หรือติ๊กหลายเพลงเพื่อลบพร้อมกัน"));
                 }
-                ui.add_space(4.0);
-                let n = m.selected.len();
-                let button = egui::Button::new(RichText::new(format!("{} ({n})", t("ลบเพลงที่เลือก"))).color(theme::DANGER));
-                delete = ui.add_enabled(n > 0, button).clicked();
+                if !crate::app::ANDROID {
+                    ui.add_space(4.0);
+                    let n = m.selected.len();
+                    let button = egui::Button::new(RichText::new(format!("{} ({n})", t("ลบเพลงที่เลือก"))).color(theme::DANGER));
+                    delete = ui.add_enabled(n > 0, button).clicked();
+                }
             });
 
         let edit = m.edit.clone();

@@ -30,3 +30,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 
 [target.'cfg(not(windows))'.dependencies]
 x11rb = "0.13.2"
+
+[dev-dependencies]
+memmap2 = "0.9"

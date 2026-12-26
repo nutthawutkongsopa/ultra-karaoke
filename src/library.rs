@@ -1,6 +1,6 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
-use crate::{dbf, emk, media, ncn, player};
+use crate::{dbf, emk, media, ncn, player, zipfile};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,10 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub key: String,
+    /// For a song in a zip: the path of the zip, `/`, the path inside.
     pub path: String,
+    /// Where the files of a song in a zip are in it, see `zip_songs` ("" = a song of its own files, or not known).
+    pub at: String,
     /// Key change chosen while queueing (not stored in the library).
     pub transpose: i32,
     /// Medley cut as (start bar, end bar), 0-based, end exclusive.
@@ -95,6 +98,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS added_songs (path TEXT PRIMARY KEY, code TEXT);
          CREATE INDEX IF NOT EXISTS songs_code ON songs (code COLLATE NOCASE);",
     )?;
+    // libraries made before songs could be in a zip; an error = the column is there
+    let _ = db.execute("ALTER TABLE songs ADD COLUMN at TEXT NOT NULL DEFAULT ''", []);
     Ok(db)
 }
 
@@ -147,8 +152,64 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
 /// Settings that only make sense on this machine's current state, never exported.
 const LOCAL_KEYS: [&str; 4] = ["last_update_check", "remote_pin", "scanned_dirs", "settings_rev"];
 
+/// The parts of a settings file that can be left out, as shown to the user.
+pub const PARTS: [&str; 10] = ["โปรไฟล์มิกเซอร์", "ซาวด์ฟ้อนท์", "เสียง อุปกรณ์ และปลั๊กอิน", "คลังเพลง", "เนื้อร้อง", "หน้าจอ", "จังหวะ", "การค้นหา", "โปรไฟล์และช่วงเมดเลย์ของแต่ละเพลง", "การเล่นและอื่นๆ"];
+pub type Parts = [bool; PARTS.len()];
+pub const ALL_PARTS: Parts = [true; PARTS.len()];
+
+/// The part a setting belongs to; `engine.x` is a field of the engine's JSON.
+fn part_of(key: &str) -> usize {
+    match key {
+        "engine.profiles" | "engine.profile" | "engine.groups" | "engine.inst" | "engine.icons_seeded" | "engine.icons_set" => 0,
+        "soundfont" | "engine.extra_soundfonts" => 1,
+        "audio_device" | "midi_in" | "latency_ms" | "vst_plugins" => 2,
+        "song_dirs" | "code_template" => 3,
+        "bg_path" | "bg_secs" | "on_top" | "second_screen" | "info_secs" | "vu_hold" | "lang_en" | "synth_separate" | "synth_on_top" => 5,
+        "search_order" => 7,
+        "song_profiles" | "song_cuts" => 8,
+        _ if key.starts_with("engine.") || key.starts_with("lock_") => 2,
+        _ if key.starts_with("lyric_") => 4,
+        _ if key.starts_with("show_") => 5,
+        _ if key.starts_with("rhythm") => 6,
+        _ if key.starts_with("yt_") => 7,
+        _ => 9,
+    }
+}
+
+/// Leave only `parts` in the contents of a settings file.
+fn keep_parts(v: &mut serde_json::Value, parts: &Parts) {
+    if let Some(s) = v["settings"].as_object_mut() {
+        s.retain(|k, _| k == "engine" || parts[part_of(k)]);
+        let engine = s.get_mut("engine").and_then(|e| e.as_object_mut()).map(|e| {
+            e.retain(|k, _| parts[part_of(&format!("engine.{k}"))]);
+            e.len()
+        });
+        if engine.unwrap_or(0) == 0 {
+            s.remove("engine");
+        }
+    }
+    if let Some(v) = v.as_object_mut() {
+        v.retain(|k, _| !matches!(k.as_str(), "song_profiles" | "song_cuts") || parts[part_of(k)]);
+    }
+}
+
+fn read_settings_file(json: &str) -> Result<serde_json::Value, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if v["app"] == "ultra-karaoke" { Ok(v) } else { Err("not an Ultra Karaoke settings file".into()) }
+}
+
+/// Which parts a settings file has.
+pub fn parts_in(json: &str) -> Result<Parts, String> {
+    let v = read_settings_file(json)?;
+    Ok(std::array::from_fn(|i| {
+        let mut one = v.clone();
+        keep_parts(&mut one, &std::array::from_fn(|k| k == i));
+        ["settings", "song_profiles", "song_cuts"].iter().any(|k| one[*k].as_object().is_some_and(|m| !m.is_empty()))
+    }))
+}
+
 /// Settings + song→profile links as one JSON file (paths are kept as-is).
-pub fn export_settings(db: &Connection) -> rusqlite::Result<String> {
+pub fn export_settings(db: &Connection, parts: &Parts) -> rusqlite::Result<String> {
     let pairs = |sql: &str| -> rusqlite::Result<serde_json::Map<String, serde_json::Value>> {
         let mut st = db.prepare(sql)?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -162,22 +223,28 @@ pub fn export_settings(db: &Connection) -> rusqlite::Result<String> {
     if let Some(e) = settings.get("engine").and_then(|v| v.as_str()).and_then(|s| serde_json::from_str(s).ok()) {
         settings.insert("engine".into(), e);
     }
-    let out = serde_json::json!({
+    let mut out = serde_json::json!({
         "app": "ultra-karaoke",
         "version": 1,
         "settings": settings,
         "song_profiles": pairs("SELECT path, profile FROM song_profiles ORDER BY path")?,
         "song_cuts": pairs("SELECT path, cut FROM song_cuts ORDER BY path")?,
     });
+    keep_parts(&mut out, parts);
     Ok(serde_json::to_string_pretty(&out).unwrap_or_default())
 }
 
 /// Write an exported file back. Values are stored as text; `Prefs::load` clamps them when read.
 /// Song→profile links are merged, links not in the file are kept.
-pub fn import_settings(db: &mut Connection, json: &str) -> Result<(), String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if v["app"] != "ultra-karaoke" {
-        return Err("not an Ultra Karaoke settings file".into());
+pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result<(), String> {
+    let mut v = read_settings_file(json)?;
+    keep_parts(&mut v, parts);
+    if let Some(new) = v["settings"]["engine"].as_object_mut() {
+        // parts of the engine that the file does not bring stay as they are here
+        let part = |k: &str| part_of(&format!("engine.{k}"));
+        let brought: Vec<usize> = new.keys().map(|k| part(k)).collect();
+        let old: serde_json::Map<_, _> = serde_json::from_str(&get_setting(db, "engine")).unwrap_or_default();
+        new.extend(old.into_iter().filter(|(k, _)| !brought.contains(&part(k))));
     }
     let map = |key: &str| v[key].as_object().cloned().unwrap_or_default();
     let tx = db.transaction().map_err(|e| e.to_string())?;
@@ -236,7 +303,7 @@ pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: 
     }).collect();
     let rank = if rank.is_empty() { rank } else { format!("CASE {rank}ELSE {} END, ", order.len()) };
     let sql = format!(
-        "SELECT kind, code, title, artist, key, path FROM songs WHERE {filter}
+        "SELECT kind, code, title, artist, key, path, at FROM songs WHERE {filter}
          ORDER BY code LIKE ?1 DESC, code = ?4 COLLATE NOCASE DESC, {rank}code, title LIMIT ?3"
     );
     let mut st = db.prepare_cached(&sql).unwrap();
@@ -248,6 +315,7 @@ pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: 
             artist: r.get(3)?,
             key: r.get(4)?,
             path: r.get(5)?,
+            at: r.get(6)?,
             transpose: 0,
             cut: None,
         })
@@ -401,15 +469,14 @@ pub fn song_of(p: &Path) -> Option<Song> {
                 artist: e.info("ARTIST").into(),
                 key: e.info("KEY").into(),
                 path,
-                transpose: 0,
-            cut: None,
+                ..Default::default()
             })
         }
         "mid" | "midi" if cur_path(p).is_some() && lyr_path(p).is_some() => {
             // half-extracted collections leave 0-byte / broken .mid files behind
             player::parse_midi(&std::fs::read(p).ok()?).ok()?;
             let l = ncn::parse_lyr(&std::fs::read(lyr_path(p)?).ok()?);
-            Some(Song { kind: "NCN".into(), code: stem(p), title: if l.title.is_empty() { stem(p) } else { l.title }, artist: l.artist, key: l.key, path, transpose: 0, cut: None })
+            Some(Song { kind: "NCN".into(), code: stem(p), title: if l.title.is_empty() { stem(p) } else { l.title }, artist: l.artist, key: l.key, path, ..Default::default() })
         }
         "kar" | "mid" | "midi" => {
             // a karaoke library only wants MIDI that carries lyrics
@@ -478,8 +545,7 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
             artist: r[3].clone(),
             key: r[4].clone(),
             path: path.to_string_lossy().into_owned(),
-            transpose: 0,
-            cut: None,
+            ..Default::default()
         });
     }
     // NCN songs added since the DBF was built (e.g. by Ultra Karaoke Utils)
@@ -496,7 +562,111 @@ fn extreme_songs(root: &Path, progress: &AtomicUsize) -> Option<Vec<Song>> {
         progress.fetch_add(media.len(), Ordering::Relaxed);
         out.extend(media);
     }
+    for (_, zip) in by_lower.iter().filter(|(k, _)| k.ends_with(".zip")) {
+        out.extend(zip_songs(zip, progress));
+    }
     Some(out)
+}
+
+/// The names a companion (`.lyr`, `.cur`) of the MIDI file `mid` may have, both in lower case. As `ncn_file`.
+fn zip_companion(mid: &str, folder: &str, e: &str) -> [String; 2] {
+    let stem = mid.rsplit_once('.').map_or(mid, |s| s.0);
+    let mut parts: Vec<&str> = stem.split('/').collect();
+    if let Some(i) = parts[..parts.len() - 1].iter().rposition(|p| *p == "song") {
+        parts[i] = folder;
+    }
+    [format!("{}.{e}", parts.join("/")), format!("{stem}.{e}")]
+}
+
+/// The files of a song in a zip as text, for `Song::at`: offset and packed size of the song, then for NCN of its `.lyr` and `.cur`.
+fn zip_at(files: &[&zipfile::Entry]) -> String {
+    files.iter().map(|e| format!("{} {}", e.at, e.packed)).collect::<Vec<_>>().join(" ")
+}
+
+/// Files of a zip that MIDI songs are made of. Mac zips have a shadow of every file in `__MACOSX`.
+fn zip_wanted(name: &str) -> bool {
+    matches!(ext(Path::new(name)).as_str(), "emk" | "mid" | "midi" | "kar" | "lyr" | "cur") && !name.starts_with("__MACOSX/")
+}
+
+/// Each song file in the zip with the files it needs: the song, and for NCN its `.lyr` and `.cur`.
+fn zip_files(entries: &[zipfile::Entry]) -> Vec<(&'static str, Vec<&zipfile::Entry>)> {
+    let is = |e: &zipfile::Entry, exts: &[&str]| exts.contains(&ext(Path::new(&e.name)).as_str());
+    let with: HashMap<String, &zipfile::Entry> = entries.iter().filter(|e| is(e, &["lyr", "cur"])).map(|e| (e.name.to_lowercase(), e)).collect();
+    let songs = entries.iter().filter(|e| !is(e, &["lyr", "cur"]));
+    songs.map(|e| {
+        if is(e, &["emk"]) {
+            return ("EMK", vec![e]);
+        }
+        let name = e.name.to_lowercase();
+        let find = |folder, x| zip_companion(&name, folder, x).iter().find_map(|n| with.get(n).copied());
+        match (is(e, &["mid", "midi"]), find("lyrics", "lyr"), find("cursor", "cur")) {
+            (true, Some(lyr), Some(cur)) => ("NCN", vec![e, lyr, cur]),
+            _ => ("KAR", vec![e]),
+        }
+    }).collect()
+}
+
+/// The MIDI songs (EMK, NCN, KAR) in a zip, which stays packed. As in a folder, broken files are left out.
+fn zip_songs(zip: &Path, progress: &AtomicUsize) -> Vec<Song> {
+    let Ok(mut f) = zipfile::open(zip) else { return Vec::new() };
+    let Ok(entries) = zipfile::entries(&mut f, zip_wanted) else { return Vec::new() };
+    let mut files = zip_files(&entries);
+    // the file that names the song; read in the order they lie in the zip
+    let named_by = |files: &[&zipfile::Entry]| if files.len() == 3 { files[1].at } else { files[0].at };
+    files.sort_by_key(|(_, files)| named_by(files));
+    let mut out = Vec::new();
+    for (kind, files) in files {
+        progress.fetch_add(1, Ordering::Relaxed);
+        // packs made from a half-extracted collection have 0-byte .mid files
+        if files[0].size < 14 {
+            continue;
+        }
+        let mut read = |e: &zipfile::Entry| zipfile::read(&mut f, e.at, e.packed).ok().map(|f| f.1);
+        let stem = stem(Path::new(&files[0].name));
+        let or_stem = |s: &str| if s.is_empty() { stem.clone() } else { s.to_string() };
+        let song = match kind {
+            "EMK" => read(files[0]).and_then(|b| emk::decode_info(&b).ok()).map(|e| Song {
+                code: or_stem(e.info("CODE")),
+                title: e.info("TITLE").into(),
+                artist: e.info("ARTIST").into(),
+                key: e.info("KEY").into(),
+                ..Default::default()
+            }),
+            "NCN" => read(files[1]).map(|b| ncn::parse_lyr(&b)).map(|l| Song { code: stem.clone(), title: or_stem(&l.title), artist: l.artist, key: l.key, ..Default::default() }),
+            _ => read(files[0]).and_then(|b| player::parse_midi(&b).ok()).filter(|m| !m.syllables.is_empty()).map(|_| Song { code: stem.clone(), title: stem.clone(), ..Default::default() }),
+        };
+        out.extend(song.map(|s| Song { kind: kind.into(), path: format!("{}/{}", zip.display(), files[0].name), at: zip_at(&files), ..s }));
+    }
+    out
+}
+
+/// The zip a song's path leads into, and the path inside.
+fn in_zip(path: &str) -> Option<(&Path, &str)> {
+    let zip = Path::new(path).ancestors().skip(1).find(|a| ext(a) == "zip" && a.is_file())?;
+    Some((zip, path.get(zip.as_os_str().len() + 1..)?))
+}
+
+/// The files of a song in a zip: the song, and for NCN its `.lyr` and `.cur`.
+fn read_zip(song: &Song, zip: &Path, name: &str) -> Result<Vec<Vec<u8>>, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", song.path);
+    let mut f = zipfile::open(zip).map_err(fail)?;
+    let low = name.to_lowercase();
+    let (lyr, cur) = (zip_companion(&low, "lyrics", "lyr"), zip_companion(&low, "cursor", "cur"));
+
+    let at: Vec<u64> = song.at.split(' ').filter_map(|n| n.parse().ok()).collect();
+    let got: Vec<_> = at.as_chunks::<2>().0.iter().filter_map(|&[at, packed]| zipfile::read(&mut f, at, packed).ok()).collect();
+    let as_scanned = match got.as_slice() {
+        [s] => song.kind != "NCN" && s.0 == name,
+        [s, l, c] => s.0 == name && lyr.contains(&l.0.to_lowercase()) && cur.contains(&c.0.to_lowercase()),
+        _ => false,
+    };
+    if as_scanned {
+        return Ok(got.into_iter().map(|f| f.1).collect());
+    }
+    // the zip was replaced since the scan, or the song is not from the library: look through the whole directory
+    let entries = zipfile::entries(&mut f, |n| n == name || [&lyr, &cur].iter().any(|c| c.contains(&n.to_lowercase()))).map_err(fail)?;
+    let files = zip_files(&entries).into_iter().map(|f| f.1).find(|f| f[0].name == name).ok_or_else(|| format!("{}: not in the zip any more", song.path))?;
+    files.iter().map(|e| zipfile::read(&mut f, e.at, e.packed).map(|f| f.1).map_err(fail)).collect()
 }
 
 /// Rebuild the library from `dirs`: eXtreme roots (with `Data/SONG.DBF`) are indexed from the
@@ -511,6 +681,10 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
         let mut files = Vec::new();
         walk(d, &mut files);
         for f in &files {
+            if ext(f) == "zip" {
+                songs.extend(zip_songs(f, progress));
+                continue;
+            }
             songs.extend(song_of(f));
             progress.fetch_add(1, Ordering::Relaxed);
         }
@@ -525,10 +699,10 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
     let mut n = 0;
     {
         let mut ins = tx.prepare(
-            "INSERT OR IGNORE INTO songs (kind, code, title, artist, key, path) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO songs (kind, code, title, artist, key, path, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )?;
         for s in &songs {
-            n += ins.execute(params![s.kind, s.code, s.title, s.artist, s.key, s.path])?;
+            n += ins.execute(params![s.kind, s.code, s.title, s.artist, s.key, s.path, s.at])?;
         }
     }
     // details fixed by hand win over what the files say
@@ -758,7 +932,11 @@ pub fn edit_song(db: &Connection, path: &str, title: &str, artist: &str, key: &s
 }
 
 /// Remove a song from the library; with `files`, also delete it from disk (NCN: .mid/.lyr/.cur).
+/// A song in a zip has no files of its own to delete.
 pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), String> {
+    if files && in_zip(&song.path).is_some() {
+        return Err(format!("{}: in a zip", song.path));
+    }
     db.execute("DELETE FROM songs WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
     db.execute("DELETE FROM added_songs WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
     if !files {
@@ -815,18 +993,41 @@ pub fn load_playlist(path: &Path) -> Result<Vec<Song>, String> {
                 path: f[5].into(),
                 transpose: f[6].parse().unwrap_or(0),
                 cut: f[7].parse().ok().zip(f[8].parse().ok()),
+                ..Default::default()
             })
         })
         .collect())
 }
 
-pub fn load(song: &Song) -> Result<Loaded, String> {
+/// The files a MIDI song is made of: the song, and for NCN its `.lyr` and `.cur`.
+fn song_files(song: &Song) -> Result<Vec<Vec<u8>>, String> {
+    if let Some((zip, name)) = in_zip(&song.path) {
+        return read_zip(song, zip, name);
+    }
     let p = Path::new(&song.path);
-    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    match song.kind.as_str() {
-        "MP3" | "VIDEO" | "YOUTUBE" => Err("not a MIDI song".into()),
-        "EMK" => {
-            let e = emk::decode(&read(p)?)?;
+    let mut files = vec![p.to_path_buf()];
+    if song.kind == "NCN" {
+        files.push(lyr_path(p).ok_or("missing .lyr")?);
+        files.push(cur_path(p).ok_or("missing .cur")?);
+    }
+    files.iter().map(|p| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))).collect()
+}
+
+/// Songs of a playlist as the library has them now in their zip, so that each loads without a search through it.
+pub fn locate(db: &Connection, songs: &mut [Song]) {
+    for s in songs {
+        s.at = db.query_row("SELECT at FROM songs WHERE path = ?", [&s.path], |r| r.get(0)).unwrap_or_default();
+    }
+}
+
+pub fn load(song: &Song) -> Result<Loaded, String> {
+    if is_media(song) {
+        return Err("not a MIDI song".into());
+    }
+    let files = song_files(song)?;
+    match (song.kind.as_str(), files.as_slice()) {
+        ("EMK", [emk]) => {
+            let e = emk::decode(emk)?;
             let t = e.info("TYPE");
             if !t.is_empty() && t != "MIDI" {
                 return Err(format!("EMK type {t} not supported yet (MIDI only)"));
@@ -836,14 +1037,14 @@ pub fn load(song: &Song) -> Result<Loaded, String> {
             let vocal_ch = e.info("VOCAL_CHANNEL").parse::<u8>().ok().filter(|c| (1..=16).contains(c)).map_or(8, |c| c - 1);
             Ok(Loaded { midi, lines, vocal_ch })
         }
-        "NCN" => {
-            let midi = player::parse_midi(&read(p)?)?;
-            let lyr = ncn::parse_lyr(&read(&lyr_path(p).ok_or("missing .lyr")?)?);
-            let cur = ncn::parse_cur(&read(&cur_path(p).ok_or("missing .cur")?)?, midi.ppq);
-            Ok(Loaded { lines: ncn::time_lines(&lyr.lines, &cur), midi, vocal_ch: 8 })
+        ("NCN", [mid, lyr, cur]) => {
+            let midi = player::parse_midi(mid)?;
+            let cur = ncn::parse_cur(cur, midi.ppq);
+            Ok(Loaded { lines: ncn::time_lines(&ncn::parse_lyr(lyr).lines, &cur), midi, vocal_ch: 8 })
         }
+        ("NCN", _) => Err("missing .lyr or .cur".into()),
         _ => {
-            let midi = player::parse_midi(&read(p)?)?;
+            let midi = player::parse_midi(&files[0])?;
             Ok(Loaded { lines: ncn::kar_lines(&midi.syllables), midi, vocal_ch: 8 })
         }
     }
@@ -860,18 +1061,53 @@ mod tests {
         set_setting(&db, "scanned_dirs", "/x");
         set_song_profile(&db, "/a.emk", "ลูกทุ่ง");
         set_song_cut(&db, "/a.emk", Some((8, 24))).unwrap();
-        let json = export_settings(&db).unwrap();
+        let json = export_settings(&db, &ALL_PARTS).unwrap();
         assert!(!json.contains("scanned_dirs"));
         let mut other = open(Path::new(":memory:")).unwrap();
         set_song_profile(&other, "/b.emk", "สากล");
-        import_settings(&mut other, &json).unwrap();
+        import_settings(&mut other, &json, &ALL_PARTS).unwrap();
         assert_eq!(get_setting(&other, "lyric_lines"), "1");
         assert_eq!((song_cut(&other, "/a.emk"), song_cut(&other, "/b.emk")), (Some((8, 24)), None));
         set_song_cut(&other, "/a.emk", None).unwrap();
         assert_eq!(song_cut(&other, "/a.emk"), None);
         assert_eq!((song_profile(&other, "/a.emk").as_str(), song_profile(&other, "/b.emk").as_str()), ("ลูกทุ่ง", "สากล"));
-        assert!(import_settings(&mut other, "{\"settings\":{}}").is_err());
-        assert!(import_settings(&mut other, "not json").is_err());
+        assert!(import_settings(&mut other, "{\"settings\":{}}", &ALL_PARTS).is_err());
+        assert!(import_settings(&mut other, "not json", &ALL_PARTS).is_err());
+    }
+
+    #[test]
+    fn settings_in_parts() {
+        use crate::prefs::Prefs;
+        let only = |i: usize| -> Parts { std::array::from_fn(|k| k == i) };
+        let mut db = open(Path::new(":memory:")).unwrap();
+        let mut from = Prefs { lyric_lines: 1, ..Default::default() };
+        from.engine.add_profile("ลูกทุ่ง".into());
+        from.engine.groups[3].strip.gain = 0.5;
+        from.engine.buses[0].gain = 0.25;
+        from.save(&db);
+        set_song_profile(&db, "/a.emk", "ลูกทุ่ง");
+        let all = export_settings(&db, &ALL_PARTS).unwrap();
+        assert_eq!(parts_in(&all).unwrap(), std::array::from_fn(|i| i != 3)); // no song folders set
+        let profiles = export_settings(&db, &only(0)).unwrap();
+        assert_eq!(parts_in(&profiles).unwrap(), only(0));
+
+        // the profiles alone, from a file of their own or out of a full one
+        for json in [&profiles, &all] {
+            let mut other = open(Path::new(":memory:")).unwrap();
+            let mut mine = Prefs::default();
+            mine.engine.buses[0].gain = 0.75;
+            mine.engine.extra_soundfonts = vec!["/mine.sf2".into()];
+            mine.save(&other);
+            import_settings(&mut other, json, &only(0)).unwrap();
+            let got = Prefs::load(&other);
+            assert_eq!((got.engine.profiles.clone(), got.engine.profile, &got.engine.groups), (from.engine.profiles.clone(), 1, &from.engine.groups));
+            assert_eq!((got.engine.buses[0].gain, got.engine.extra_soundfonts.len(), got.lyric_lines), (0.75, 1, 2));
+            assert_eq!(song_profile(&other, "/a.emk"), "");
+        }
+        // nothing chosen changes nothing
+        let before = export_settings(&db, &ALL_PARTS).unwrap();
+        import_settings(&mut db, &profiles, &only(4)).unwrap();
+        assert_eq!(export_settings(&db, &ALL_PARTS).unwrap(), before);
     }
 
     #[test]
@@ -1172,6 +1408,118 @@ mod tests {
         delete_song(&db, &ncn, true).unwrap();
         assert!(!Path::new(&ncn.path).exists() && !root.join("NCN/Lyrics/A/00042.lyr").exists() && !root.join("NCN/Cursor/A/00042.cur").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A zip as Windows makes it: deflated, Thai names in the system's code page.
+    fn build_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let (mut out, mut dir) = (Vec::new(), Vec::new());
+        for (name, data) in files {
+            let name = encoding_rs::WINDOWS_874.encode(name).0;
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(data).unwrap();
+            let z = z.finish().unwrap();
+            let mut h = vec![20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for v in [z.len() as u32, data.len() as u32, name.len() as u32] {
+                h.extend(v.to_le_bytes()); // the last one is the name's length and no extra field
+            }
+            dir.extend(b"PK\x01\x02\x14\0");
+            dir.extend(&h);
+            dir.extend([0; 10]);
+            dir.extend((out.len() as u32).to_le_bytes());
+            dir.extend(&*name);
+            out.extend(b"PK\x03\x04");
+            out.extend(&h);
+            out.extend(&*name);
+            out.extend(z);
+        }
+        let (at, n) = (out.len() as u32, files.len() as u16);
+        out.extend(&dir);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend([n.to_le_bytes(), n.to_le_bytes()].concat());
+        out.extend([(dir.len() as u32).to_le_bytes(), at.to_le_bytes()].concat());
+        out.extend([0, 0]);
+        out
+    }
+
+    #[test]
+    fn songs_in_a_zip() {
+        let root = std::env::temp_dir().join(format!("uk-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        const SMF: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0";
+        const KAR: &[u8] = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0a\0\xff\x01\x02la\0\xff\x2f\0";
+        let thai = |s: &str| encoding_rs::WINDOWS_874.encode(s).0.into_owned();
+        let lyr = thai("ลมหนาว\r\nศิลปิน\r\nAm\r\n\r\nกา\r\n");
+        let emk = emk::tests::encode(&[("SONG_INFO", &thai("CODE=77001\r\nTITLE=ฝนตก\r\n")), ("MIDI_DATA", SMF), ("LYRIC_DATA", &lyr), ("CURSOR_DATA", &[0; 6])]);
+        let zip = root.join("เพลง.ZIP");
+        let files: Vec<(&str, &[u8])> = vec![
+            ("NCN/Song/A/00042.MID", SMF),
+            ("NCN/Lyrics/A/00042.lyr", &lyr),
+            ("NCN/Cursor/A/00042.Cur", &[24, 0, 48, 0, 72, 0]),
+            ("NCN/Song/A/empty.mid", b""),
+            ("NCN/Lyrics/A/empty.lyr", &lyr),
+            ("NCN/Cursor/A/empty.cur", &[0; 6]),
+            ("รวม\\ข้างกัน.mid", SMF),
+            ("รวม\\ข้างกัน.lyr", &lyr),
+            ("รวม\\ข้างกัน.cur", &[0; 6]),
+            ("EMK/x.emk", &emk),
+            ("EMK/broken.emk", b"nope nope nope nope"),
+            ("k.kar", KAR),
+            ("plain.mid", SMF),
+            ("__MACOSX/k.kar", KAR),
+            ("readme.txt", b"hi"),
+        ];
+        std::fs::write(&zip, build_zip(&files)).unwrap();
+        std::fs::write(root.join("cut.zip"), &build_zip(&files)[..200]).unwrap(); // half copied
+
+        let mut db = open(Path::new(":memory:")).unwrap();
+        scan(&mut db, std::slice::from_ref(&root), &AtomicUsize::new(0)).unwrap();
+        let songs = search(&db, "", Mode::All, 20);
+        let got: Vec<_> = songs.iter().map(|s| (s.kind.as_str(), s.code.as_str(), s.title.as_str())).collect();
+        assert_eq!(got, [("NCN", "00042", "ลมหนาว"), ("EMK", "77001", "ฝนตก"), ("KAR", "k", "k"), ("NCN", "ข้างกัน", "ลมหนาว")]);
+        assert_eq!(load(&songs[0]).unwrap().lines[0].ticks, [96, 192, 288]);
+        assert!(songs.iter().all(|s| !load(s).unwrap().lines.is_empty()));
+
+        // from a playlist, and after the zip was replaced by one with the songs in other places
+        let list = root.join("l.ukp");
+        save_playlist(&list, &songs).unwrap();
+        let mut listed = load_playlist(&list).unwrap();
+        assert!(listed.iter().all(|s| s.at.is_empty() && load(s).is_ok()));
+        locate(&db, &mut listed);
+        assert_eq!(listed[0].at, songs[0].at);
+        std::fs::write(&zip, build_zip(&files.iter().rev().copied().collect::<Vec<_>>())).unwrap();
+        assert_eq!(load(&songs[0]).unwrap().lines[0].ticks, [96, 192, 288]);
+        std::fs::write(&zip, build_zip(&files[3..])).unwrap();
+        assert!(load(&songs[0]).is_err() && load(&songs[1]).is_ok());
+
+        // the zip itself is never touched
+        assert!(delete_song(&db, &songs[1], true).is_err());
+        assert_eq!(count(&db), 4);
+        delete_song(&db, &songs[1], false).unwrap();
+        assert!(count(&db) == 3 && zip.is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `UK_ZIP=pack.zip cargo test --release zip_speed -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn zip_speed() {
+        let zip = PathBuf::from(std::env::var("UK_ZIP").unwrap());
+        let mem = |k: &str| std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with(k)).unwrap_or_default().to_string();
+        let t = std::time::Instant::now();
+        let n = zipfile::entries(&mut zipfile::open(&zip).unwrap(), zip_wanted).unwrap().len();
+        println!("directory: {n} files, {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let songs = zip_songs(&zip, &AtomicUsize::new(0));
+        println!("scan: {} songs, {:?}, {} {}", songs.len(), t.elapsed(), mem("VmHWM"), mem("VmRSS"));
+        let some: Vec<_> = songs.iter().step_by((songs.len() / 500).max(1)).collect();
+        let t = std::time::Instant::now();
+        let bad: Vec<_> = some.iter().filter_map(|s| load(s).err()).collect();
+        println!("load: {:?} a song, {} of {} failed {:?}", t.elapsed() / some.len() as u32, bad.len(), some.len(), bad.first());
+        let t = std::time::Instant::now();
+        load(&Song { at: String::new(), ..some[0].clone() }).unwrap();
+        println!("load without its place: {:?}", t.elapsed());
     }
 
     #[test]

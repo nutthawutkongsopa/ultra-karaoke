@@ -23,6 +23,8 @@ pub enum Event {
     Msg(u64, Value),
     /// A YouTube search for a client ended: (client, its search number, songs).
     Found(u64, i64, Result<Vec<Song>, String>),
+    /// The channel a client asked to add was looked up.
+    Channel(u64, Result<crate::prefs::Channel, String>),
 }
 
 /// A connected phone that gave the right PIN. Dropping it hangs up.

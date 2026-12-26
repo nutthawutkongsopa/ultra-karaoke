@@ -115,7 +115,9 @@ pub fn add_menu(ui: &mut egui::Ui, label: &str, fx: &mut Vec<FxSlot>, vst: &mut 
                 ui.close();
             }
         }
-        ui.separator();
+        if !crate::app::ANDROID {
+            ui.separator();
+        }
         if let Some(p) = plugin_button(ui, "VST", vst, false, None) {
             fx.push(FxSlot::plugin(&p));
         }
@@ -124,6 +126,9 @@ pub fn add_menu(ui: &mut egui::Ui, label: &str, fx: &mut Vec<FxSlot>, vst: &mut 
 
 /// A button that opens the listed effects, or instruments. Returns the one picked. `current`: marked in the list.
 pub fn plugin_button(ui: &mut egui::Ui, label: &str, vst: &mut VstUi, instrument: bool, current: Option<&vst::VstSlot>) -> Option<VstInfo> {
+    if cfg!(target_os = "android") {
+        return None; // plugins are made for desktops
+    }
     use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
     // a click in the search box must not close it
     let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -146,7 +151,7 @@ fn plugin_list(ui: &mut egui::Ui, vst: &mut VstUi, instrument: bool, current: Op
             query.clear();
         }
         let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-        let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text(t("ค้นหา")).desired_width(260.0).layouter(&mut layout));
+        let edit = ui.add(theme::field(&mut query).hint_text(t("ค้นหา")).desired_width(260.0).layouter(&mut layout));
         if ui.memory(|m| m.focused().is_none()) {
             edit.request_focus(); // type right away
         }
@@ -274,12 +279,13 @@ pub fn speaker_label(s: Speaker) -> &'static str {
 /// F3: effects only. `tab` 0 = master chain, 1 = bus groups. Returns true when `cfg` changed.
 pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, open: &mut bool, vst: &mut VstUi) -> bool {
     let before = cfg.clone();
-    egui::Window::new(t("เอฟเฟกต์ (F3)"))
+    let window = egui::Window::new(t("เอฟเฟกต์ (F3)"))
         .open(open)
         .collapsible(false)
         .default_size([880.0, 560.0])
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .default_pos(ctx.content_rect().center());
+    theme::full(ctx, window)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(tab, 0, t("เสียงรวม"));
@@ -299,7 +305,7 @@ pub fn effects_window(ctx: &egui::Context, cfg: &mut EngineCfg, tab: &mut u8, op
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-                                ui.add(egui::TextEdit::singleline(&mut bus.name).desired_width(150.0).layouter(&mut layout));
+                                ui.add(theme::field(&mut bus.name).desired_width(150.0).layouter(&mut layout));
                                 ui.label(t("ระดับ"));
                                 ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0));
                                 ui.label(t("ออกลำโพง"));

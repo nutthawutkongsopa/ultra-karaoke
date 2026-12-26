@@ -43,6 +43,8 @@ mod vst;
 mod vst2;
 #[path = "../../src/vst3_host.rs"]
 mod vst3_host;
+#[path = "../../src/zipfile.rs"]
+mod zipfile;
 
 fn main() -> eframe::Result {
     ui::run()

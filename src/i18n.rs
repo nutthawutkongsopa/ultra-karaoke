@@ -10,6 +10,30 @@ pub fn set_english(on: bool) {
 
 /// Translate a Thai UI string; unknown strings pass through unchanged.
 pub fn t(th: &'static str) -> &'static str {
+    let text = pick(th);
+    if cfg!(target_os = "android") { without_keys(text) } else { text }
+}
+
+/// Android has menus and an OK button where the desktop texts name keys: "Settings (F12)", "F12 › Search".
+fn without_keys(text: &'static str) -> &'static str {
+    static DONE: std::sync::Mutex<std::collections::BTreeMap<&str, &str>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if !["F1", "(F", "F5", "Enter", "(Ctrl", "(Shift", "คลิก", "Click", "click"].iter().any(|k| text.contains(k)) {
+        return text;
+    }
+    // leaked once per text, which are as many as the table below has
+    DONE.lock().unwrap().entry(text).or_insert_with(|| {
+        let mut s = text.replace("F12 ›", if ENGLISH.load(Ordering::Relaxed) { "Settings ›" } else { "ตั้งค่า ›" }).replace("Enter", "OK");
+        for n in 1..=12 {
+            s = s.replace(&format!(" (F{n})"), "");
+        }
+        for (key, to) in [(" (Ctrl+R)", ""), (" (Ctrl+B)", ""), (" (Shift+Tab)", ""), ("กด F5 เพื่อเล่นเพลงถัดไป", "เลือก เล่นเพลง ในเมนูเพื่อเล่นเพลงถัดไป"), ("ดับเบิลคลิก", "แตะสองครั้ง"), ("คลิก", "แตะ"), ("Click", "Tap"), ("click", "tap")] {
+            s = s.replace(key, to);
+        }
+        s.leak()
+    })
+}
+
+fn pick(th: &'static str) -> &'static str {
     if !ENGLISH.load(Ordering::Relaxed) {
         return th;
     }
@@ -17,6 +41,38 @@ pub fn t(th: &'static str) -> &'static str {
 }
 
 const EN: &[(&str, &str)] = &[
+    ("แตะแถบเพื่อเล่นจากตรงนั้น หรือลากขอบสีทองเพื่อปรับช่วง", "Tap the strip to play from there, or drag the gold edges to change the cut"),
+    ("ช่องที่เพลงนี้ไม่ได้ใช้จะแสดงเป็นสีจาง", "Channels this song does not use are dimmed"),
+    ("ยืนยันลบโปรไฟล์นี้", "Really delete this profile"),
+    ("กด OK เพื่อปรับค่า", "Press OK to change it"),
+    ("ลูกศร: ปรับค่า   ·   OK: เสร็จสิ้น", "Arrows: change   ·   OK: done"),
+    ("กดปุ่ม OK เพื่อค้นหาเพลง", "Press OK to search"),
+    ("แตะหน้าจอเพื่อค้นหาเพลงและเปิดเมนู", "Tap the screen for search and the menu"),
+    ("แตะที่เพลง: เพิ่มเข้าคิว   ·   แตะแถบด้านบน: ค้นหาใหม่", "Tap a song: add to the queue   ·   Tap the heading: search again"),
+    ("แตะที่นี่เพื่อค้นคาราโอเกะ official ใน YouTube", "Tap here to search YouTube for official karaoke"),
+    ("เพลงทั้งหมด", "All songs"),
+    ("กลับไปรายการเพลง", "Back to the song list"),
+    ("ยังไม่ได้สแกนเพลงในโฟลเดอร์ด้านล่าง", "The folders below have not been scanned yet"),
+    ("แตะที่เพลง: คำสั่งของเพลงนี้", "Tap a song for its menu"),
+    ("ปุ่มลูกศรขึ้น/ลง: คิวเพลง   ·   ปุ่มย้อนกลับหรือแตะจอ: เมนู", "Up/Down: queue   ·   Back or a tap: menu"),
+    ("ขึ้น/ลง: เลือกเพลง   ·   OK: เพิ่มเข้าคิว   ·   ย้อนกลับ: ปิด", "Up/Down: choose   ·   OK: add to the queue   ·   Back: close"),
+    ("OK: คำสั่งของเพลงนี้   ·   ซ้าย/ขวา: โปรไฟล์   ·   ย้อนกลับ: ปิด", "OK: song menu   ·   Left/Right: profile   ·   Back: close"),
+    ("ซ้าย/ขวา: ห้องเริ่ม   ·   ขึ้น/ลง: ห้องจบ   ·   OK: บันทึก", "Left/Right: first bar   ·   Up/Down: last bar   ·   OK: save"),
+    ("กด OK เพื่อค้นคาราโอเกะ official ใน YouTube", "Press OK to search YouTube for official karaoke"),
+    ("ยังไม่มีซาวด์ฟ้อนท์ (.sf2) เพิ่มได้ที่ ตั้งค่า › ซาวด์ฟ้อนท์", "No SoundFont (.sf2) yet: add one in Settings › SoundFonts"),
+    ("ยังไม่มีเพลงในคลัง คัดลอกเพลงไว้ในโฟลเดอร์ Karaoke แล้วสแกนที่ ตั้งค่า › คลังเพลง หรือค้นหาใน YouTube", "No songs yet: copy some to the Karaoke folder and scan it in Settings › Library, or search YouTube"),
+    ("ลบออกจากคิว", "Remove from the queue"),
+    ("เลื่อนขึ้น", "Move up"),
+    ("เลื่อนลง", "Move down"),
+    ("ค้นหาใน YouTube", "Search YouTube"),
+    ("พักเพลง", "Pause"),
+    ("เล่นเพลง", "Play"),
+    ("เริ่มเพลงใหม่", "Restart the song"),
+    ("เปิด/ปิดเสียงร้อง", "Vocal on/off"),
+    ("เปิดหน้าตั้งค่า", "Settings"),
+    ("เล่นทันที", "Play now"),
+    ("เพลงถัดไป", "Next song"),
+    ("ค้นหาเพลง", "Search songs"),
     ("รีโมต", "Remote"),
     ("เปิดรีโมตไม่ได้", "Could not start the remote"),
     ("รีโมตเชื่อมต่อแล้ว", "Remote connected"),
@@ -49,7 +105,8 @@ const EN: &[(&str, &str)] = &[
     ("แคช", "Cache"),
     ("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา", "YouTube search is off; turn it on in F12 › Search"),
     ("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด", "←/→ browse   Tab search mode   Ins/Del key   Enter add to queue   Esc close"),
-    ("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › การค้นหา", "No official karaoke found. Try adding the artist, or add a channel in F12 › Search"),
+    ("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่องที่ F12 › การค้นหา", "No official karaoke found. Try adding the artist, paste a video link, or add a channel in F12 › Search"),
+    ("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่อง", "No official karaoke found. Try adding the artist, paste a video link, or add a channel"),
     ("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือวางลิงก์คลิป", "No official karaoke found. Try adding the artist, or paste a video link"),
     ("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด", "Enter search   Shift+Tab back to library   Esc close"),
     ("←/→ เลือก   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Shift+Tab กลับไปคลังเพลง   Esc ปิด", "←/→ browse   Ins/Del key   Enter add to queue   Shift+Tab back to library   Esc close"),
@@ -106,10 +163,11 @@ const EN: &[(&str, &str)] = &[
     ("กำลังค้นใน YouTube…", "Searching YouTube…"),
     ("ต้องติดตั้ง yt-dlp ก่อนจึงจะค้นใน YouTube ได้", "Install yt-dlp to search YouTube"),
     ("ค้นใน YouTube ไม่สำเร็จ", "YouTube search failed"),
+    ("เล่นจาก YouTube ไม่ได้", "Can't play from YouTube"),
     ("เล่นจาก YouTube ไม่ได้ ลองอัปเดต yt-dlp", "Can't play from YouTube, try updating yt-dlp"),
     ("←/→ เลือก   Tab โหมดค้นหา   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด",
      "←/→ browse   Tab search mode   Shift+Tab YouTube   Ins/Del key   Enter add to queue   Esc close"),
-    ("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter", "Type a song or artist, then press Enter"),
+    ("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter หรือวางลิงก์คลิป (Ctrl+V)", "Type a song or artist, then press Enter, or paste a video link (Ctrl+V)"),
     ("←/→ ห้องเริ่ม   Ctrl+←/→ ห้องจบ   Enter บันทึก   Esc ยกเลิก", "←/→ start bar   Ctrl+←/→ end bar   Enter save   Esc cancel"),
     ("จัดการจังหวะ…", "Manage rhythms…"),
     ("จัดการจังหวะ", "Manage rhythms"),
@@ -420,6 +478,8 @@ const EN: &[(&str, &str)] = &[
     ("+ เพิ่มโฟลเดอร์…", "+ Add folder…"),
     ("เพิ่มโฟลเดอร์หลักของ eXtreme Karaoke (โฟลเดอร์ที่มี Data/SONG.DBF) โปรแกรมจะอ่านรายชื่อเพลงทั้งหมดภายในไม่กี่วินาที", "Add an eXtreme Karaoke root folder (with Data/SONG.DBF) to load its whole song list in seconds"),
     ("สำหรับโฟลเดอร์อื่น โปรแกรมจะสแกนหาไฟล์ EMK, NCN (Song/Lyrics/Cursor), KAR, MP3 และวิดีโอ ทีละไฟล์", "Other folders are scanned file by file for EMK, NCN (Song/Lyrics/Cursor), KAR, MP3 and video"),
+    ("เพลง EMK, NCN และ KAR เก็บเป็นไฟล์ .zip ในโฟลเดอร์เพลงได้เลย ไม่ต้องแตกไฟล์", "EMK, NCN and KAR songs can stay in a .zip in a song folder. No need to extract it"),
+    ("ลบไฟล์เพลงที่อยู่ใน zip ไม่ได้", "Files of songs in a zip cannot be deleted"),
     ("ยังไม่มีโฟลเดอร์เพลง กด \"เพิ่มโฟลเดอร์\" แล้วเลือกโฟลเดอร์ที่เก็บเพลงไว้", "No song folders yet. Press \"Add folder\" and pick where your songs are"),
     ("ซาวด์ฟ้อนท์หลัก", "Main SoundFont"),
     ("ไฟล์เสียงเครื่องดนตรี (.sf2) ที่ใช้เล่นเพลง เลือกแล้วใช้ได้ทันที", "The instrument sound file (.sf2) songs play with. Takes effect as soon as you pick it"),
@@ -464,16 +524,21 @@ const EN: &[(&str, &str)] = &[
     ("มีการเปลี่ยนแปลงที่ยังไม่บันทึก", "Unsaved changes"),
     ("บันทึกแล้วทั้งหมด", "All changes saved"),
     ("นำเข้า/ส่งออก", "Import / export"),
-    ("ไฟล์ตั้งค่ามีโปรไฟล์มิกเซอร์ การตั้งค่าทุกหน้า และโปรไฟล์ที่ผูกกับเพลง ใช้สำรองไว้หรือย้ายไปเครื่องอื่น", "The settings file holds mixer profiles, every settings page and the profiles tied to songs. Use it as a backup or to move to another computer."),
     ("ตำแหน่งไฟล์ (โฟลเดอร์เพลง ซาวด์ฟ้อนท์ รูปพื้นหลัง) ใช้ตามเดิม ถ้าเครื่องใหม่เก็บไว้ที่อื่นต้องเลือกใหม่", "File locations (song folders, SoundFonts, background) are kept as they are. If the new computer keeps them elsewhere, pick them again."),
     ("ส่งออก", "Export"),
     ("จะส่งออกเฉพาะค่าที่บันทึกแล้ว", "Only saved settings are exported"),
-    ("ส่งออกการตั้งค่า…", "Export settings…"),
+    ("บันทึกการตั้งค่าเป็นไฟล์เพื่อสำรองไว้หรือย้ายไปเครื่องอื่น เลือกเฉพาะส่วนที่ต้องการได้", "Save the settings to a file as a backup or to move them to another computer. Choose only the parts you want."),
+    ("ส่งออกส่วนที่เลือก…", "Export selected…"),
+    ("นำเข้าส่วนที่เลือก", "Import selected"),
+    ("เลือกไฟล์ตั้งค่า…", "Choose a settings file…"),
+    ("ไฟล์นี้ไม่มีการตั้งค่า", "This file has no settings"),
+    ("ส่วนที่เลือกจะแทนที่ค่าปัจจุบันทันที ส่วนอื่นคงเดิม ค่าที่แก้ไว้แต่ยังไม่บันทึกจะหายไป", "The selected parts replace the current ones right away; the rest stays. Unsaved changes are lost."),
+    ("เสียง อุปกรณ์ และปลั๊กอิน", "Sound, devices and plugins"),
+    ("โปรไฟล์และช่วงเมดเลย์ของแต่ละเพลง", "Each song's profile and medley section"),
+    ("การเล่นและอื่นๆ", "Playback and others"),
     ("ส่งออกการตั้งค่าแล้ว", "Settings exported"),
     ("ส่งออกไม่สำเร็จ", "Export failed"),
     ("นำเข้า", "Import"),
-    ("ค่าในไฟล์จะแทนที่การตั้งค่าปัจจุบันทันที รวมถึงค่าที่ยังไม่บันทึก", "The file replaces the current settings right away, including unsaved changes."),
-    ("นำเข้าการตั้งค่า…", "Import settings…"),
     ("นำเข้าการตั้งค่าแล้ว", "Settings imported"),
     ("นำเข้าไม่สำเร็จ", "Import failed"),
     ("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง", "Reloaded settings changed from the command line"),
@@ -695,12 +760,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_function_keys_on_android() {
+        assert_eq!(without_keys("ตั้งค่า (F12)"), "ตั้งค่า");
+        assert!(!without_keys("เปิดได้ที่ F12 › การค้นหา").contains("F12")); // other tests switch the language
+        assert_eq!(without_keys("เลือกเพลงแล้วกด Enter เพื่อเล่นซ้ำ"), "เลือกเพลงแล้วกด OK เพื่อเล่นซ้ำ");
+    }
+
+    #[test]
     fn english_table_covers_app_strings() {
         set_english(true);
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/remote.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/android.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/remote.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

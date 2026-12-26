@@ -168,13 +168,14 @@ impl App {
         let mut open = true;
         let before = (self.prefs.rhythm_on, self.prefs.rhythm, self.prefs.rhythms.clone());
         let room = ctx.content_rect();
-        egui::Window::new(t("จัดการจังหวะ"))
+        let window = egui::Window::new(t("จัดการจังหวะ"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .fixed_size([(room.width() - 80.0).clamp(860.0, 1200.0), (room.height() - 100.0).clamp(480.0, 820.0)])
             .pivot(Align2::CENTER_CENTER)
-            .default_pos(room.center())
+            .default_pos(room.center());
+        theme::full(ctx, window)
             .show(ctx, |ui| {
                 ui.checkbox(&mut self.prefs.rhythm_on, t("เพลง MIDI ใช้กลองจากจังหวะที่เลือก แทนกลองของเพลง (Ctrl+R)"));
                 theme::help(ui, t("ใช้กับเพลง 4/4 เพลงจังหวะอื่น เช่น 3/4 จะเล่นกลองของเพลงเอง"));
@@ -183,7 +184,12 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.0);
-                        self.rhythm_list(ui, &mut w, h);
+                        if crate::app::touch() {
+                            // no room to keep the buttons in view under the list
+                            egui::ScrollArea::vertical().id_salt("rhythm-side").max_height(h).show(ui, |ui| self.rhythm_list(ui, &mut w, f32::INFINITY));
+                        } else {
+                            self.rhythm_list(ui, &mut w, h);
+                        }
                     });
                     ui.separator();
                     ui.vertical(|ui| {
@@ -260,7 +266,7 @@ impl App {
             let r = &mut self.prefs.rhythms[self.prefs.rhythm];
             ui.label(t("ชื่อ"));
             let mut layout = theme::layouter(FontId::proportional(16.0), false);
-            ui.add(egui::TextEdit::singleline(&mut r.name).layouter(&mut layout).desired_width(200.0));
+            ui.add(theme::field(&mut r.name).layouter(&mut layout).desired_width(200.0));
             ui.label(t("ชุดกลอง"));
             let name = KITS.iter().find(|k| k.0 == r.kit).map_or_else(|| r.kit.to_string(), |k| k.1.to_string());
             egui::ComboBox::from_id_salt("kit").selected_text(name).show_ui(ui, |ui| {
@@ -269,10 +275,13 @@ impl App {
                 }
             });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let r = &mut self.prefs.rhythms[self.prefs.rhythm];
             ui.label(t("ระดับเสียง"));
             ui.add(egui::Slider::new(&mut r.vol, 0..=127));
+            if crate::app::ANDROID {
+                ui.end_row(); // both do not fit beside the list
+            }
             ui.label(t("ความเร็วตอนเล่นจังหวะเปล่า"));
             let tempo = ui.add(egui::Slider::new(&mut r.bpm, 60.0..=200.0).integer().suffix(" BPM")).changed();
             let bpm = r.bpm;
@@ -303,7 +312,7 @@ impl App {
     }
 
     fn fill_row(&mut self, ui: &mut egui::Ui, w: &mut RhythmWin, i: usize) {
-        ui.label(format!("{} {}  (Ctrl+{})", t("ท่อนส่ง"), i + 1, i + 1));
+        ui.label(if crate::app::ANDROID { format!("{} {}", t("ท่อนส่ง"), i + 1) } else { format!("{} {}  (Ctrl+{})", t("ท่อนส่ง"), i + 1, i + 1) });
         if self.prefs.rhythms[self.prefs.rhythm].fills[i].is_empty() {
             ui.label(RichText::new(t("ว่าง")).color(theme::MUTED));
             return;
@@ -336,7 +345,7 @@ impl App {
                 });
             }
             let mut layout = theme::layouter(FontId::proportional(16.0), false);
-            let find = egui::TextEdit::singleline(&mut w.query).hint_text(t("ค้นหาเพลงที่ชอบจังหวะ")).layouter(&mut layout).desired_width(360.0);
+            let find = theme::field(&mut w.query).hint_text(t("ค้นหาเพลงที่ชอบจังหวะ")).layouter(&mut layout).desired_width(360.0);
             if ui.add(find).changed() {
                 w.found = if w.query.trim().is_empty() { Vec::new() } else { library::search(&self.db, &w.query, Mode::All, 50) };
                 w.found.retain(|s| !library::is_media(s));

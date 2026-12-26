@@ -117,11 +117,30 @@ pub fn group_tooltip(g: &crate::engine::InstGroup) -> String {
     s
 }
 
+/// Inner width of a strip that is `desktop` wide for a mouse.
+fn strip_w(desktop: f32) -> f32 {
+    if crate::app::ANDROID { 108.0 } else { desktop }
+}
+
+/// A strip's picture and name on one line.
+fn strip_head(ui: &mut egui::Ui, icon: Option<&egui::TextureHandle>, name: RichText) {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_height(24.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if let Some(tex) = icon {
+            ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(24.0)));
+        }
+        ui.add(egui::Label::new(name).truncate());
+    });
+}
+
 fn knob(ui: &mut egui::Ui, label: &str, value: &mut Option<u8>, song: u8, tip: &str) {
     let mut v = value.unwrap_or(song);
-    ui.horizontal(|ui| {
+    // for a finger or a remote the slider is as wide as the strip, under its name
+    let layout = if crate::app::ANDROID { egui::Layout::top_down(egui::Align::LEFT) } else { egui::Layout::left_to_right(egui::Align::Center) };
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), ui.spacing().interact_size.y), layout, |ui| {
         ui.label(RichText::new(label).size(12.5).color(theme::MUTED));
-        ui.spacing_mut().slider_width = 40.0;
+        ui.spacing_mut().slider_width = if crate::app::ANDROID { strip_w(0.0) } else { 40.0 };
         let r = ui.add(egui::Slider::new(&mut v, 0..=127).show_value(false)).on_hover_text(format!("{tip}: {v}"));
         if r.changed() {
             *value = Some(v);
@@ -135,8 +154,10 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
         (p.strips, p.levels, (0..16).map(|c| p.program(c)).collect::<Vec<_>>(), (0..16).map(|c| p.song_fx(c)).collect::<Vec<_>>(), p.used)
     };
     let before = strips;
-    theme::help(ui, t("ช่องที่เพลงนี้ไม่ได้ใช้จะแสดงเป็นสีจาง วางเมาส์บนชื่อกลุ่มเพื่อดูชื่อเครื่องดนตรี"));
-    egui::ScrollArea::horizontal().show(ui, |ui| {
+    if !crate::app::touch() {
+        theme::help(ui, if crate::app::ANDROID { t("ช่องที่เพลงนี้ไม่ได้ใช้จะแสดงเป็นสีจาง") } else { t("ช่องที่เพลงนี้ไม่ได้ใช้จะแสดงเป็นสีจาง วางเมาส์บนชื่อกลุ่มเพื่อดูชื่อเครื่องดนตรี") });
+    }
+    egui::ScrollArea::new([true, crate::app::ANDROID]).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for ch in 0..16u8 {
@@ -149,7 +170,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                     .corner_radius(8)
                     .inner_margin(6)
                     .show(ui, |ui| ui.vertical(|ui| {
-                        ui.set_width(96.0);
+                        ui.set_width(strip_w(96.0));
                         if !active {
                             ui.multiply_opacity(0.45);
                         }
@@ -157,7 +178,7 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                         ui.label(RichText::new(title).strong());
                         let family = if ch == 9 { t("กลอง").to_string() } else { gm::GROUPS[(progs[c] / 8) as usize].to_string() };
                         ui.label(RichText::new(family).color(theme::GOLD).size(13.0)).on_hover_text(patch_name(ch, progs[c]));
-                        patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), 96.0);
+                        patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), strip_w(96.0));
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                             led(ui.painter(), r, levels[c], None, true);
@@ -174,8 +195,8 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                             .on_hover_text(if s.vol.is_some() { t("ตั้งเองในมิกเซอร์ กด คืนค่า เพื่อกลับไปใช้ระดับเสียงของเพลง") } else { t("ระดับเสียงตามเพลง") });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().button_padding.x = 6.0;
-                            ui.toggle_value(&mut s.mute, t("ปิด")).on_hover_text(t("ปิดเสียงช่องนี้"));
-                            ui.toggle_value(&mut s.solo, t("เดี่ยว")).on_hover_text(t("ฟังเฉพาะช่องนี้"));
+                            theme::toggle(ui, &mut s.mute, t("ปิด")).on_hover_text(t("ปิดเสียงช่องนี้"));
+                            theme::toggle(ui, &mut s.solo, t("เดี่ยว")).on_hover_text(t("ฟังเฉพาะช่องนี้"));
                         });
                         let f = fx[c];
                         knob(ui, t("ซ้าย-ขวา"), &mut s.pan, f[1], "Pan");
@@ -215,7 +236,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
     let fx_rows = cfg.groups.iter().map(|g| g.fx.len()).chain(cfg.buses.iter().map(|b| b.fx.len())).max().unwrap_or(0);
     let bus_names: Vec<String> = cfg.buses.iter().map(|b| b.name.clone()).collect();
     // keep strips the same height: reserve the picture slot on all of them once any has one
-    let any_icon = cfg.groups.iter().any(|g| !g.icon.is_empty());
+    let any_icon = !crate::app::touch() && cfg.groups.iter().any(|g| !g.icon.is_empty());
     let sounds: Vec<(String, bool)> = (0..cfg.groups.len()).map(|g| patch_label(cfg, g)).collect();
     let mut strip = |ui: &mut egui::Ui, i: usize, g: &mut crate::engine::InstGroup, level: f32, fx_open: &mut Option<(bool, usize)>, vst: &mut VstUi| {
         let drum = g.drum;
@@ -228,10 +249,14 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
             .inner_margin(6)
             .show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(74.0);
+                    ui.set_width(strip_w(74.0));
                     let name = RichText::new(&g.name).strong().size(13.5).color(if drum { theme::GOLD } else { theme::TEXT });
-                    ui.add(egui::Label::new(name).truncate().show_tooltip_when_elided(false)).on_hover_text(&tip); // the tip has the full name
-                    if let Some(tex) = &icon {
+                    if crate::app::touch() {
+                        strip_head(ui, icon.as_ref(), name); // small, so that the fader is in view on a phone
+                    } else {
+                        ui.add(egui::Label::new(name).truncate().show_tooltip_when_elided(false)).on_hover_text(&tip); // the tip has the full name
+                    }
+                    if let Some(tex) = icon.as_ref().filter(|_| any_icon) {
                         ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(56.0))).on_hover_text(&tip);
                     } else if any_icon {
                         ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
@@ -241,14 +266,14 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                     let color = if broken { theme::DANGER } else if *own { theme::ACCENT } else { theme::MUTED };
                     ui.scope(|ui| {
                         ui.spacing_mut().button_padding.x = 6.0;
-                        let button = egui::Button::new(RichText::new(sound).size(12.0).color(color)).truncate().min_size(Vec2::new(74.0, 0.0));
+                        let button = egui::Button::new(RichText::new(sound).size(12.0).color(color)).truncate().min_size(Vec2::new(strip_w(74.0), 0.0));
                         sound_menu(ui, button, &sf_paths, g, vst).on_hover_text(format!("{sound}\n{}", t("คลิกเพื่อเลือกซาวด์ฟ้อนท์หรือ VSTi")));
                     });
                     let st = &mut g.strip;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().button_padding.x = 5.0;
-                        ui.toggle_value(&mut st.mute, "M").on_hover_text(t("ปิดเสียง"));
-                        ui.toggle_value(&mut st.solo, "S").on_hover_text(t("ฟังเฉพาะเครื่องนี้"));
+                        theme::toggle(ui, &mut st.mute, "M").on_hover_text(t("ปิดเสียง"));
+                        theme::toggle(ui, &mut st.solo, "S").on_hover_text(t("ฟังเฉพาะเครื่องนี้"));
                     });
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
@@ -262,7 +287,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                     let shown = st.bus.map_or_else(|| t("ตามช่อง").to_string(), |b| bus_names.get(b as usize).cloned().unwrap_or_default());
                     let shown = RichText::new(shown).size(12.5);
                     ui.spacing_mut().button_padding.x = 6.0;
-                    egui::ComboBox::from_id_salt(("ibus", i)).width(70.0).wrap_mode(egui::TextWrapMode::Truncate).selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("ibus", i)).width(strip_w(70.0)).wrap_mode(egui::TextWrapMode::Truncate).selected_text(shown).show_ui(ui, |ui| {
                         ui.selectable_value(&mut st.bus, None, t("ตามช่อง"));
                         for (b, n) in bus_names.iter().enumerate() {
                             ui.selectable_value(&mut st.bus, Some(b as u8), n);
@@ -279,7 +304,7 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
     // instrument strips scroll; bus strips stay pinned at the right edge
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let bus_w = cfg.buses.len() as f32 * (74.0 + 14.0 + 5.0) + 12.0;
+        let bus_w = cfg.buses.len() as f32 * (strip_w(74.0) + 14.0 + 5.0) + 12.0;
         let (groups, buses) = (&mut cfg.groups, &mut cfg.buses);
         egui::ScrollArea::horizontal().max_width((ui.available_width() - bus_w).max(100.0)).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -301,8 +326,13 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                     .inner_margin(6)
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.set_width(74.0);
-                            ui.add(egui::Label::new(RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT)).truncate());
+                            ui.set_width(strip_w(74.0));
+                            let name = RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT);
+                            if crate::app::touch() {
+                                strip_head(ui, None, name);
+                            } else {
+                                ui.add(egui::Label::new(name).truncate());
+                            }
                             if any_icon {
                                 ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                             }
@@ -351,13 +381,10 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
             let x = if strip.right() + 8.0 + w <= screen.right() { strip.right() + 8.0 } else { strip.left() - 8.0 - w };
             window = window.current_pos(Pos2::new(x, strip.top()));
         }
-        window
-            .id(id)
-            .open(&mut open)
-            .collapsible(false)
-            .default_size([620.0, 420.0])
+        let window = window.id(id).open(&mut open).collapsible(false).default_size([620.0, 420.0]);
+        theme::full(ui.ctx(), window)
             .show(ui.ctx(), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(!crate::app::ANDROID).show(ui, |ui| {
                     let strip = fx_open.unwrap_or_default();
                     if let Some(v) = vsti {
                         crate::fx_ui::vsti_panel(ui, v, strip, vst);
@@ -377,16 +404,16 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
 fn fx_list(ui: &mut egui::Ui, fx: &mut Vec<FxSlot>, rows: usize, strip: (bool, usize), open: &mut Option<(bool, usize)>, vst: &mut VstUi) {
     let mut remove = None;
     ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-    let h = 18.0;
+    let h = theme::row_h(18.0);
     for (i, slot) in fx.iter_mut().enumerate() {
-        ui.allocate_ui_with_layout(Vec2::new(74.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let (r, dot) = ui.allocate_exact_size(Vec2::splat(h), Sense::click());
+        ui.allocate_ui_with_layout(Vec2::new(strip_w(74.0), h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (r, dot) = ui.allocate_exact_size(Vec2::new(if crate::app::ANDROID { 32.0 } else { h }, h), Sense::click());
             let name = crate::fx_ui::slot_name(slot);
             if dot.clicked() {
                 slot.on = !slot.on;
             }
             dot.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, slot.on, &name));
-            ui.painter().rect(r.shrink(4.0), 2.0, if slot.on { theme::ACCENT } else { Color32::TRANSPARENT }, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+            ui.painter().rect(Rect::from_center_size(r.center(), Vec2::splat(if crate::app::ANDROID { 20.0 } else { 10.0 })), 2.0, if slot.on { theme::ACCENT } else { Color32::TRANSPARENT }, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
             dot.on_hover_text(t("เปิด/ปิดเอฟเฟกต์นี้"));
             // not loaded, or giving garbage: the sound passes without it
             let broken = slot.vst.as_ref().is_some_and(|v| crate::vst::get(v.id).is_none_or(|p| slot.on && p.failing()));
@@ -418,7 +445,7 @@ fn fx_list(ui: &mut egui::Ui, fx: &mut Vec<FxSlot>, rows: usize, strip: (bool, u
         *open = Some(strip); // show the new effect's controls right away
     }
     for _ in n..rows {
-        ui.allocate_exact_size(Vec2::new(74.0, h), Sense::hover());
+        ui.allocate_exact_size(Vec2::new(strip_w(74.0), h), Sense::hover());
     }
 }
 
@@ -461,10 +488,12 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             vst.undo_button(ui, cfg);
             ui.menu_button(t("ตัวเลือก"), |ui| {
-                ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
-                ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
-                    .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
-                ui.separator();
+                if !crate::app::ANDROID {
+                    ui.checkbox(&mut win.separate, t("เปิดเป็นหน้าต่างแยก"));
+                    ui.add_enabled(win.separate, egui::Checkbox::new(&mut win.on_top, t("อยู่บนหน้าต่างอื่นเสมอ")))
+                        .on_disabled_hover_text(t("ใช้ได้เฉพาะเมื่อเปิดเป็นหน้าต่างแยก"));
+                    ui.separator();
+                }
                 ui.label(t("เมื่อเปลี่ยนเพลง"));
                 ui.radio_value(&mut win.keep, false, t("เลือกโปรไฟล์ตามเพลง"));
                 ui.radio_value(&mut win.keep, true, t("ค้างโปรไฟล์ปัจจุบันไว้"));
@@ -533,12 +562,19 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg, main_sf: &str) ->
             ui.label(t("ชื่อโปรไฟล์"));
             let mut name = cfg.profiles[active].name.clone();
             let mut layout = crate::theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(180.0).layouter(&mut layout));
+            ui.add(theme::field(&mut name).desired_width(180.0).layouter(&mut layout));
             // songs are tied by name: no empty or duplicate names
             if !name.trim().is_empty() && !cfg.profiles.iter().any(|p| p.name == name) && name != t(DEFAULT_PROFILE) {
                 renamed = Some((std::mem::replace(&mut cfg.profiles[active].name, name.clone()), name));
             }
-            if ui.button(t("ลบโปรไฟล์")).on_hover_text(t("ดับเบิลคลิกเพื่อลบ")).double_clicked() {
+            // a remote cannot double-click, and nobody hovers over a phone: the button asks again instead
+            let armed = egui::Id::unique("delete-profile");
+            let sure = crate::app::ANDROID && ui.data(|d| d.get_temp::<usize>(armed)) == Some(active);
+            let delete = ui.button(if sure { t("ยืนยันลบโปรไฟล์นี้") } else { t("ลบโปรไฟล์") }).on_hover_text(t("ดับเบิลคลิกเพื่อลบ"));
+            if crate::app::ANDROID && delete.clicked() {
+                ui.data_mut(|d| if sure { d.remove::<usize>(armed); } else { d.insert_temp(armed, active); });
+            }
+            if if crate::app::ANDROID { sure && delete.clicked() } else { delete.double_clicked() } {
                 renamed = Some((cfg.profiles[active].name.clone(), String::new()));
                 cfg.remove_profile(active);
             }
@@ -640,18 +676,21 @@ fn locks_tab(ui: &mut egui::Ui, locks: &mut Locks) {
 /// F2. `tab`: 0 channels, 1 locks. Returns true when the locks changed.
 pub fn window(ctx: &egui::Context, player: &Arc<Mutex<Player>>, locks: &mut Locks, tab: &mut u8, open: &mut bool) -> bool {
     let l0 = *locks;
-    egui::Window::new(t("มิกเซอร์ (F2)"))
+    let window = egui::Window::new(t("มิกเซอร์ (F2)"))
         .open(open)
         .collapsible(false)
         .resizable([true, false]) // height follows the tab's content
         .default_width(1000.0)
         .pivot(egui::Align2::CENTER_TOP)
-        .default_pos(Pos2::new(ctx.content_rect().center().x, 150.0))
+        .default_pos(Pos2::new(ctx.content_rect().center().x, 150.0));
+    theme::full(ctx, window)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(tab, 0, t("16 ช่อง"));
                 ui.selectable_value(tab, 1, t("ล็อกเสียง"));
-                theme::help(ui, t("ซินธ์มิกเซอร์แยกอยู่อีกหน้าต่าง (F10)"));
+                if !crate::app::ANDROID {
+                    theme::help(ui, t("ซินธ์มิกเซอร์แยกอยู่อีกหน้าต่าง (F10)"));
+                }
             });
             ui.separator();
             match tab {

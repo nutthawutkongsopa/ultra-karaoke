@@ -1,6 +1,10 @@
 //! Full-screen, keyboard-driven karaoke stage (eXtreme Karaoke / HandyKaraoke workflow):
 //! type anywhere to search, overlays pop up and hide themselves.
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::pause_all;
 mod cache;
 mod manage;
 mod remote;
@@ -29,8 +33,19 @@ const TOAST_SECS: f64 = 2.5;
 const PANEL: Color32 = Color32::from_rgba_premultiplied(6, 10, 32, 225);
 const ACCENT: Color32 = Color32::from_rgb(70, 140, 255);
 const GOLD: Color32 = Color32::from_rgb(255, 205, 70);
+pub(crate) use crate::theme::{ANDROID, touch};
+
+/// Android's fonts have no note.
+const NOTE: &str = if ANDROID { "BPM" } else { "♩" };
+const NO_SOUNDFONT: &str = "ยังไม่มีซาวด์ฟ้อนท์ (.sf2) เพิ่มได้ที่ ตั้งค่า › ซาวด์ฟ้อนท์";
+/// Where songs go on Android until another folder is chosen.
+const HOME_ROOT: &str = "/storage/emulated/0/Karaoke";
+/// On a TV the stage must not take the focus from the windows over it.
+const STAGE_CLICK: egui::Sense = if ANDROID { egui::Sense::CLICK } else { egui::Sense::CLICK.union(egui::Sense::FOCUSABLE) };
 /// Medley default length when a song has no cut yet.
 const MEDLEY_BARS: u32 = 16;
+
+const YT_OFF: &str = "ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา";
 
 /// Keyboard drum pads (Ctrl + key), GM drum notes on channel 10 — HandyKaraoke's layout.
 const DRUM_PADS: [(Key, u8); 9] = [
@@ -112,6 +127,9 @@ pub struct App {
     yt_note: String,
     /// Settings › YouTube channels: the link typed, its lookup on the way, and how the last one ended (text, failed).
     yt_link: String,
+    /// Settings › Import / export: what to write, and the file being read with the parts it has and those chosen.
+    export_parts: library::Parts,
+    import_file: Option<(PathBuf, String, library::Parts, library::Parts)>,
     yt_add_rx: Option<std::sync::mpsc::Receiver<Result<crate::prefs::Channel, String>>>,
     yt_add_note: (String, bool),
     /// The YouTube song being saved to the cache, and the ids that failed since the start.
@@ -134,7 +152,13 @@ pub struct App {
     player: Option<Arc<Mutex<Player>>>,
     /// The playing MP3 / video song; `None` while a MIDI song (or nothing) is on.
     media: Option<Media>,
+    #[cfg(not(target_os = "android"))]
     video: Option<TextureHandle>,
+    /// The size of the video now in `picture`.
+    #[cfg(target_os = "android")]
+    video: Option<[usize; 2]>,
+    #[cfg(target_os = "android")]
+    picture: Option<(egui::TextureId, crate::media::Picture)>,
     /// Side `*` goes back to when it turns the guide vocal off again.
     vocal_side: Side,
     /// Audio track last chosen on a file that has several.
@@ -223,6 +247,8 @@ pub struct App {
     rows: settings::Rows,
     editors: Vec<crate::vst::Editor>,
     remote: remote::Remote,
+    #[cfg(target_os = "android")]
+    tv: android::Tv,
 }
 
 /// SoundFonts read so far, while something still plays them. None = could not be read.
@@ -235,7 +261,12 @@ fn load_sf(path: &str) -> Result<Arc<rustysynth::SoundFont>, String> {
         return Ok(sf);
     }
     let read = || {
-        let mut f = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| format!("SoundFont {path}: {e}"))?);
+        let f = std::fs::File::open(path).map_err(|e| format!("SoundFont {path}: {e}"))?;
+        #[cfg(target_os = "android")]
+        return android::map_sf(&f).map(Arc::new).map_err(|e| format!("SoundFont {path}: {e}"));
+        #[cfg(not(target_os = "android"))]
+        let mut f = std::io::BufReader::new(f);
+        #[cfg(not(target_os = "android"))]
         Ok(Arc::new(rustysynth::SoundFont::new(&mut f).map_err(|e| format!("SoundFont {path}: {e}"))?))
     };
     let sf = read();
@@ -375,15 +406,19 @@ fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
     let (outs, midi_err) = connect_midi(&prefs.engine);
     player.lock().unwrap().set_midi_outs(outs);
     let mut cfg = config;
-    if prefs.latency_ms > 0 {
-        cfg.buffer_size = cpal::BufferSize::Fixed(config.sample_rate * prefs.latency_ms / 1000);
+    // a TV's slow processor needs some reserve, and nothing is played live there
+    let latency_ms = if ANDROID && prefs.latency_ms == 0 { 40 } else { prefs.latency_ms };
+    if latency_ms > 0 {
+        cfg.buffer_size = cpal::BufferSize::Fixed(config.sample_rate * latency_ms / 1000);
     }
     let stream = match build_stream(&device, cfg, format, channels, &player) {
         Ok(s) => s,
-        Err(_) if prefs.latency_ms > 0 => build_stream(&device, config, format, channels, &player)?, // device refused that buffer size
+        Err(_) if latency_ms > 0 => build_stream(&device, config, format, channels, &player)?, // device refused that buffer size
         Err(e) => return Err(e),
     };
     stream.play().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    android::playing(&player);
     Ok((player, stream, warn.or(midi_err)))
 }
 
@@ -438,6 +473,8 @@ impl App {
         lyrics::ui_font(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx);
         // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
+        // On Android it is a folder that other apps and a computer can put songs in.
+        let dir = if ANDROID { std::path::PathBuf::from(HOME_ROOT) } else { dir };
         library::make_layout(&dir);
         let mut dirs = library::get_setting(&db, "song_dirs");
         if dirs.is_empty() {
@@ -468,6 +505,8 @@ impl App {
             yt_rx: None,
             yt_note: String::new(),
             yt_link: String::new(),
+            export_parts: library::ALL_PARTS,
+            import_file: None,
             yt_add_rx: None,
             yt_add_note: Default::default(),
             cache_job: None,
@@ -488,6 +527,8 @@ impl App {
             player: None,
             media: None,
             video: None,
+            #[cfg(target_os = "android")]
+            picture: None,
             vocal_side: Side::Left,
             audio_track: 1,
             vocal_level: 100,
@@ -548,7 +589,11 @@ impl App {
             rows: Default::default(),
             editors: Vec::new(),
             remote: Default::default(),
+            #[cfg(target_os = "android")]
+            tv: Default::default(),
         };
+        #[cfg(target_os = "android")]
+        app.android_start();
         app.load_vst_list();
         app.settings_rev = library::get_setting(&app.db, "settings_rev");
         app.scanned_dirs = library::get_setting(&app.db, "scanned_dirs");
@@ -577,6 +622,11 @@ impl App {
         app
     }
 
+    /// A dialog that owns the keyboard is open.
+    fn modal(&self) -> bool {
+        self.delete_confirm.is_some() || self.confirm_exit || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some()
+    }
+
     fn toast(&mut self, now: f64, msg: impl Into<String>) {
         self.toast = Some((msg.into(), now + TOAST_SECS));
     }
@@ -588,7 +638,7 @@ impl App {
         self.preview = None;
         self.rhythm_sent = None;
         if self.sf_path.is_empty() {
-            self.toast(0.0, t("ยังไม่ได้เลือกซาวด์ฟ้อนท์ (.sf2) กด F12 เพื่อตั้งค่า"));
+            self.toast(0.0, if ANDROID { t(NO_SOUNDFONT) } else { t("ยังไม่ได้เลือกซาวด์ฟ้อนท์ (.sf2) กด F12 เพื่อตั้งค่า") });
             return;
         }
         match start_audio(&self.sf_path, &self.prefs) {
@@ -983,21 +1033,44 @@ impl App {
         let query = self.query.trim().to_string();
         let (channels, verified) = (self.prefs.yt_channels.clone(), self.prefs.yt_verified);
         std::thread::spawn(move || {
-            let _ = tx.send(crate::youtube::search(&query, &channels, verified));
+            let _ = tx.send(crate::youtube::find(&query, &channels, verified));
         });
         self.yt_rx = Some(rx);
+    }
+
+    /// Text pasted on the stage goes into the search; a link to a video is looked up at once.
+    fn paste(&mut self, text: &str, now: f64) {
+        let text = text.trim().lines().next().unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        let link = crate::youtube::is_link(text);
+        if link || self.overlay != Overlay::Search {
+            self.query.clear();
+        }
+        self.query.push_str(text);
+        self.overlay = Overlay::Search;
+        self.overlay_until = now + self.overlay_secs();
+        if link && self.prefs.yt_enabled {
+            self.search_youtube();
+            return;
+        }
+        self.research();
+        if link {
+            self.toast(now, t(YT_OFF));
+        }
     }
 
     /// Shift+Tab: straight between the library and YouTube, keeping the text typed so far.
     fn toggle_youtube(&mut self, now: f64) {
         if !self.prefs.yt_enabled {
-            self.toast(now, t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา"));
+            self.toast(now, t(YT_OFF));
             return;
         }
         if self.overlay != Overlay::Search {
             self.query.clear();
             self.overlay = Overlay::Search;
-            self.overlay_until = now + self.prefs.overlay_secs;
+            self.overlay_until = now + self.overlay_secs();
         }
         if self.mode == Mode::YouTube {
             self.mode = Mode::All;
@@ -1012,14 +1085,19 @@ impl App {
 
     fn poll_youtube(&mut self, now: f64) {
         let Some(rx) = &self.yt_rx else { return };
-        self.overlay_until = self.overlay_until.max(now + self.prefs.overlay_secs); // don't hide while waiting
+        self.overlay_until = self.overlay_until.max(now + self.overlay_secs()); // don't hide while waiting
         let Ok(r) = rx.try_recv() else { return };
         self.yt_rx = None;
         match r {
-            Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › การค้นหา").into(),
+            Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่องที่ F12 › การค้นหา").into(),
             Ok(songs) => self.results = songs,
             Err(e) => self.yt_note = e,
         }
+    }
+
+    /// How long the search and the queue stay up; a remote or a finger takes longer than a keyboard.
+    fn overlay_secs(&self) -> f64 {
+        self.prefs.overlay_secs.max(if ANDROID { 20.0 } else { 0.0 })
     }
 
     /// Played songs listed above the queue when "keep played songs" is on (most recent last).
@@ -1084,7 +1162,7 @@ impl App {
     fn toggle_medley(&mut self, now: f64) {
         self.medley = !self.medley;
         let msg = if self.medley {
-            format!("{}: {} (♩ {:.0})", t("เมดเลย์"), t("เปิด"), self.prefs.medley_bpm)
+            format!("{}: {} ({NOTE} {:.0})", t("เมดเลย์"), t("เปิด"), self.prefs.medley_bpm)
         } else {
             format!("{}: {}", t("เมดเลย์"), t("ปิด"))
         };
@@ -1153,7 +1231,8 @@ impl App {
 
     fn open_playlist(&mut self, p: &Path, t_now: f64) {
         match library::load_playlist(p) {
-            Ok(songs) => {
+            Ok(mut songs) => {
+                library::locate(&self.db, &mut songs);
                 let n = songs.len();
                 self.queue.extend(songs);
                 self.toast(t_now, format!("{} {n} {}", t("เพิ่มเข้าคิว"), t("เพลง")));
@@ -1217,8 +1296,9 @@ impl App {
                     self.query.push_str(&s);
                     self.overlay = Overlay::Search;
                     self.research();
-                    self.overlay_until = now + self.prefs.overlay_secs;
+                    self.overlay_until = now + self.overlay_secs();
                 }
+                Event::Paste(s) if !matches!(self.overlay, Overlay::Medley(..)) => self.paste(&s, now),
                 Event::Key { key, pressed, repeat, modifiers: m, .. } => {
                     if m.command && let Some(&(_, note)) = DRUM_PADS.iter().find(|d| d.0 == key) {
                         let playlist_cmd = self.overlay == Overlay::Playlist && matches!(key, Key::O);
@@ -1237,7 +1317,7 @@ impl App {
             }
             if self.overlay_until == before && self.overlay != Overlay::None {
                 // any other key while an overlay is open keeps it alive
-                self.overlay_until = self.overlay_until.max(now + self.prefs.overlay_secs);
+                self.overlay_until = self.overlay_until.max(now + self.overlay_secs());
             }
         }
         if matches!(self.overlay, Overlay::Search | Overlay::Playlist) && now > self.overlay_until {
@@ -1332,7 +1412,7 @@ impl App {
                     self.research();
                 }
                 self.pre_key = 0;
-                self.overlay_until = now + self.prefs.overlay_secs;
+                self.overlay_until = now + self.overlay_secs();
             }
             // search
             (Key::ArrowRight, Overlay::Search) => {
@@ -1380,7 +1460,7 @@ impl App {
                 self.overlay = Overlay::Playlist;
                 // start on the first upcoming song, below any played ones
                 self.pl_sel = self.hist_n().min(self.pl_total().saturating_sub(1));
-                self.overlay_until = now + self.prefs.overlay_secs;
+                self.overlay_until = now + self.overlay_secs();
             }
             (Key::ArrowUp, Overlay::Playlist) => self.pl_sel = self.pl_sel.saturating_sub(1),
             (Key::ArrowDown, Overlay::Playlist) => self.pl_sel = (self.pl_sel + 1).min(self.pl_total().saturating_sub(1)),
@@ -1519,7 +1599,9 @@ impl App {
                         ui.heading(format!("{} ({} {})", t("ลบเพลงที่เลือกออกจากคลังหรือไม่"), songs.len(), t("เพลง")));
                     }
                 }
-                ui.checkbox(files, t("ลบไฟล์เพลงออกจากดิสก์ด้วย"));
+                let zipped = songs.iter().any(|s| !s.at.is_empty());
+                *files &= !zipped;
+                ui.add_enabled(!zipped, egui::Checkbox::new(files, t("ลบไฟล์เพลงออกจากดิสก์ด้วย"))).on_disabled_hover_text(t("ลบไฟล์เพลงที่อยู่ใน zip ไม่ได้"));
                 ui.horizontal(|ui| {
                     go = ui.button(t("ลบ")).clicked() || plain_enter(ui);
                     cancel = ui.button(t("ยกเลิก")).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
@@ -1536,7 +1618,7 @@ impl App {
                 self.toast(now, msg);
                 self.research();
                 self.refresh_manage();
-                self.overlay_until = now + self.prefs.overlay_secs;
+                self.overlay_until = now + self.overlay_secs();
             } else if cancel {
                 self.delete_confirm = None;
             }
@@ -1626,6 +1708,7 @@ impl App {
                     self.install_rx = None;
                     self.toast = None;
                     match r {
+                        Ok(_) if ANDROID => {} // the system's installer took over
                         Ok(exe) => self.restart_ask = Some(exe),
                         Err(e) => self.toast(now, format!("{}: {e}", t("ติดตั้งรุ่นใหม่ไม่สำเร็จ"))),
                     }
@@ -1860,20 +1943,33 @@ impl App {
 
     /// The stage. `main` = the control window; the second screen shows the stage only.
     /// The current video frame, letterboxed on black. `false` for MIDI and audio-only songs.
-    fn draw_video(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) -> bool {
-        if let Some((size, rgba)) = self.media.as_mut().and_then(Media::frame) {
-            let img = egui::ColorImage::from_rgba_premultiplied(size, &rgba);
-            match &mut self.video {
-                Some(tex) => tex.set(img, TextureOptions::LINEAR),
-                None => self.video = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
+    fn draw_video(&mut self, #[cfg_attr(target_os = "android", allow(unused))] ctx: &egui::Context, painter: &egui::Painter, rect: Rect) -> bool {
+        #[cfg(target_os = "android")]
+        let (id, [w, h]) = {
+            if let (Some(m), Some((_, picture))) = (&mut self.media, &mut self.picture)
+                && let Some(size) = m.draw(picture)
+            {
+                self.video = Some(size);
             }
-        }
-        let Some(tex) = &self.video else { return false };
-        let [w, h] = tex.resolution();
+            let (Some(size), Some((id, _))) = (self.video, &self.picture) else { return false };
+            (*id, size)
+        };
+        #[cfg(not(target_os = "android"))]
+        let (id, [w, h]) = {
+            if let Some((size, rgba)) = self.media.as_mut().and_then(Media::frame) {
+                let img = egui::ColorImage::from_rgba_premultiplied(size, &rgba);
+                match &mut self.video {
+                    Some(tex) => tex.set(img, TextureOptions::LINEAR),
+                    None => self.video = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
+                }
+            }
+            let Some(tex) = &self.video else { return false };
+            (tex.id(), tex.resolution())
+        };
         let size = Vec2::new(w as f32, h as f32);
         let size = size * (rect.width() / size.x).min(rect.height() / size.y);
         painter.rect_filled(rect, 0.0, Color32::BLACK);
-        painter.image(tex.id(), Rect::from_center_size(rect.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        painter.image(id, Rect::from_center_size(rect.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         true
     }
 
@@ -1885,7 +1981,9 @@ impl App {
         let ppp = ctx.pixels_per_point();
         if main {
             // right-click menu (HandyKaraoke's main menu); registered first so the seek bar stays on top
-            ui.interact(rect, ui.scope_id().with("stage"), egui::Sense::click()).context_menu(|ui| self.menu(ui, now_t));
+            ui.interact(rect, ui.scope_id().with("stage"), STAGE_CLICK).context_menu(|ui| self.menu(ui, now_t));
+            #[cfg(target_os = "android")]
+            self.android_tap(ui);
         }
 
         if !self.draw_video(&ctx, &painter, rect) && !self.draw_background(&ctx, &painter, rect, now_t) {
@@ -1914,6 +2012,9 @@ impl App {
             }
         }
 
+        // a TV may cut the picture's edges off
+        #[cfg(target_os = "android")]
+        let rect = if touch() { rect } else { rect.shrink2(Vec2::new(24.0, 14.0)) };
         let is_media = self.media.is_some();
         let (tick, playing, transpose, speed, duration, ppq, bpm, sig, (bar, beat)) = match &self.media {
             // no beat grid: the lyric clock stands in for ticks
@@ -1941,7 +2042,7 @@ impl App {
             self.volume * 100.0,
         );
         if self.medley {
-            status += &format!("   {} ♩{:.0}", t("เมดเลย์"), self.prefs.medley_bpm);
+            status += &format!("   {} {NOTE} {:.0}", t("เมดเลย์"), self.prefs.medley_bpm);
         }
         if self.prefs.rhythm_on && !is_media {
             status += &format!("   {} {}", t("จังหวะ"), self.rhythm_label());
@@ -1950,7 +2051,7 @@ impl App {
             }
         }
         if self.now.is_some() && !playing {
-            status += &format!("   ⏸ {}", t("พัก"));
+            status += &format!("   {}{}", if ANDROID { "" } else { "⏸ " }, t("พัก"));
         }
         title_end = painter.text(rect.right_top() + Vec2::new(-20.0, 16.0), Align2::RIGHT_TOP, status, FontId::proportional(18.0), Color32::from_gray(190)).left();
         if self.prefs.show_vu && !is_media {
@@ -1974,28 +2075,36 @@ impl App {
                 let tt = self.text_tex(&ctx, "rhythm".into(), &name, 72.0, rect.width() * 0.8);
                 let (id, size) = (tt.unsung.id(), tt.size / ppp);
                 painter.image(id, Rect::from_center_size(c - Vec2::new(0.0, 80.0), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                painter.text(c, Align2::CENTER_CENTER, format!("♩ {bpm:.0}   ·   {part}"), FontId::proportional(28.0), GOLD);
+                painter.text(c, Align2::CENTER_CENTER, format!("{NOTE} {bpm:.0}   ·   {part}"), FontId::proportional(28.0), GOLD);
                 for i in 0..4 {
                     let col = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
                     painter.circle_filled(c + Vec2::new((i as f32 - 1.5) * 44.0, 50.0), 13.0, col);
                 }
-                if main {
+                if main && !ANDROID {
                     painter.text(c + Vec2::new(0.0, 105.0), Align2::CENTER_CENTER, t("Ctrl+1–4 ท่อนส่ง   ·   Ctrl+←→ ความเร็ว   ·   F6 พัก   ·   Ctrl+Enter หยุด"),
                         FontId::proportional(18.0), Color32::from_gray(190));
                 }
             }
             let welcome = self.prefs.show_welcome && !solo && !(main && self.overlay == Overlay::Search); // it would show through the search box
+            let k = if ANDROID { 0.7 } else { 1.0 }; // lower screens: clear of the status line
             if welcome {
-                painter.text(rect.center() - Vec2::new(0.0, 170.0), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0), GOLD);
-                painter.text(rect.center() - Vec2::new(0.0, 100.0), Align2::CENTER_CENTER,
-                    t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา"), FontId::proportional(28.0), Color32::WHITE);
+                painter.text(rect.center() - Vec2::new(0.0, 170.0 * k), Align2::CENTER_CENTER, "ULTRA KARAOKE", FontId::proportional(64.0 * k), GOLD);
+                painter.text(rect.center() - Vec2::new(0.0, 100.0 * k), Align2::CENTER_CENTER,
+                    if touch() { t("แตะหน้าจอเพื่อค้นหาเพลงและเปิดเมนู") } else if ANDROID { t("กดปุ่ม OK เพื่อค้นหาเพลง") } else { t("พิมพ์รหัสเพลง ชื่อเพลง หรือชื่อศิลปินเพื่อค้นหา") }, FontId::proportional(if ANDROID { 24.0 } else { 28.0 }), Color32::WHITE);
             }
             if main {
                 if welcome {
-                    painter.text(rect.center() - Vec2::new(0.0, 55.0), Align2::CENTER_CENTER,
+                    let line = if ANDROID && n == 0 {
+                        t("ยังไม่มีเพลงในคลัง คัดลอกเพลงไว้ในโฟลเดอร์ Karaoke แล้วสแกนที่ ตั้งค่า › คลังเพลง หรือค้นหาใน YouTube").to_string()
+                    } else if touch() {
+                        format!("{} {}", settings::thousands(n), t("เพลงในคลัง"))
+                    } else if ANDROID {
+                        format!("{} {}   ·   {}", settings::thousands(n), t("เพลงในคลัง"), t("ปุ่มลูกศรขึ้น/ลง: คิวเพลง   ·   ปุ่มย้อนกลับหรือแตะจอ: เมนู"))
+                    } else {
                         format!("{} {}   ·   ←→ {}   ·   ↑↓ {}   ·   F4 {}   ·   F11 {}   ·   F12 {}   ·   {}",
-                            settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู")),
-                        FontId::proportional(18.0), Color32::from_gray(170));
+                            settings::thousands(n), t("เพลงในคลัง"), t("ดูรายชื่อเพลง"), t("คิวเพลง"), t("เมดเลย์"), t("เต็มจอ"), t("ตั้งค่า"), t("คลิกขวาเพื่อเปิดเมนู"))
+                    };
+                    painter.text(rect.center() - Vec2::new(0.0, 55.0 * k), Align2::CENTER_CENTER, line, FontId::proportional(18.0), Color32::from_gray(170));
                 }
                 self.draw_transport(ui, rect, now_t);
                 self.draw_overlays(ui, rect, now_t);
@@ -2022,7 +2131,7 @@ impl App {
                 byline(&song, transpose),
                 FontId::proportional(18.0), Color32::from_gray(190));
             if !is_media {
-                let rhythm = format!("♩ {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
+                let rhythm = format!("{NOTE} {bpm:.0}   {}/{}   {} {}", sig.0, sig.1, t("ห้อง"), bar + 1);
                 let rg = painter.text(rect.left_top() + Vec2::new(24.0, 76.0), Align2::LEFT_TOP, rhythm, FontId::proportional(16.0), Color32::from_gray(170));
                 for i in 0..sig.0.min(12) {
                     let c = if i == beat { if i == 0 { GOLD } else { ACCENT } } else { Color32::from_white_alpha(40) };
@@ -2032,7 +2141,9 @@ impl App {
         }
 
         // title card: on Space, or at the start for the info time (less when the first lyric comes sooner)
-        let intro = played < self.prefs.info_secs && tick < first.saturating_sub(ppq);
+        // (on Android a clip that has loaded shows its own title in that place)
+        let own_title = ANDROID && song.kind == "YOUTUBE" && duration > 0.0;
+        let intro = played < self.prefs.info_secs && tick < first.saturating_sub(ppq) && !own_title;
         if asked || intro {
             let w = rect.width() * 0.8;
             let c = rect.center() - Vec2::new(0.0, rect.height() * 0.15);
@@ -2042,7 +2153,7 @@ impl App {
             painter.text(c + Vec2::new(0.0, size.y * 0.5 + 24.0), Align2::CENTER_CENTER,
                 byline(&song, transpose), FontId::proportional(28.0), GOLD);
             // media has no tempo or time signature
-            let rhythm = if is_media { String::new() } else { format!("♩ {bpm:.0}   ·   {}/{}   ·   ", sig.0, sig.1) };
+            let rhythm = if is_media { String::new() } else { format!("{NOTE} {bpm:.0}   ·   {}/{}   ·   ", sig.0, sig.1) };
             let loading = song.kind == "YOUTUBE" && duration == 0.0;
             if loading {
                 egui::Spinner::new().paint_at(ui, Rect::from_center_size(c + Vec2::new(0.0, size.y * 0.5 + 100.0), Vec2::splat(28.0)));
@@ -2070,7 +2181,9 @@ impl App {
             a => a,
         };
         let slot_y = |idx: usize| {
-            rect.bottom() - if one { rect.height() * 0.30 } else if idx.is_multiple_of(2) { rect.height() * 0.40 } else { rect.height() * 0.22 }
+            // a phone's screen is low, and the time at the bottom takes more of it
+            let up = if touch() { 0.03 } else { 0.0 };
+            rect.bottom() - rect.height() * (up + if one { 0.30 } else if idx.is_multiple_of(2) { 0.40 } else { 0.22 })
         };
         let slot_x = |idx: usize, w: f32| match align {
             1 => rect.left() + margin,
@@ -2205,7 +2318,7 @@ impl App {
             painter.line_segment([Pos2::new(x, bar_r.top() - 4.0), Pos2::new(x, bar_r.bottom() + 4.0)], Stroke::new(2.0, GOLD));
         }
         painter.text(Pos2::new(right, row_y), Align2::RIGHT_CENTER, time, FontId::monospace(16.0), Color32::from_gray(210));
-        let resp = ui.interact(bar_r.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
+        let resp = ui.interact(bar_r.expand(if touch() { 24.0 } else { 8.0 }), ui.scope_id().with("seek"), STAGE_CLICK | egui::Sense::DRAG);
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
             self.seek_to(f);
@@ -2215,13 +2328,18 @@ impl App {
     fn draw_overlays(&mut self, ui: &mut egui::Ui, rect: Rect, now: f64) {
         let painter = ui.painter_at(rect);
         match self.overlay {
+            #[cfg(target_os = "android")]
+            Overlay::Search => self.android_results(ui, rect),
+            #[cfg(not(target_os = "android"))]
             Overlay::Search => {
                 let w = (rect.width() * 0.7).min(900.0);
                 // top of the stage: the lyrics run along the bottom
                 let r = Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, rect.top() + 70.0), Vec2::new(w, 200.0));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
-                painter.text(p, Align2::LEFT_TOP, format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
+                let mut job = egui::text::LayoutJob::simple_singleline(format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(w - 150.0); // a pasted link is long
+                painter.galley(p, painter.layout_job(job), GOLD);
                 painter.text(r.right_top() + Vec2::new(-24.0, 22.0), Align2::RIGHT_TOP,
                     match self.results.len() {
                         0 if self.mode == Mode::YouTube => String::new(),
@@ -2239,7 +2357,7 @@ impl App {
                 } else if self.mode == Mode::YouTube || (self.prefs.yt_enabled && !self.query.trim().is_empty()) {
                     let note = match self.yt_note.as_str() {
                         _ if self.yt_rx.is_some() => t("กำลังค้นใน YouTube…"),
-                        "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter"),
+                        "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter หรือวางลิงก์คลิป (Ctrl+V)"),
                         "" => t("กด Enter เพื่อค้นคาราโอเกะ official ใน YouTube"),
                         e => e,
                     };
@@ -2255,12 +2373,13 @@ impl App {
                     else { t("←/→ เลือก   Tab โหมดค้นหา   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
             }
             Overlay::Playlist | Overlay::Medley(..) => {
-                let row = 34.0;
+                let row = crate::theme::row_h(34.0);
                 let hist_n = self.hist_n();
                 let hist: Vec<Song> = self.history[self.history.len() - hist_n..].to_vec();
                 let total = hist_n + self.queue.len();
-                let h = (118.0 + row * total.max(1) as f32).min(rect.height() - 160.0);
-                let r = Rect::from_min_size(Pos2::new(rect.right() - 540.0, rect.top() + 110.0), Vec2::new(516.0, h));
+                let top = if touch() { 12.0 } else if ANDROID { 60.0 } else { 110.0 };
+                let h = (118.0 + row * total.max(1) as f32).min(rect.height() - if ANDROID { top + 12.0 } else { 160.0 });
+                let r = Rect::from_min_size(Pos2::new(rect.right() - 540.0, rect.top() + top), Vec2::new(516.0, h));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 painter.text(r.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP,
                     format!("{} ({}){}", t("คิวเพลง"), self.queue.len(), if self.medley { format!("  ·  {}", t("เมดเลย์")) } else { String::new() }),
@@ -2268,15 +2387,9 @@ impl App {
                 if total == 0 {
                     painter.text(r.left_top() + Vec2::new(20.0, 52.0), Align2::LEFT_TOP, t("ยังไม่มีเพลงในคิว"), FontId::proportional(18.0), Color32::from_gray(170));
                 }
-                let visible = ((h - 118.0) / row).max(1.0) as usize;
-                let first = self.pl_sel.saturating_sub(visible.saturating_sub(1));
-                for (i, s) in hist.iter().chain(self.queue.iter()).enumerate().skip(first).take(visible) {
+                let draw = |painter: &egui::Painter, i: usize, rr: Rect| {
+                    let s = if i < hist_n { &hist[i] } else { &self.queue[i - hist_n] };
                     let played = i < hist_n;
-                    let y = r.top() + 50.0 + (i - first) as f32 * row;
-                    let rr = Rect::from_min_size(Pos2::new(r.left() + 10.0, y), Vec2::new(r.width() - 20.0, row - 4.0));
-                    if i == self.pl_sel {
-                        painter.rect_filled(rr, CornerRadius::same(6), ACCENT.gamma_multiply(0.6));
-                    }
                     let label = if played { format!("{}  {}", t("เล่นแล้ว"), named(s)) } else { format!("{}. {}", i - hist_n + 1, named(s)) };
                     let mut right = key_label(&s.key, s.transpose);
                     if let (true, Some((a, b))) = (self.medley, s.cut) {
@@ -2291,8 +2404,31 @@ impl App {
                     job.wrap = egui::text::TextWrapping::truncate_at_width(right.left() - rr.left() - 24.0);
                     let label = painter.layout_job(job);
                     painter.galley(Pos2::new(rr.left() + 10.0, rr.center().y - label.size().y / 2.0), label, Color32::WHITE);
+                };
+                #[cfg(not(target_os = "android"))]
+                {
+                    let visible = ((h - 118.0) / row).max(1.0) as usize;
+                    let first = self.pl_sel.saturating_sub(visible.saturating_sub(1));
+                    for i in (first..total).take(visible) {
+                        let y = r.top() + 50.0 + (i - first) as f32 * row;
+                        let rr = Rect::from_min_size(Pos2::new(r.left() + 10.0, y), Vec2::new(r.width() - 20.0, row - 4.0));
+                        if i == self.pl_sel {
+                            painter.rect_filled(rr, CornerRadius::same(6), ACCENT.gamma_multiply(0.6));
+                        }
+                        draw(&painter, i, rr);
+                    }
                 }
-                let hint = if self.medley {
+                #[cfg(target_os = "android")]
+                {
+                    let area = Rect::from_min_max(r.min + Vec2::new(10.0, 50.0), r.max - Vec2::new(10.0, 60.0));
+                    let tapped = android::stage_list(ui, "queue", area, row, total, self.pl_sel, draw);
+                    self.tap_queue(tapped, r);
+                }
+                let hint = if touch() {
+                    t("แตะที่เพลง: คำสั่งของเพลงนี้")
+                } else if ANDROID {
+                    t("OK: คำสั่งของเพลงนี้   ·   ซ้าย/ขวา: โปรไฟล์   ·   ย้อนกลับ: ปิด")
+                } else if self.medley {
                     t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  ←/→ โปรไฟล์  Space ตัดช่วง  Ctrl+S/O บันทึก/เปิด")
                 } else {
                     t("Enter เล่นทันที  Del ลบ  PgUp/PgDn ย้าย  ←/→ โปรไฟล์  Ctrl+↑↓ คีย์  Ctrl+S/O บันทึก/เปิด")
@@ -2301,7 +2437,7 @@ impl App {
                 painter.galley(Pos2::new(r.left() + 20.0, r.bottom() - 12.0 - hint.size().y), hint, Color32::WHITE);
 
                 if let Overlay::Medley(a, b, bars) = self.overlay {
-                    let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, 170.0));
+                    let m = Rect::from_center_size(rect.center(), Vec2::new(620.0, if touch() { 210.0 } else { 170.0 }));
                     painter.rect(m, CornerRadius::same(14), PANEL, Stroke::new(2.0, GOLD), egui::StrokeKind::Inside);
                     let title = self.sel_queue().and_then(|i| self.queue.get(i)).map_or(String::new(), named);
                     painter.text(m.left_top() + Vec2::new(20.0, 14.0), Align2::LEFT_TOP, format!("{}: {title}", t("ตัดช่วงเมดเลย์")), FontId::proportional(20.0), GOLD);
@@ -2312,17 +2448,24 @@ impl App {
                     painter.text(m.left_top() + Vec2::new(20.0, 96.0), Align2::LEFT_TOP,
                         format!("{} {} – {}   ({} / {bars} {})", t("ห้อง"), a + 1, b, b - a, t("ห้อง")),
                         FontId::proportional(18.0), Color32::WHITE);
+                    #[cfg(target_os = "android")]
+                    if touch() {
+                        self.touch_medley(ui, m, track, (a, b, bars));
+                        return;
+                    }
                     painter.text(m.left_bottom() + Vec2::new(20.0, -12.0), Align2::LEFT_BOTTOM,
-                        t("←/→ ห้องเริ่ม   Ctrl+←/→ ห้องจบ   Enter บันทึก   Esc ยกเลิก"), FontId::proportional(14.0), Color32::from_gray(160));
+                        if ANDROID { t("ซ้าย/ขวา: ห้องเริ่ม   ·   ขึ้น/ลง: ห้องจบ   ·   OK: บันทึก") } else { t("←/→ ห้องเริ่ม   Ctrl+←/→ ห้องจบ   Enter บันทึก   Esc ยกเลิก") }, FontId::proportional(14.0), Color32::from_gray(160));
                 }
             }
             Overlay::None => {}
         }
         if let Some((msg, until)) = &self.toast {
             if now < *until || *until <= TOAST_SECS {
+                // over the windows too: a full-screen one would hide what it has to say
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("toast")));
                 let g = painter.layout(msg.clone(), FontId::proportional(24.0), Color32::WHITE, rect.width() - 80.0);
                 let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 120.0), g.size() + Vec2::new(40.0, 20.0));
-                painter.rect_filled(r, CornerRadius::same(20), PANEL);
+                painter.rect(r, CornerRadius::same(20), PANEL, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
                 painter.galley(r.min + Vec2::new(20.0, 10.0), g, Color32::WHITE);
             }
             if *until <= TOAST_SECS {
@@ -2397,7 +2540,7 @@ fn byline(s: &Song, transpose: i32) -> String {
 }
 
 impl eframe::App for App {
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, #[cfg(target_os = "android")] _gl: Option<&eframe::glow::Context>) {
         self.stop_cache();
         if let Some(a) = self.adding.take_if(|a| a.online.is_some()) {
             a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
@@ -2420,7 +2563,18 @@ impl eframe::App for App {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.android_input(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        if self.picture.is_none()
+            && let Some(p) = _frame.gl().cloned().and_then(|gl| crate::media::Picture::new(gl).ok())
+        {
+            self.picture = Some((_frame.register_native_glow_texture(p.tex), p));
+        }
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         if self.on_top_applied != Some(self.prefs.on_top) {
@@ -2430,6 +2584,9 @@ impl eframe::App for App {
         }
         if now - self.settings_rev_checked >= 1.0 {
             self.settings_rev_checked = now;
+            if ANDROID && self.dirs.trim() == HOME_ROOT && !Path::new(HOME_ROOT).exists() {
+                library::make_layout(Path::new(HOME_ROOT)); // the user has just allowed it
+            }
             if library::get_setting(&self.db, "settings_rev") != self.settings_rev {
                 self.reload_settings();
                 self.toast(now, t("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง"));
@@ -2468,7 +2625,7 @@ impl eframe::App for App {
                 let done = m.done();
                 if let Some(e) = m.error() {
                     let online = self.now.as_ref().is_some_and(|n| n.song.kind == "YOUTUBE");
-                    self.toast(now, if online { format!("{} ({e})", t("เล่นจาก YouTube ไม่ได้ ลองอัปเดต yt-dlp")) } else { e });
+                    self.toast(now, if online { format!("{} ({e})", t(if ANDROID { "เล่นจาก YouTube ไม่ได้" } else { "เล่นจาก YouTube ไม่ได้ ลองอัปเดต yt-dlp" })) } else { e });
                 }
                 done
             }
@@ -2488,7 +2645,12 @@ impl eframe::App for App {
             self.play_fill(n, now);
         }
         self.poll_remote(&ctx, now);
-        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some();
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+        let mut modal = self.modal();
+        #[cfg(target_os = "android")]
+        {
+            modal |= self.tv_menu_open();
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_exit = true;
@@ -2502,7 +2664,7 @@ impl eframe::App for App {
         } else if self.manage.is_some() {
             // the list window owns the keyboard
             let dialog = self.finder.is_some() || self.cache_save.is_some(); // they close themselves
-            if !dialog && ctx.input(|i| i.key_pressed(Key::Escape)) && !self.cancel_add() {
+            if !dialog && ctx.input(|i| i.key_pressed(Key::Escape)) && !self.cancel_add() && !self.leave_details() {
                 self.close_manage();
             }
         } else if self.rhythm_win.is_some() {
@@ -2601,10 +2763,11 @@ impl eframe::App for App {
                 );
             } else {
                 let mut open = true;
-                egui::Window::new(t("ซินธ์มิกเซอร์"))
+                let window = egui::Window::new(t("ซินธ์มิกเซอร์"))
                     .open(&mut open)
                     .default_size([1200.0, 640.0])
-                    .resizable(true)
+                    .resizable(true);
+                crate::theme::full(&ctx, window)
                     .show(&ctx, |ui| egui::ScrollArea::both().show(ui, |ui| body(ui, &mut win)));
                 close = !open;
             }
@@ -2635,6 +2798,11 @@ impl eframe::App for App {
                 let dev = self.prefs.audio_device.clone();
                 self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
             }
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.android_menu(&ctx, now);
+            self.android_text(&ctx);
         }
         if self.now.is_some() || self.scan.is_some() || self.adding.is_some() || self.preview.is_some() {
             ctx.request_repaint();

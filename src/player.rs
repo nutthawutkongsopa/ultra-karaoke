@@ -1227,6 +1227,24 @@ mod tests {
         f
     }
 
+    /// Samples left in the file sound the same as samples read into memory (needs a system SoundFont).
+    #[test]
+    fn mapped_soundfont() {
+        let path = "/usr/share/sounds/sf2/default-GM.sf2";
+        let Ok(mut f) = std::fs::File::open(path) else { return };
+        let render = |sf: SoundFont| {
+            let mut p = Player::new(vec![Arc::new(sf)], 44100, EngineCfg::default()).unwrap();
+            p.load(parse_midi(&smf()).unwrap());
+            let mut buf = vec![0f32; 44100];
+            p.fill(&mut buf, 2);
+            buf
+        };
+        let map = unsafe { memmap2::Mmap::map(&f) }.unwrap();
+        let read = render(SoundFont::new(&mut f).unwrap());
+        assert!(read.iter().any(|s| s.abs() > 0.01));
+        assert!(read == render(SoundFont::mapped(map).unwrap()));
+    }
+
     /// Thai SoundFonts name their presets in TIS-620.
     #[test]
     fn thai_preset_names() {

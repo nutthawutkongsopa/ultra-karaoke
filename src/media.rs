@@ -41,6 +41,10 @@ const EVENT_FILE_LOADED: c_int = 8;
 const END_REASON_ERROR: c_int = 4;
 const RENDER_API_TYPE: c_int = 1;
 const RENDER_BLOCK_FOR_TARGET_TIME: c_int = 12;
+#[cfg(target_os = "android")]
+const RENDER_OPENGL_INIT_PARAMS: c_int = 2;
+#[cfg(target_os = "android")]
+const RENDER_OPENGL_FBO: c_int = 3;
 const RENDER_SW_SIZE: c_int = 17;
 const RENDER_SW_FORMAT: c_int = 18;
 const RENDER_SW_STRIDE: c_int = 19;
@@ -64,10 +68,17 @@ struct Api {
 }
 
 fn load_api() -> Result<Api, String> {
-    let names: &[&str] = if cfg!(windows) { &["libmpv-2.dll", "mpv-2.dll"] } else { &["libmpv.so.2", "libmpv.so.1"] };
+    let names: &[&str] = if cfg!(windows) { &["libmpv-2.dll", "mpv-2.dll"] } else if cfg!(target_os = "android") { &["libmpv.so"] } else { &["libmpv.so.2", "libmpv.so.1"] };
     // SAFETY: the signatures above match mpv's client.h / render.h.
     unsafe {
         let lib = names.iter().find_map(|n| Library::new(n).ok()).ok_or_else(|| format!("libmpv not found ({})", names.join(" / ")))?;
+        #[cfg(target_os = "android")]
+        {
+            // the hardware decoders and the sound output are reached through Java
+            let codec = Library::new("libavcodec.so").map_err(|e| e.to_string())?;
+            let set_vm: libloading::Symbol<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int> = codec.get(b"av_jni_set_java_vm\0").map_err(|e| e.to_string())?;
+            set_vm(rfd::java_vm(), std::ptr::null_mut());
+        }
         macro_rules! sym {
             ($n:literal) => {
                 *lib.get($n).map_err(|e| format!("libmpv: {e}"))?
@@ -184,11 +195,83 @@ fn filters(side: Side, key: i32) -> String {
         Side::Left => v.push("lavfi=[pan=stereo|c0=c0|c1=c0]".to_string()),
         Side::Right => v.push("lavfi=[pan=stereo|c0=c1|c1=c1]".to_string()),
     }
-    if key != 0 {
+    if key != 0 && !cfg!(target_os = "android") {
         v.push(format!("rubberband=pitch-scale={:.6}", 2f64.powf(key as f64 / 12.0)));
     }
     v.join(",")
 }
+
+/// Where mpv draws the video on Android: a texture egui can show, made once and kept.
+#[cfg(target_os = "android")]
+pub struct Picture {
+    gl: std::sync::Arc<eframe::glow::Context>,
+    pub tex: eframe::glow::Texture,
+    fbo: eframe::glow::Framebuffer,
+    size: [c_int; 2],
+}
+
+#[cfg(target_os = "android")]
+impl Picture {
+    pub fn new(gl: std::sync::Arc<eframe::glow::Context>) -> Result<Self, String> {
+        use eframe::glow::{self, HasContext};
+        // SAFETY: called while the window is drawn, so its GL context is current.
+        unsafe {
+            let (tex, fbo) = (gl.create_texture()?, gl.create_framebuffer()?);
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+            }
+            Ok(Self { gl, tex, fbo, size: [0, 0] })
+        }
+    }
+
+    fn resize(&mut self, size: [c_int; 2]) {
+        use eframe::glow::{self, HasContext};
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        // SAFETY: as in `new`.
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
+            self.gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA as i32, size[0], size[1], 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+            self.gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.tex), 0);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+unsafe extern "C" fn gl_proc(_: *mut c_void, name: *const c_char) -> *mut c_void {
+    #[link(name = "EGL")]
+    unsafe extern "C" {
+        fn eglGetProcAddress(name: *const c_char) -> *mut c_void;
+    }
+    unsafe { eglGetProcAddress(name) }
+}
+
+#[cfg(target_os = "android")]
+fn ca_file() -> PathBuf {
+    std::env::temp_dir().join("cacert.pem")
+}
+
+/// Put the certificates this Android trusts into the one file mpv wants for https. Once per start.
+#[cfg(target_os = "android")]
+fn certificates() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        // Android 14 and later update them apart from the system
+        let dir = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"].into_iter().find_map(|d| std::fs::read_dir(d).ok());
+        let pem: Vec<u8> = dir.into_iter().flatten().flatten().filter_map(|f| std::fs::read(f.path()).ok()).flat_map(|mut c| { c.push(b'\n'); c }).collect();
+        if let Err(e) = std::fs::write(ca_file(), pem) {
+            eprintln!("cacert.pem: {e}");
+        }
+    });
+}
+
+/// The mpv of the playing file.
+#[cfg(target_os = "android")]
+static OPEN: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
 
 /// One playing file.
 pub struct Media {
@@ -209,6 +292,9 @@ pub struct Media {
     /// What to pick once loaded: a side for a one-track file, a track number for the others.
     prefer: (Side, usize),
     failed: Option<String>,
+    /// The streams of a YouTube song, while they are looked up.
+    #[cfg(target_os = "android")]
+    stream: Option<std::sync::mpsc::Receiver<Result<(String, Option<String>), String>>>,
 }
 
 impl Media {
@@ -220,9 +306,28 @@ impl Media {
         if mpv.is_null() {
             return Err("mpv_create failed".into());
         }
-        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, mix_from: 0.0, tracks: Vec::new(), track: 1, prefer: (Side::Both, 1), failed: None };
+        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, mix_from: 0.0, tracks: Vec::new(), track: 1, prefer: (Side::Both, 1), failed: None,
+            #[cfg(target_os = "android")]
+            stream: None,
+        };
+        #[cfg(target_os = "android")]
+        for (k, v) in [
+            // warnings go to logcat
+            (c"terminal", c"yes"),
+            (c"input-terminal", c"no"),
+            (c"msg-level", c"all=warn"),
+            (c"profile", c"fast"), // a TV's graphics chip has no power to spare
+            (c"hwdec", c"mediacodec-copy"),
+            (c"ao", c"audiotrack,opensles"),
+            (c"ytdl", c"no"),
+            (c"demuxer-max-bytes", c"32MiB"), // of 150, on a TV with 2 GB
+            (c"demuxer-max-back-bytes", c"16MiB"),
+        ] {
+            unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
+        }
         for (k, v) in [
             ("config", "no"),
+            #[cfg(not(target_os = "android"))]
             ("terminal", "no"),
             ("vo", "libmpv"),
             ("keep-open", "yes"),
@@ -236,7 +341,7 @@ impl Media {
             let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
             unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
         }
-        if path.starts_with("https://") {
+        if path.starts_with("https://") && !cfg!(target_os = "android") {
             // `ytdl` is off by default in libmpv. HLS first: YouTube refuses mpv the plain files (HTTP 403).
             // Frames are drawn by the CPU, so no 4K streams.
             let format = "bv[protocol^=m3u8][height<=?1080]+ba[protocol^=m3u8]/bv[height<=?1080]+ba/b";
@@ -253,6 +358,15 @@ impl Media {
         if unsafe { (api.initialize)(mpv) } < 0 {
             return Err("mpv_initialize failed".into());
         }
+        #[cfg(target_os = "android")]
+        let mut gl_init: [*mut c_void; 2] = [gl_proc as *mut c_void, std::ptr::null_mut()]; // mpv_opengl_init_params
+        #[cfg(target_os = "android")]
+        let mut params = [
+            RenderParam { kind: RENDER_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
+            RenderParam { kind: RENDER_OPENGL_INIT_PARAMS, data: gl_init.as_mut_ptr().cast() },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        #[cfg(not(target_os = "android"))]
         let mut params = [
             RenderParam { kind: RENDER_API_TYPE, data: c"sw".as_ptr() as *mut c_void },
             RenderParam { kind: 0, data: std::ptr::null_mut() },
@@ -261,6 +375,10 @@ impl Media {
             return Err("mpv: video renderer failed".into());
         }
         m.set_volume(volume);
+        #[cfg(target_os = "android")]
+        {
+            *OPEN.lock().unwrap() = Some(mpv as usize);
+        }
         if let Some((track, level)) = vocal {
             // a command, not the list option: paths may hold the list separator
             let track = CString::new(track).map_err(|e| e.to_string())?;
@@ -271,17 +389,65 @@ impl Media {
             m.vocal = Some(level.min(100));
             m.set_mix();
         }
+        #[cfg(target_os = "android")]
+        if path.starts_with("https://") {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let url = path.to_string();
+            std::thread::spawn(move || {
+                certificates();
+                tx.send(crate::youtube::stream(&url))
+            });
+            m.stream = Some(rx);
+            return Ok(m);
+        }
+        m.load(path)?;
+        Ok(m)
+    }
+
+    fn load(&self, path: &str) -> Result<(), String> {
         let file = CString::new(path).map_err(|e| e.to_string())?;
         let args = [c"loadfile".as_ptr(), file.as_ptr(), std::ptr::null()];
-        if unsafe { (api.command)(mpv, args.as_ptr()) } < 0 {
+        if unsafe { (self.api.command)(self.mpv, args.as_ptr()) } < 0 {
             return Err("mpv: cannot open the file".into());
         }
-        Ok(m)
+        Ok(())
+    }
+
+    /// Start a YouTube song once its streams are known.
+    #[cfg(target_os = "android")]
+    fn poll_stream(&mut self) {
+        let Some(Ok(found)) = self.stream.as_ref().map(|rx| rx.try_recv()) else { return };
+        self.stream = None;
+        self.set(c"tls-ca-file", &ca_file().to_string_lossy());
+        let started = found.and_then(|(video, audio)| {
+            if let Some(audio) = audio.and_then(|a| CString::new(a).ok()) {
+                let args = [c"change-list".as_ptr(), c"audio-files".as_ptr(), c"append".as_ptr(), audio.as_ptr(), std::ptr::null()];
+                unsafe { (self.api.command)(self.mpv, args.as_ptr()) };
+            }
+            self.load(&video)
+        });
+        if let Err(e) = &started {
+            eprintln!("youtube: {e}");
+        }
+        self.failed = started.err();
+    }
+
+    /// Pause from any thread, when the app is left.
+    #[cfg(target_os = "android")]
+    pub fn pause_any() {
+        let open = OPEN.lock().unwrap();
+        if let (Ok(api), Some(mpv)) = (api(), *open) {
+            // SAFETY: `drop` takes the handle out of OPEN before it destroys it.
+            unsafe { (api.set_property)(mpv as Handle, c"pause".as_ptr(), c"yes".as_ptr()) };
+        }
     }
 
     fn set(&self, name: &CStr, value: &str) {
         if let Ok(v) = CString::new(value) {
-            unsafe { (self.api.set_property)(self.mpv, name.as_ptr(), v.as_ptr()) };
+            let r = unsafe { (self.api.set_property)(self.mpv, name.as_ptr(), v.as_ptr()) };
+            if r < 0 && cfg!(target_os = "android") {
+                eprintln!("mpv: {name:?}={value}: error {r}"); // into logcat: that libmpv lacks some filters
+            }
         }
     }
 
@@ -351,6 +517,9 @@ impl Media {
 
     pub fn set_transpose(&mut self, t: i32) {
         self.transpose = t.clamp(-12, 12);
+        // no rubberband in the Android build of libmpv
+        #[cfg(target_os = "android")]
+        self.set(c"pitch", &format!("{:.6}", 2f64.powf(self.transpose as f64 / 12.0)));
         self.set(c"af", &filters(self.side, self.transpose));
     }
 
@@ -408,6 +577,8 @@ impl Media {
 
     /// The reason playback failed, once mpv has reported one.
     pub fn error(&mut self) -> Option<String> {
+        #[cfg(target_os = "android")]
+        self.poll_stream();
         loop {
             // SAFETY: the event is valid until the next wait_event on this handle.
             let e = unsafe { &*(self.api.wait_event)(self.mpv, 0.0) };
@@ -427,6 +598,33 @@ impl Media {
 
     pub fn done(&mut self) -> bool {
         self.error().is_some() || self.get(c"eof-reached").as_deref() == Some("yes")
+    }
+
+    /// Draw the newest video frame into `to`: its size, or `None` when nothing changed. Audio files never have one.
+    #[cfg(target_os = "android")]
+    pub fn draw(&mut self, to: &mut Picture) -> Option<[usize; 2]> {
+        use eframe::glow::{self, HasContext};
+        if unsafe { (self.api.render_update)(self.render) } & 1 == 0 {
+            return None;
+        }
+        let (w, h) = (self.num(c"dwidth"), self.num(c"dheight"));
+        if w < 1.0 || h < 1.0 {
+            return None;
+        }
+        let k = (1920.0 / w).min(1.0);
+        let size = [((w * k) as c_int).max(2), ((h * k) as c_int).max(2)];
+        to.resize(size);
+        let mut fbo: [c_int; 4] = [to.fbo.0.get() as c_int, size[0], size[1], 0]; // mpv_opengl_fbo
+        let mut block: c_int = 0; // never stall the UI thread
+        let mut params = [
+            RenderParam { kind: RENDER_OPENGL_FBO, data: fbo.as_mut_ptr().cast() },
+            RenderParam { kind: RENDER_BLOCK_FOR_TARGET_TIME, data: (&mut block as *mut c_int).cast() },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        // SAFETY: called while the window is drawn, so its GL context is current; egui draws into framebuffer 0.
+        let ok = unsafe { (self.api.render)(self.render, params.as_mut_ptr()) } >= 0;
+        unsafe { to.gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
+        ok.then_some(size.map(|n| n as usize))
     }
 
     /// A new video frame as opaque RGBA, if there is one. Audio files never have one.
@@ -462,6 +660,8 @@ impl Media {
 
 impl Drop for Media {
     fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        OPEN.lock().unwrap().take_if(|m| *m == self.mpv as usize);
         // SAFETY: the render context must go before its mpv handle.
         unsafe {
             if !self.render.is_null() {

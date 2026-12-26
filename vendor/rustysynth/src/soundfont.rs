@@ -12,13 +12,35 @@ use crate::soundfont_info::SoundFontInfo;
 use crate::soundfont_parameters::SoundFontParameters;
 use crate::soundfont_sampledata::SoundFontSampleData;
 
+/// The samples: read into memory, or left in the file.
+#[derive(Debug)]
+pub(crate) enum Wave {
+    Owned(Vec<i16>),
+    /// Byte offset of the first sample, and how many there are.
+    Mapped(memmap2::Mmap, usize, usize),
+}
+
+impl std::ops::Deref for Wave {
+    type Target = [i16];
+
+    fn deref(&self) -> &[i16] {
+        match self {
+            Wave::Owned(v) => v,
+            // SAFETY: `SoundFont::mapped` checked that the range is inside the map and even.
+            Wave::Mapped(m, at, n) => unsafe {
+                std::slice::from_raw_parts(m.as_ptr().add(*at) as *const i16, *n)
+            },
+        }
+    }
+}
+
 /// Reperesents a SoundFont.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct SoundFont {
     pub(crate) info: SoundFontInfo,
     pub(crate) bits_per_sample: i32,
-    pub(crate) wave_data: Vec<i16>,
+    pub(crate) wave_data: Wave,
     pub(crate) sample_headers: Vec<SampleHeader>,
     pub(crate) presets: Vec<Preset>,
     pub(crate) instruments: Vec<Instrument>,
@@ -31,6 +53,10 @@ impl SoundFont {
     ///
     /// * `reader` - The data stream used to load the SoundFont.
     pub fn new<R: Read>(reader: &mut R) -> Result<Self, SoundFontError> {
+        Self::with_samples(reader, None)
+    }
+
+    fn with_samples<R: Read>(reader: &mut R, samples: Option<Wave>) -> Result<Self, SoundFontError> {
         let chunk_id = BinaryReader::read_four_cc(reader)?;
         if chunk_id != b"RIFF" {
             return Err(SoundFontError::RiffChunkNotFound);
@@ -53,7 +79,7 @@ impl SoundFont {
         let sound_font = Self {
             info,
             bits_per_sample: sample_data.bits_per_sample,
-            wave_data: sample_data.wave_data,
+            wave_data: samples.unwrap_or(Wave::Owned(sample_data.wave_data)),
             sample_headers: parameters.sample_headers,
             presets: parameters.presets,
             instruments: parameters.instruments,
@@ -62,6 +88,31 @@ impl SoundFont {
         sound_font.sanity_check()?;
 
         Ok(sound_font)
+    }
+
+    /// Loads a SoundFont whose samples stay in the file: the system reads the parts that are
+    /// played and drops them again when memory runs short.
+    pub fn mapped(map: memmap2::Mmap) -> Result<Self, SoundFontError> {
+        // the chunks of a SoundFont: RIFF size sfbk, then LIST INFO, LIST sdta, LIST pdta
+        let long = |at: usize| map.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+        let mut at = 12;
+        while map.get(at..at + 4) == Some(b"LIST") && map.get(at + 8..at + 12) != Some(b"sdta") {
+            at += 8 + long(at + 4).unwrap_or(0);
+        }
+        let (Some(list), Some(size)) = (long(at + 4), long(at + 16)) else {
+            return Err(SoundFontError::SampleDataNotFound);
+        };
+        let start = at + 20;
+        let fits = start.checked_add(size).is_some_and(|end| end <= map.len());
+        let raw = map.get(start..start + 4) != Some(b"OggS");
+        if map.get(at + 12..at + 16) != Some(b"smpl") || start % 2 != 0 || size % 2 != 0 || !fits || !raw {
+            return Self::new(&mut &map[..]); // odd files the usual way
+        }
+        // everything but the samples is parsed from a copy without them
+        let mut small = map[..at].to_vec();
+        small.extend(b"LIST\x10\0\0\0sdtasmpl\x04\0\0\0\0\0\0\0");
+        small.extend(map.get(at + 8 + list..).unwrap_or_default());
+        Self::with_samples(&mut &small[..], Some(Wave::Mapped(map, start, size / 2)))
     }
 
     fn sanity_check(&self) -> Result<(), SoundFontError> {

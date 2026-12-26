@@ -38,4 +38,5 @@ repository = "https://github.com/sinshu/rustysynth"
 name = "rustysynth"
 path = "src/lib.rs"
 
-[dependencies]
+[dependencies.memmap2]
+version = "0.9"

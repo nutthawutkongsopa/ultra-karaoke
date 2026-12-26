@@ -7,6 +7,7 @@ use egui::RichText;
 use serde_json::{Value, json};
 
 const RESULTS: usize = 200;
+const SETTINGS_OPEN: &str = "ปิดหน้าตั้งค่า (F12) ที่เครื่องก่อน";
 
 /// The remote's part of the app.
 #[derive(Default)]
@@ -117,11 +118,21 @@ impl App {
                 Event::Left(id) => self.remote.clients.retain(|c| c.id != id),
                 Event::Found(id, seq, r) => {
                     let (songs, note) = match r {
-                        Ok(s) if s.is_empty() => (s, t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย หรือเพิ่มช่องที่ F12 › การค้นหา").to_string()),
+                        Ok(s) if s.is_empty() => (s, t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่อง").to_string()),
                         Ok(s) => (s, String::new()),
                         Err(e) => (Vec::new(), e),
                     };
                     self.remote_results(id, seq, songs, &note);
+                }
+                Event::Channel(id, r) => {
+                    let (text, bad) = if self.settings_saved.is_some() {
+                        (t(SETTINGS_OPEN).to_string(), true) // opened since it was asked for
+                    } else {
+                        let said = self.add_channel(r);
+                        self.prefs.save(&self.db);
+                        said
+                    };
+                    self.remote_added(id, &text, bad);
                 }
                 Event::Msg(id, m) => {
                     let mixer = matches!(m["cmd"].as_str(), Some("strip" | "bus" | "profile" | "mixer_reset"));
@@ -134,7 +145,7 @@ impl App {
                     let before = self.toast.take();
                     self.remote.undo = Value::Null;
                     if mixer {
-                        self.toast(now, t("ปิดหน้าตั้งค่า (F12) ที่เครื่องก่อน"));
+                        self.toast(now, t(SETTINGS_OPEN));
                     } else {
                         self.remote_cmd(id, &m, now);
                     }
@@ -152,7 +163,7 @@ impl App {
         self.remote_mixed(mixed, now);
         if !self.remote.clients.is_empty() && (busy || now >= self.remote.next) {
             self.remote.next = now + 0.25;
-            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms())] {
+            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels())] {
                 let text = v.to_string();
                 for c in &mut self.remote.clients {
                     c.update(kind, &text);
@@ -174,12 +185,19 @@ impl App {
         c.results = (seq, songs);
     }
 
+    /// How adding a channel went.
+    fn remote_added(&self, id: u64, text: &str, bad: bool) {
+        if let Some(c) = self.remote.clients.iter().find(|c| c.id == id) {
+            c.send(&json!({"t": "channel", "text": text, "bad": bad}));
+        }
+    }
+
     /// `None`: a command that does not fit (an older or newer phone app); nothing happens.
     fn remote_cmd(&mut self, id: u64, m: &Value, now: f64) -> Option<()> {
         let cmd = m["cmd"].as_str()?;
         if self.settings_saved.is_some() && matches!(cmd, "song_profile" | "profile_at" | "rhythm" | "medley_bpm") {
             // these save the preferences, which are an unsaved draft now
-            self.toast(now, t("ปิดหน้าตั้งค่า (F12) ที่เครื่องก่อน"));
+            self.toast(now, t(SETTINGS_OPEN));
             return None;
         }
         let int = |k: &str| m[k].as_i64();
@@ -191,18 +209,23 @@ impl App {
                     "title" => Mode::Title,
                     "artist" => Mode::Artist,
                     "youtube" if !self.prefs.yt_enabled => {
-                        self.remote_results(id, seq, Vec::new(), t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา"));
+                        self.remote_results(id, seq, Vec::new(), t(YT_OFF));
                         return None;
                     }
                     "youtube" => {
                         let (channels, verified) = (self.prefs.yt_channels.clone(), self.prefs.yt_verified);
-                        self.remote.server.as_ref()?.later(move || Event::Found(id, seq, crate::youtube::search(&q, &channels, verified)));
+                        self.remote.server.as_ref()?.later(move || Event::Found(id, seq, crate::youtube::find(&q, &channels, verified)));
                         return None;
                     }
                     _ => Mode::All,
                 };
                 let songs = library::search_ranked(&self.db, &q, mode, RESULTS, &self.prefs.search_order);
                 self.remote_results(id, seq, songs, "");
+            }
+            "channel_add" if self.settings_saved.is_some() => self.remote_added(id, t(SETTINGS_OPEN), true),
+            "channel_add" => {
+                let link = m["link"].as_str()?.to_string();
+                self.remote.server.as_ref()?.later(move || Event::Channel(id, crate::youtube::channel(&link)));
             }
             "add" => {
                 let results = &self.remote.clients.iter().find(|c| c.id == id)?.results;
@@ -404,6 +427,10 @@ impl App {
     fn remote_rhythms(&self) -> Value {
         let r = &self.prefs.rhythms;
         json!({"t": "rhythms", "on": self.prefs.rhythm_on, "i": self.prefs.rhythm, "names": r.iter().map(|r| &r.name).collect::<Vec<_>>()})
+    }
+
+    fn remote_channels(&self) -> Value {
+        json!({"t": "channels", "names": self.prefs.yt_channels.iter().map(|c| &c.name).collect::<Vec<_>>()})
     }
 
     /// Settings › Remote.

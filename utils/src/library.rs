@@ -22,10 +22,10 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("เปิดคลังเพลงไม่ได้ (สแกนเพลงใน Ultra Karaoke ก่อน): {e}"))
 }
 
-/// Code prefix or title / artist substring.
+/// Code prefix or title / artist substring. Songs in a zip cannot be opened or saved back here.
 pub fn search(db: &Connection, q: &str, limit: usize) -> Vec<Song> {
     let q = q.trim().replace(['%', '_'], "");
-    let sql = format!("{COLUMNS} WHERE code LIKE ?1 OR title LIKE ?2 OR artist LIKE ?2 ORDER BY code LIKE ?1 DESC, code, title LIMIT ?3");
+    let sql = format!("{COLUMNS} WHERE (code LIKE ?1 OR title LIKE ?2 OR artist LIKE ?2) AND path NOT LIKE '%.zip/%' ORDER BY code LIKE ?1 DESC, code, title LIMIT ?3");
     let Ok(mut st) = db.prepare_cached(&sql) else { return Vec::new() };
     st.query_map(params![format!("{q}%"), format!("%{q}%"), limit as i64], song).map(|rows| rows.flatten().collect()).unwrap_or_default()
 }
@@ -65,7 +65,8 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE songs (kind TEXT, code TEXT, title TEXT, artist TEXT, key TEXT, path TEXT);
              INSERT INTO songs VALUES ('MP3', 'A1', 'ฝนตก', 'x', '', '/r/Songs/AUDIO/MP3/Song/A/A1.mp3'),
-                                      ('EMK', 'A2', 'ฝนซา', 'x', '', '/r/a.emk');",
+                                      ('EMK', 'A2', 'ฝนซา', 'x', '', '/r/a.emk'),
+                                      ('EMK', 'A3', 'ฝนหาย', 'x', '', '/r/p.zip/a.emk');",
         )
         .unwrap();
         let got = search(&db, "ฝน", 10);
