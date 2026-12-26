@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>คู่มือการใช้งาน Ultra Karaoke</title>
+<meta name="description" content="วิธีใช้งาน Ultra Karaoke พร้อมวิดีโอ ตั้งแต่กำหนดโฟลเดอร์เพลง ค้นหาเพลง จัดคิว ปรับคีย์และเทมโป ใช้มิกเซอร์ ไปจนถึงค้นหาจาก YouTube">
+<link rel="canonical" href="https://nutthawutkongsopa.github.io/ultra-karaoke/guide/">
+<link rel="icon" href="../img/icon.png">
+<link rel="preload" href="../fonts/noto-sans-thai-thai.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="theme-color" content="#0a0e2c">
+<style>
+@font-face { font-family: "Noto Sans Thai"; src: url(../fonts/noto-sans-thai-thai.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC; }
+@font-face { font-family: "Noto Sans Thai"; src: url(../fonts/noto-sans-thai-latin.woff2) format("woff2"); font-weight: 400 800; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+/* the player's own colors (src/theme.rs) and stage */
+:root {
+  color-scheme: dark;
+  --navy: #0a0e2c; --navy-2: #121840; --navy-3: #1e2658; --line: #343e78;
+  --text: #e2e6f5; --muted: #a0a8cd; --gold: #ffcd46; --sung: #2f6bff; --plum: #280a3c;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+body { background: var(--navy); color: var(--text); font: 400 1.0625rem/1.75 "Noto Sans Thai", system-ui, sans-serif; }
+::selection { background: var(--sung); color: #fff; }
+a { color: #8fb8ff; text-underline-offset: .25em; }
+a:hover { color: #fff; }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.wrap { width: min(72rem, 100% - 2.5rem); margin-inline: auto; }
+h1, h2, h3 { line-height: 1.4; text-wrap: balance; }
+h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); font-weight: 700; color: var(--gold); margin-bottom: 1rem; }
+h3 { font-size: 1.25rem; font-weight: 700; margin-bottom: .25rem; }
+p { max-width: 75ch; text-wrap: balance; }
+.w { white-space: nowrap; }
+img { display: block; max-width: 100%; height: auto; }
+
+.bar { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; align-items: center; padding-block: 1.25rem; }
+.bar a { color: var(--text); padding-block: .4rem; }
+table { border-collapse: collapse; width: 100%; margin-top: 1.5rem; }
+th, td { text-align: start; vertical-align: top; padding: .85rem 1rem .85rem 0; border-top: 1px solid var(--line); }
+th { font-weight: 700; white-space: nowrap; width: 11rem; }
+code, pre { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", monospace; font-size: .92em; }
+code { overflow-wrap: anywhere; }
+kbd { font: 700 .95rem/1 "Noto Sans Thai", system-ui, sans-serif; padding: .55rem .75rem; background: var(--navy-3); border: 1px solid #6c78b4; border-bottom-width: 3px; border-radius: 7px; white-space: nowrap; }
+ol { padding-inline-start: 1.4rem; } li + li { margin-top: .4rem; }
+li kbd, p kbd { font-size: .85rem; padding: .15rem .45rem; border-bottom-width: 2px; }
+footer { padding-block: 2.5rem; color: var(--muted); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
+@media (max-width: 40rem) {
+  th { width: auto; padding-inline-end: 1.25rem; }
+}
+
+/* guide */
+html { scroll-padding-top: 1.5rem; }
+.top { border-bottom: 1px solid var(--line); }
+.top a.home { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; font-weight: 700; font-size: 1.125rem; text-decoration: none; }
+.guide { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 3.5rem; padding-block: 3rem 5rem; align-items: start; }
+.guide h1 { font-size: clamp(1.9rem, 1.4rem + 2vw, 2.75rem); line-height: 1.4; margin-bottom: .5rem; }
+.toc { position: sticky; top: 1.5rem; }
+.toc ol { list-style: none; padding: 0; }
+.toc li + li { margin: 0; }
+.toc a { display: block; padding: .5rem .85rem; border-radius: 8px; color: var(--text); text-decoration: none; }
+.toc a:hover { background: var(--navy-2); }
+.toc a[aria-current] { background: var(--navy-3); color: var(--gold); }
+.guide p { text-wrap: pretty; }
+.guide section { padding-block: 3rem 0; }
+.guide section > * + * { margin-top: 1.25rem; }
+.guide h3 { margin-top: 2rem; }
+.guide h3 + table { margin-top: .5rem; }
+.guide th { width: 13rem; }
+.combo { display: inline-flex; gap: .3rem; }
+.guide th kbd { font-size: .9rem; padding: .4rem .6rem; }
+.clip { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--navy-2); }
+.clip video { display: block; width: 100%; height: auto; background: #0a0e2c; }
+.clip figcaption { display: flex; gap: 1rem; align-items: center; justify-content: space-between; min-height: 4.25rem; margin: 0; padding: .75rem 1rem; color: var(--text); font-size: 1.0625rem; }
+.cue { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center; }
+.cue kbd { background: var(--gold); color: var(--navy); border-color: #a87c10; font-size: .9rem; padding: .35rem .6rem; }
+.snd { flex: none; font: 700 .95rem/1 "Noto Sans Thai", system-ui, sans-serif; padding: .8rem 1rem; border-radius: 10px; border: 1px solid #6c78b4; background: var(--navy-3); color: var(--text); cursor: pointer; }
+.snd:hover { background: #2c3878; }
+.snd[aria-pressed=true] { background: var(--gold); color: var(--navy); border-color: var(--gold); }
+@media (max-width: 56rem) {
+  .guide { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-top: 2rem; }
+  .toc { position: static; }
+  .guide th { width: auto; }
+}
+@media (max-width: 40rem) { .clip figcaption { min-height: 6.5rem; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap bar" aria-label="เมนูหลัก">
+    <a class="home" href="../"><img src="../img/icon.png" width="36" height="36" alt="">Ultra Karaoke</a>
+    <a href="../#install">ติดตั้ง</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke">GitHub</a>
+  </nav>
+</header>
+<div class="wrap guide">
+  <nav class="toc" aria-label="สารบัญ">
+    <ol>
+      <li><a href="#start">เริ่มใช้งาน</a></li>
+      <li><a href="#sing">ค้นหาและร้องเพลง</a></li>
+      <li><a href="#queue">คิว คีย์ และเทมโป</a></li>
+      <li><a href="#mixer">มิกเซอร์ เอฟเฟกต์ และจังหวะ</a></li>
+      <li><a href="#youtube">ค้นหาจาก YouTube</a></li>
+    </ol>
+  </nav>
+  <main>
+  <h1>คู่มือการใช้งาน</h1>
+  <p>สำหรับ Ultra Karaoke บน Windows และ Linux ปุ่มที่แสดงในวิดีโอเป็นปุ่มบนคีย์บอร์ด</p>
+  <section id="start">
+    <h2>เริ่มใช้งาน</h2>
+    <p>เมื่อเปิดโปรแกรมครั้งแรก ให้กำหนดโฟลเดอร์เพลงและไฟล์<span class="w">ซาวด์ฟ้อนท์ก่อน</span> โปรแกรมไม่มีเพลงและซาวด์ฟ้อนท์มาให้</p>
+    <figure class="clip" id="clip-start">
+      <video src="media/start.mp4" poster="media/start.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีกำหนดโฟลเดอร์เพลงและซาวด์ฟ้อนท์"></video>
+      <figcaption><p class="cue"></p></figcaption>
+    </figure>
+    <ol>
+      <li>กด <kbd>F12</kbd> เพื่อเปิดหน้าตั้งค่า</li>
+      <li>ที่หน้า คลังเพลง กด เพิ่มโฟลเดอร์ แล้วเลือกโฟลเดอร์เพลง หากใช้ eXtreme Karaoke อยู่แล้ว ให้เลือกโฟลเดอร์หลักของ eXtreme Karaoke</li>
+      <li>กด สแกนเพลงตอนนี้ และรอจนรายชื่อเพลงครบ</li>
+      <li>ที่หน้า ซาวด์ฟ้อนท์ กด เพิ่มซาวด์ฟ้อนท์ แล้วเลือกไฟล์ <code>.sf2</code></li>
+      <li>กด บันทึก แล้วกด <kbd>Esc</kbd> เพื่อปิดหน้าตั้งค่า</li>
+    </ol>
+    <p>ซาวด์ฟ้อนท์จำเป็นสำหรับเพลง EMK, NCN, KAR และ MIDI ส่วน MP3 และวิดีโอไม่ต้องใช้ หากยังไม่ได้ติดตั้งโปรแกรม ให้ดู<a href="../#install">วิธีติดตั้ง</a></p>
+  </section>
+  <section id="sing">
+    <h2>ค้นหาและร้องเพลง</h2>
+    <p>พิมพ์ได้ทันทีจากหน้าจอหลักโดยไม่ต้องเปิดช่องค้นหา ใช้ได้ทั้งรหัสเพลง ชื่อเพลง และชื่อศิลปิน</p>
+    <figure class="clip" id="clip-sing">
+      <video src="media/sing.mp4" poster="media/sing.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีค้นหาเพลงและร้องเพลง"></video>
+      <figcaption><p class="cue"></p><button type="button" class="snd" aria-pressed="false">เปิดเสียง</button></figcaption>
+    </figure>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>←</kbd> <kbd>→</kbd></span></th><td>ดูเพลงก่อนหน้าหรือถัดไปในผลการค้นหา</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Enter</kbd></span></th><td>เพิ่มเพลงเข้าคิว หากยังไม่มีเพลงเล่นอยู่ เพลงจะเริ่มเล่นทันที</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Tab</kbd></span></th><td>เปลี่ยนการค้นหาเป็นทั้งหมด รหัส ชื่อเพลง ศิลปิน หรือ YouTube ขณะเปิดช่องค้นหา</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F1</kbd></span></th><td>เปิดหรือปิดเสียงร้องนำ</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F6</kbd></span></th><td>พักเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F7</kbd></span></th><td>หยุดเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Home</kbd></span></th><td>เริ่มเพลงใหม่ตั้งแต่ต้น</td></tr>
+    </table>
+    <p>จุดสีเหลืองเหนือเนื้อเพลงคือการนับถอยหลังก่อนเริ่มร้อง ช่องค้นหาจะซ่อนเองหลังจากไม่ได้กดปุ่ม 5 วินาที</p>
+  </section>
+  <section id="queue">
+    <h2>คิว คีย์ และเทมโป</h2>
+    <p>จัดลำดับเพลงและปรับเพลงให้เข้ากับเสียงของผู้ร้องได้โดยไม่ต้องหยุดเพลง</p>
+    <figure class="clip" id="clip-queue">
+      <video src="media/queue.mp4" poster="media/queue.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีจัดคิว ปรับคีย์ และปรับเทมโป"></video>
+      <figcaption><p class="cue"></p><button type="button" class="snd" aria-pressed="false">เปิดเสียง</button></figcaption>
+    </figure>
+    <h3>จัดคิว</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>↑</kbd> <kbd>↓</kbd></span></th><td>เปิดคิวและเลือกเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>PgUp</kbd> <kbd>PgDn</kbd></span></th><td>เลื่อนเพลงที่เลือกขึ้นหรือลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Enter</kbd></span></th><td>เล่นเพลงที่เลือกทันที</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Delete</kbd></span></th><td>ลบเพลงที่เลือกออกจากคิว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F8</kbd> <kbd>F9</kbd></span></th><td>เล่นเพลงก่อนหน้าหรือเพลงถัดไป</td></tr>
+    </table>
+    <h3>ปรับเพลงที่กำลังเล่น</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>Insert</kbd> <kbd>Delete</kbd></span></th><td>เพิ่มหรือลดคีย์ครั้งละครึ่งเสียง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>←</kbd> <kbd>→</kbd></span></th><td>ลดหรือเพิ่มความเร็วครั้งละ 1 BPM สำหรับ MP3 และวิดีโอ ครั้งละ 5%</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span></th><td>เพิ่มหรือลดระดับเสียง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Space</kbd></span></th><td>แสดงรายละเอียดเพลงและแถบควบคุม 4 วินาที</td></tr>
+    </table>
+    <p>หากกด <kbd>Insert</kbd> หรือ <kbd>Delete</kbd> ขณะเปิดช่องค้นหา จะเป็นการกำหนดคีย์ล่วงหน้าให้เพลงที่เลือก</p>
+  </section>
+  <section id="mixer">
+    <h2>มิกเซอร์ เอฟเฟกต์ และจังหวะ</h2>
+    <p>ใช้ได้กับเพลง MIDI ได้แก่ EMK, NCN และ KAR</p>
+    <figure class="clip" id="clip-mixer">
+      <video src="media/mixer.mp4" poster="media/mixer.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีใช้ซินธ์มิกเซอร์และเปลี่ยนจังหวะกลอง"></video>
+      <figcaption><p class="cue"></p><button type="button" class="snd" aria-pressed="false">เปิดเสียง</button></figcaption>
+    </figure>
+    <h3>ปรับเสียง</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>F10</kbd></span></th><td>ซินธ์มิกเซอร์ ปรับเสียงแยกตามกลุ่มเครื่องดนตรี และบันทึกเป็นโปรไฟล์ได้</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F2</kbd></span></th><td>มิกเซอร์ 16 ช่อง ปรับเสียงแยกตามช่อง MIDI ของเพลง</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>F3</kbd></span></th><td>เอฟเฟกต์ของเสียงรวม เช่น อีควอไลเซอร์ เสียงก้อง และเสียงประสาน</td></tr>
+    </table>
+    <p>ในซินธ์มิกเซอร์ ปุ่ม M ใช้ปิดเสียง และปุ่ม S ใช้ฟัง<span class="w">เฉพาะเครื่องดนตรีนั้น</span> ซินธ์มิกเซอร์เปิดเป็นหน้าต่างแยกได้ โดยเลือกจากปุ่ม ตัวเลือก</p>
+    <h3>เปลี่ยนจังหวะกลอง</h3>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>R</kbd></span></th><td>ใช้จังหวะที่เลือกแทนกลองของเพลง กดอีกครั้งเพื่อกลับไปใช้กลองเดิม</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>1</kbd></span></th><td>เล่นท่อนส่ง มี 4 แบบ ตั้งแต่ Ctrl+1 ถึง Ctrl+4</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>Enter</kbd></span></th><td>เล่นหรือหยุดจังหวะโดยไม่มีเพลง</td></tr>
+    </table>
+    <p>เลือกจังหวะได้จากเมนูคลิกขวา › จังหวะ มีสามช่า ชะชะช่า <span class="w">กลองยาว</span> รำวง ลำซิ่ง ตะลุง และบีกิน ใช้กับเพลงที่มีอัตราจังหวะ 4/4</p>
+  </section>
+  <section id="youtube">
+    <h2>ค้นหาจาก YouTube</h2>
+    <p>ค้นหาคาราโอเกะจากช่องของค่ายเพลง ศิลปิน และผู้ผลิตคาราโอเกะ แล้วเพิ่มเข้าคิวร่วมกับเพลงในเครื่องได้ ต้องเชื่อมต่ออินเทอร์เน็ต</p>
+    <figure class="clip" id="clip-youtube">
+      <video src="media/youtube.mp4" poster="media/youtube.webp" width="1280" height="720" preload="none" muted loop playsinline controls aria-label="วิดีโอวิธีค้นหาคาราโอเกะจาก YouTube"></video>
+      <figcaption><p class="cue"></p></figcaption>
+    </figure>
+    <table>
+      <tr><th scope="row"><span class="combo"><kbd>Shift</kbd> <kbd>Tab</kbd></span></th><td>สลับระหว่างคลังเพลงกับ YouTube หากพิมพ์ชื่อเพลงไว้แล้ว โปรแกรมจะค้นหาให้ทันที</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Enter</kbd></span></th><td>เริ่มค้นหา เมื่อได้ผลแล้ว กดอีกครั้งเพื่อเพิ่มเข้าคิว</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>←</kbd> <kbd>→</kbd></span></th><td>ดูวิดีโอก่อนหน้าหรือถัดไป</td></tr>
+      <tr><th scope="row"><span class="combo"><kbd>Ctrl</kbd> <kbd>V</kbd></span></th><td>วางลิงก์วิดีโอที่หน้าจอหลักเพื่อเปิดวิดีโอนั้นโดยตรง</td></tr>
+    </table>
+    <p>เพิ่มหรือนำช่องออกได้ที่ F12 › การค้นหา › รายการช่อง</p>
+    <p>บน Windows มีโปรแกรมที่จำเป็นมาให้แล้ว ส่วน Linux ต้องติดตั้ง libmpv และ <a href="https://github.com/yt-dlp/yt-dlp/releases/latest">yt-dlp</a> รุ่นล่าสุด หากเล่นวิดีโอไม่ได้ ให้อัปเดต yt-dlp ก่อน</p>
+  </section>
+  </main>
+</div>
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke#readme">รายละเอียดเพิ่มเติมใน README</a>
+    <a href="https://github.com/nutthawutkongsopa/ultra-karaoke/issues">แจ้งปัญหา</a>
+  </div>
+</footer>
+<script>
+const CUES = {"start": [[0, ["F12"], "เปิดหน้าตั้งค่า"], [3.2, [], "กด “เพิ่มโฟลเดอร์” แล้วเลือกโฟลเดอร์เพลง"], [6.4, [], "กด “สแกนเพลงตอนนี้” เพื่อสร้างรายชื่อเพลง"], [9.6, [], "เปิดหน้า “ซาวด์ฟ้อนท์” แล้วเพิ่มไฟล์ .sf2"], [14.8, [], "กด “บันทึก” เพื่อใช้การตั้งค่า"], [17.6, ["Esc"], "ปิดหน้าตั้งค่า พร้อมร้องเพลง"]], "sing": [[0, [], "พิมพ์ชื่อเพลง ศิลปิน หรือรหัสเพลงได้ทันที"], [3.5, ["←", "→"], "ดูเพลงอื่นในผลการค้นหา"], [6.5, [], "พิมพ์ต่อเพื่อค้นหาให้แคบลง"], [8.8, ["Enter"], "เพิ่มเข้าคิว และเริ่มเล่นหากยังไม่มีเพลงเล่นอยู่"], [13.5, [], "จุดนับถอยหลังบอกจังหวะเริ่มร้อง เนื้อเพลงเปลี่ยนสีตามจังหวะ"]], "queue": [[0, ["↑", "↓"], "เปิดคิวและเลือกเพลง"], [4.7, ["PgUp", "PgDn"], "เลื่อนลำดับเพลงในคิว"], [7.1, ["Insert"], "เพิ่มคีย์ครั้งละครึ่งเสียง"], [11.8, ["Delete"], "ลดคีย์"], [15.0, ["Ctrl", "←", "→"], "ปรับความเร็วครั้งละ 1 BPM"], [19.0, ["Space"], "ดูรายละเอียดเพลงและแถบควบคุม"]], "mixer": [[0, ["F10"], "เปิดซินธ์มิกเซอร์"], [3.8, [], "ลากเฟดเดอร์เพื่อปรับเสียงของเครื่องดนตรีนั้น"], [7.4, [], "กด S เพื่อฟังเฉพาะเครื่องนั้น หรือ M เพื่อปิดเสียง"], [10.5, ["Ctrl", "R"], "เปลี่ยนกลองของเพลงเป็นจังหวะที่เลือก เช่น สามช่า"], [18.4, ["Ctrl", "1"], "เล่นท่อนส่ง มีให้เลือกตั้งแต่ 1 ถึง 4"], [23.0, ["Ctrl", "R"], "กดอีกครั้งเพื่อกลับไปใช้กลองของเพลง"]], "youtube": [[0, ["Shift", "Tab"], "สลับไปค้นหาจาก YouTube"], [2.9, [], "พิมพ์ชื่อเพลง"], [5.7, ["Enter"], "เริ่มค้นหา"], [13.3, ["←", "→"], "เลือกวิดีโอ แล้วกด Enter เพื่อเพิ่มเข้าคิว"]]};
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const clips = [...document.querySelectorAll('.clip')];
+const seen = new IntersectionObserver(es => es.forEach(e => {
+  const v = e.target;
+  if (!e.isIntersecting) { if (!v.paused) { v.pause(); v.dataset.auto = 1; } }
+  else if (v.dataset.auto) { delete v.dataset.auto; v.play().catch(() => {}); }
+}), { threshold: .5 });
+for (const c of clips) {
+  const v = c.querySelector('video'), out = c.querySelector('.cue'), b = c.querySelector('.snd');
+  const cues = CUES[c.id.slice(5)];
+  let shown = -1;
+  const tick = () => {
+    const i = cues.findLastIndex(q => q[0] <= v.currentTime + .05);
+    if (i === shown || i < 0) return;
+    shown = i;
+    out.replaceChildren(...cues[i][1].map(k => Object.assign(document.createElement('kbd'), { textContent: k })), cues[i][2]);
+  };
+  tick();
+  v.addEventListener('timeupdate', tick);
+  if (b) {
+    const label = () => { b.textContent = v.muted ? 'เปิดเสียง' : 'ปิดเสียง'; b.setAttribute('aria-pressed', !v.muted); };
+    v.addEventListener('volumechange', label);
+    b.onclick = () => {
+      v.muted = !v.muted;
+      if (v.muted) return;
+      for (const o of clips) if (o !== c) o.querySelector('video').muted = true;
+      v.currentTime = 0;
+      v.play();
+    };
+  }
+  if (!still) v.dataset.auto = 1; // plays when scrolled to
+  seen.observe(v);
+}
+const links = [...document.querySelectorAll('.toc a')];
+const mark = () => {
+  let cur = links[0];
+  for (const a of links) if (document.querySelector(a.hash).getBoundingClientRect().top < innerHeight * .35) cur = a;
+  if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = links.at(-1);
+  for (const a of links) a === cur ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current');
+};
+addEventListener('scroll', mark, { passive: true });
+mark();
+</script>
+</body>
+</html>
