@@ -25,7 +25,7 @@ use egui::{Align2, Color32, CornerRadius, Event, FontId, Key, Modifiers, Pos2, R
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
@@ -166,6 +166,8 @@ pub struct App {
     /// Guide vocal percentage of two-track songs while it is on.
     vocal_level: u8,
     _stream: Option<cpal::Stream>,
+    /// When to try again to open the lost stream.
+    audio_retry: f64,
     volume: f32,
     vocal_off: bool,
     medley: bool,
@@ -360,9 +362,17 @@ fn connect_midi(cfg: &EngineCfg) -> (Vec<(String, midir::MidiOutputConnection)>,
 /// A running player, its output stream, and a non-fatal warning to show.
 type Audio = (Arc<Mutex<Player>>, cpal::Stream, Option<String>);
 
+/// The output stream ended by itself: headphones were plugged in or pulled out, or the device is gone.
+static AUDIO_LOST: AtomicBool = AtomicBool::new(false);
+
 fn build_stream(device: &cpal::Device, config: cpal::StreamConfig, format: cpal::SampleFormat, channels: usize, player: &Arc<Mutex<Player>>) -> Result<cpal::Stream, String> {
     let p = player.clone();
-    let err = |e| eprintln!("audio: {e}");
+    let err = |e: cpal::Error| {
+        eprintln!("audio: {e}");
+        if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated) {
+            AUDIO_LOST.store(true, Ordering::Relaxed);
+        }
+    };
     match format {
         cpal::SampleFormat::F32 => device.build_output_stream(
             config,
@@ -390,8 +400,8 @@ fn build_stream(device: &cpal::Device, config: cpal::StreamConfig, format: cpal:
     .map_err(|e| e.to_string())
 }
 
-fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
-    let (sfs, warn) = load_soundfonts(sf_path, &prefs.engine)?;
+/// The chosen output device, or the system's when that one is not there.
+fn output(prefs: &Prefs) -> Result<(cpal::Device, cpal::SupportedStreamConfig), String> {
     let host = cpal::default_host();
     let device = host
         .output_devices()
@@ -400,25 +410,40 @@ fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
         .or_else(|| host.default_output_device())
         .ok_or("no audio output device")?;
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    Ok((device, supported))
+}
+
+/// Play `player` on the device, at the rate the player was made for.
+fn open_stream(device: &cpal::Device, supported: cpal::SupportedStreamConfig, prefs: &Prefs, player: &Arc<Mutex<Player>>) -> Result<cpal::Stream, String> {
+    AUDIO_LOST.store(false, Ordering::Relaxed);
     let format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
+    let mut config: cpal::StreamConfig = supported.into();
+    config.sample_rate = player.lock().unwrap().sample_rate as u32;
     let channels = config.channels as usize;
-    let warn = warn.or(crate::vst::sync(&prefs.engine, Some(config.sample_rate as f32)));
-    let player = Arc::new(Mutex::new(Player::new(sfs, config.sample_rate, prefs.engine.clone())?));
-    let (outs, midi_err) = connect_midi(&prefs.engine);
-    player.lock().unwrap().set_midi_outs(outs);
     let mut cfg = config;
     // a TV's slow processor needs some reserve, and nothing is played live there
     let latency_ms = if ANDROID && prefs.latency_ms == 0 { 40 } else { prefs.latency_ms };
     if latency_ms > 0 {
         cfg.buffer_size = cpal::BufferSize::Fixed(config.sample_rate * latency_ms / 1000);
     }
-    let stream = match build_stream(&device, cfg, format, channels, &player) {
+    let stream = match build_stream(device, cfg, format, channels, player) {
         Ok(s) => s,
-        Err(_) if latency_ms > 0 => build_stream(&device, config, format, channels, &player)?, // device refused that buffer size
+        Err(_) if latency_ms > 0 => build_stream(device, config, format, channels, player)?, // device refused that buffer size
         Err(e) => return Err(e),
     };
     stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+fn start_audio(sf_path: &str, prefs: &Prefs) -> Result<Audio, String> {
+    let (sfs, warn) = load_soundfonts(sf_path, &prefs.engine)?;
+    let (device, supported) = output(prefs)?;
+    let rate = supported.sample_rate();
+    let warn = warn.or(crate::vst::sync(&prefs.engine, Some(rate as f32)));
+    let player = Arc::new(Mutex::new(Player::new(sfs, rate, prefs.engine.clone())?));
+    let (outs, midi_err) = connect_midi(&prefs.engine);
+    player.lock().unwrap().set_midi_outs(outs);
+    let stream = open_stream(&device, supported, prefs, &player)?;
     #[cfg(target_os = "android")]
     android::playing(&player);
     Ok((player, stream, warn.or(midi_err)))
@@ -535,6 +560,7 @@ impl App {
             audio_track: 1,
             vocal_level: 100,
             _stream: None,
+            audio_retry: 0.0,
             volume: 0.8,
             vocal_off: false,
             medley: false,
@@ -660,6 +686,23 @@ impl App {
                 self.reconnect_midi_in();
             }
             Err(e) => self.toast(0.0, e),
+        }
+    }
+
+    /// Go on playing where the lost stream stopped, on the device that is there now.
+    fn reopen_audio(&mut self, now: f64) {
+        if now < self.audio_retry || !AUDIO_LOST.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(p) = self.player.clone() else { return };
+        self._stream = None;
+        match output(&self.prefs).and_then(|(device, supported)| open_stream(&device, supported, &self.prefs, &p)) {
+            Ok(s) => self._stream = Some(s),
+            Err(e) => {
+                eprintln!("audio: {e}");
+                AUDIO_LOST.store(true, Ordering::Relaxed);
+                self.audio_retry = now + 1.0; // the new device may not be ready yet
+            }
         }
     }
 
@@ -2567,6 +2610,9 @@ impl eframe::App for App {
         {
             eprintln!("{}: {e}", exe.display());
         }
+        // eframe now waits for the window to be destroyed, which winit never reports on Android
+        #[cfg(target_os = "android")]
+        rfd::activity("close", &[]);
     }
 
     #[cfg(target_os = "android")]
@@ -2588,6 +2634,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
             self.on_top_applied = Some(self.prefs.on_top);
         }
+        self.reopen_audio(now);
         if now - self.settings_rev_checked >= 1.0 {
             self.settings_rev_checked = now;
             if ANDROID && self.dirs.trim() == HOME_ROOT && !Path::new(HOME_ROOT).exists() {

@@ -357,7 +357,7 @@ pub struct Player {
     pub used: u16,
     #[cfg(test)]
     sent: Vec<[u8; 4]>,
-    sample_rate: f64,
+    pub sample_rate: f64,
     midi: Option<Midi>,
     idx: usize,
     tick: f64,

@@ -4268,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "ultra-karaoke"
-version = "0.19.2"
+version = "0.19.3"
 dependencies = [
  "chrono",
  "cosmic-text",
