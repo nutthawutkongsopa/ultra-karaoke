@@ -125,6 +125,11 @@ details:last-of-type { border-bottom: 1px solid var(--line); }
 summary { padding-block: 1rem; font-weight: 700; cursor: pointer; }
 summary:hover { color: var(--gold); }
 details p { padding-bottom: 1.25rem; }
+.remote { display: flex; flex-wrap: wrap; gap: 3rem 4rem; align-items: center; }
+.remote > div { flex: 1 1 22rem; }
+.remote > img { width: min(17rem, 100%); margin-inline: auto; border-radius: 22px; }
+.remote p { margin-block: 1rem; }
+.remote h3 { margin-top: 1.75rem; }
 .donate { background: var(--navy-2); }
 .donate .wrap { display: flex; flex-wrap: wrap; gap: 2rem 3.5rem; align-items: center; }
 .donate img { border-radius: 10px; }
@@ -145,6 +150,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
     <a href="#files">ไฟล์ที่รองรับ</a>
     <a href="#keys">ปุ่มลัด</a>
     <a href="#install">ติดตั้ง</a>
+    <a href="#remote">แอป Android</a>
     <a href="https://github.com/nutthawutkongsopa/ultra-karaoke">GitHub</a>
   </nav>
   <div class="wrap lyrics">
@@ -203,6 +209,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
     <img class="shot" src="img/mixer.webp" srcset="img/mixer-720.webp 720w, img/mixer.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="ซินธ์มิกเซอร์ของ Ultra Karaoke มีรูปเครื่องดนตรีพร้อมที่ปรับเสียงของแต่ละเครื่อง">
     <figcaption>ซินธ์มิกเซอร์สำหรับปรับเสียงและใส่เอฟเฟกต์แยกตามเครื่องดนตรี</figcaption>
   </figure>
+</section>
+
+<section class="files" id="remote">
+  <div class="wrap remote">
+    <div>
+      <h2>ควบคุมจาก<span class="w">โทรศัพท์</span> Android</h2>
+      <p>แอป Ultra Karaoke Remote ใช้ค้นหาเพลง จัดคิว ปรับคีย์และเทมโป และปรับซินธ์มิกเซอร์จาก<span class="w">โทรศัพท์</span> รวมถึงเมดเลย์และจังหวะกลอง</p>
+      <p><a class="btn" href="https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest/download/ultra-karaoke-remote.apk">ดาวน์โหลดแอปสำหรับ Android</a></p>
+      <h3>วิธีเชื่อมต่อ</h3>
+      <ol>
+        <li>ที่คอมพิวเตอร์ กด <kbd>F12</kbd> เลือก รีโมต เปิดการควบคุมจาก<span class="w">โทรศัพท์</span> แล้วกดบันทึกเพื่อแสดง PIN</li>
+        <li>เปิดไฟล์ APK บน<span class="w">โทรศัพท์</span>เพื่อติดตั้ง หาก Android ถาม ให้อนุญาตการติดตั้งแอปจากเบราว์เซอร์</li>
+        <li>เชื่อมต่อ Wi-Fi เดียวกับคอมพิวเตอร์ เปิดแอป เลือกเครื่อง แล้วใส่ PIN</li>
+      </ol>
+      <p>ใช้กับ Android 8 <span class="w">ขึ้นไป</span> และ Ultra Karaoke 0.18.0 <span class="w">ขึ้นไป</span> ข้อมูลที่ส่งไม่ได้<span class="w">เข้ารหัส</span> จึงควรใช้เฉพาะเครือข่ายที่ไว้วางใจได้</p>
+    </div>
+    <img class="shot" src="img/remote.webp" width="640" height="1422" loading="lazy" alt="หน้าซินธ์มิกเซอร์ในแอป Ultra Karaoke Remote บนโทรศัพท์ Android">
+  </div>
 </section>
 
 <section class="tools">
