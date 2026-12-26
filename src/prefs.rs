@@ -104,6 +104,10 @@ pub struct Prefs {
     /// Keep played YouTube songs on disk, up to this many GB.
     pub yt_cache: bool,
     pub yt_cache_gb: u32,
+    /// Let phones that know the PIN control the player over the local network.
+    pub remote: bool,
+    /// Six digits, made when the remote is first turned on.
+    pub remote_pin: String,
 }
 
 impl Default for Prefs {
@@ -147,6 +151,8 @@ impl Default for Prefs {
             yt_verified: true,
             yt_cache: false,
             yt_cache_gb: 5,
+            remote: false,
+            remote_pin: String::new(),
         }
     }
 }
@@ -225,6 +231,8 @@ impl Prefs {
             yt_verified: flag("yt_verified", d.yt_verified),
             yt_cache: flag("yt_cache", d.yt_cache),
             yt_cache_gb: num("yt_cache_gb", d.yt_cache_gb as f64).clamp(1.0, 200.0) as u32,
+            remote: flag("remote", d.remote),
+            remote_pin: g("remote_pin"),
         }
     }
 
@@ -275,6 +283,8 @@ impl Prefs {
             ("yt_verified", b(self.yt_verified).to_string()),
             ("yt_cache", b(self.yt_cache).to_string()),
             ("yt_cache_gb", self.yt_cache_gb.to_string()),
+            ("remote", b(self.remote).to_string()),
+            ("remote_pin", self.remote_pin.clone()),
             ("lock_snare", self.locks.snare.map_or(String::new(), |p| p.to_string())),
         ] {
             set_setting(db, k, &v);
@@ -323,6 +333,8 @@ mod tests {
         p.yt_verified = false;
         p.yt_cache = true;
         p.yt_cache_gb = 40;
+        p.remote = true;
+        p.remote_pin = "012345".into();
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());
         p.audio_device = "USB Audio".into();

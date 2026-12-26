@@ -3,6 +3,7 @@
 
 mod cache;
 mod manage;
+mod remote;
 mod rhythms;
 mod settings;
 
@@ -189,6 +190,8 @@ pub struct App {
     confirm_exit: bool,
     allow_close: bool,
     about_open: bool,
+    /// The donation QR code, while its window is open.
+    donate: Option<TextureHandle>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<Option<crate::update::Release>, String>>>,
     update_offer: Option<crate::update::Release>,
     /// An update is being downloaded; gives the program to start afterwards.
@@ -219,6 +222,7 @@ pub struct App {
     /// Ticked rows of the list on the open settings page.
     rows: settings::Rows,
     editors: Vec<crate::vst::Editor>,
+    remote: remote::Remote,
 }
 
 /// SoundFonts read so far, while something still plays them. None = could not be read.
@@ -410,6 +414,12 @@ fn is_image(p: &Path) -> bool {
     matches!(e.as_str(), "jpg" | "jpeg" | "png")
 }
 
+fn qr_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../assets/donate-promptpay.png")).ok()?.to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("donate", ci, TextureOptions::LINEAR))
+}
+
 fn load_image(ctx: &egui::Context, p: &Path) -> Option<TextureHandle> {
     let img = image::open(p).ok()?.thumbnail(1920, 1920).to_rgba8();
     let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
@@ -517,6 +527,7 @@ impl App {
             confirm_exit: false,
             allow_close: false,
             about_open: false,
+            donate: None,
             update_rx: None,
             update_offer: None,
             install_rx: None,
@@ -536,6 +547,7 @@ impl App {
             vst_result: Default::default(),
             rows: Default::default(),
             editors: Vec::new(),
+            remote: Default::default(),
         };
         app.load_vst_list();
         app.settings_rev = library::get_setting(&app.db, "settings_rev");
@@ -1033,20 +1045,58 @@ impl App {
                 }
             }
             _ => {
-                let key = match &mut self.media {
-                    Some(m) => {
-                        m.set_transpose(m.transpose + d);
-                        Some(m.transpose)
-                    }
-                    None => self.with_player(|p| {
-                        let k = p.transpose + d;
-                        p.set_transpose(k);
-                        p.transpose
-                    }),
-                };
-                if let Some(k) = key {
+                if let Some(k) = self.change_song_key(d) {
                     self.toast(t_now, format!("{} {k:+}", t("คีย์เพลง")));
                 }
+            }
+        }
+    }
+
+    /// Change the playing song's key; returns the new one.
+    fn change_song_key(&mut self, d: i32) -> Option<i32> {
+        match &mut self.media {
+            Some(m) => {
+                m.set_transpose(m.transpose + d);
+                Some(m.transpose)
+            }
+            None => self.with_player(|p| {
+                let k = p.transpose + d;
+                p.set_transpose(k);
+                p.transpose
+            }),
+        }
+    }
+
+    /// One step is 1 BPM, or 5% of the speed for MP3 / video. Returns what `tempo_label` shows.
+    fn change_tempo(&mut self, d: f64) -> Option<(f64, f64)> {
+        match &mut self.media {
+            Some(m) => {
+                m.set_speed((m.speed + d * 0.05).clamp(0.5, 1.5));
+                Some((m.speed, 0.0))
+            }
+            None => self.with_player(|p| {
+                p.change_bpm(d);
+                (p.bpm_add, p.bpm())
+            }),
+        }
+    }
+
+    fn toggle_medley(&mut self, now: f64) {
+        self.medley = !self.medley;
+        let msg = if self.medley {
+            format!("{}: {} (♩ {:.0})", t("เมดเลย์"), t("เปิด"), self.prefs.medley_bpm)
+        } else {
+            format!("{}: {}", t("เมดเลย์"), t("ปิด"))
+        };
+        self.toast(now, msg);
+    }
+
+    /// Go to a part (0 to 1) of the playing song.
+    fn seek_to(&mut self, part: f32) {
+        match &mut self.media {
+            Some(m) => m.seek((m.end_tick() as f32 * part) as u32),
+            None => {
+                self.with_player(|p| p.seek((p.end_tick() as f32 * part) as u32));
             }
         }
     }
@@ -1067,8 +1117,13 @@ impl App {
         let tied = library::song_profile(&self.db, &path);
         let at = profiles.iter().skip(1).position(|p| p.name == tied).map_or(0, |i| i + 1);
         let to = (at as isize + d).rem_euclid(profiles.len() as isize) as usize;
-        let name = if to == 0 { String::new() } else { profiles[to].name.clone() }; // 0 = General: not tied
-        library::set_song_profile(&self.db, &path, &name);
+        self.tie_profile(&path, to, t_now);
+    }
+
+    /// Tie a song to mixer profile `to`; a song playing now switches to it.
+    fn tie_profile(&mut self, path: &str, to: usize, t_now: f64) {
+        let name = if to == 0 { String::new() } else { self.prefs.engine.profiles[to].name.clone() }; // 0 = General: not tied
+        library::set_song_profile(&self.db, path, &name);
         if self.prefs.synth_keep {
             self.toast(t_now, t("จำไว้แล้ว แต่ยังไม่มีผล เพราะซินธ์มิกเซอร์ (F10) › ตัวเลือก ตั้งให้ค้างโปรไฟล์ปัจจุบันไว้"));
         } else if self.now.as_ref().is_some_and(|n| n.song.path == path) {
@@ -1120,10 +1175,16 @@ impl App {
     /// Start the medley cut editor for the selected queue entry.
     fn edit_medley(&mut self) {
         let Some(s) = self.sel_queue().and_then(|i| self.queue.get(i)) else { return };
-        let Ok(l) = library::load(s) else { return };
+        let Some((a, b, bars)) = self.medley_cut(s) else { return };
+        self.overlay = Overlay::Medley(a, b, bars);
+    }
+
+    /// A MIDI song's medley cut: (start bar, end bar, total bars).
+    fn medley_cut(&self, s: &Song) -> Option<(u32, u32, u32)> {
+        let l = library::load(s).ok()?;
         let bars = l.midi.end_tick / l.midi.bar_ticks().max(1) + 1;
         let (a, b) = self.cut_of(s, &l);
-        self.overlay = Overlay::Medley(a.min(bars - 1), b.min(bars), bars);
+        Some((a.min(bars - 1), b.min(bars), bars))
     }
 
     /// Keyboard map (HandyKaraoke / eXtreme Karaoke style).
@@ -1226,15 +1287,7 @@ impl App {
             }
             (Key::Enter, _) if ctrl => self.toggle_solo(now),
             (Key::R, _) if ctrl => self.toggle_rhythm(now),
-            (Key::F4, _) => {
-                self.medley = !self.medley;
-                let msg = if self.medley {
-                    format!("{}: {} (♩ {:.0})", t("เมดเลย์"), t("เปิด"), self.prefs.medley_bpm)
-                } else {
-                    format!("{}: {}", t("เมดเลย์"), t("ปิด"))
-                };
-                self.toast(now, msg);
-            }
+            (Key::F4, _) => self.toggle_medley(now),
             (Key::Home, _) => self.restart(),
             (Key::F5, _) => {
                 if self.now.is_none() {
@@ -1263,17 +1316,7 @@ impl App {
             (Key::ArrowUp | Key::ArrowDown, _) if ctrl => self.ctrl_updown(if key == Key::ArrowUp { 1 } else { -1 }, now),
             (Key::ArrowLeft | Key::ArrowRight, Overlay::None) if ctrl => {
                 let d = if key == Key::ArrowRight { 1.0 } else { -1.0 };
-                let speed = match &mut self.media {
-                    Some(m) => {
-                        m.set_speed((m.speed + d * 0.05).clamp(0.5, 1.5));
-                        Some((m.speed, 0.0))
-                    }
-                    None => self.with_player(|p| {
-                        p.change_bpm(d);
-                        (p.bpm_add, p.bpm())
-                    }),
-                };
-                if let Some((s, bpm)) = speed {
+                if let Some((s, bpm)) = self.change_tempo(d) {
                     self.toast(now, self.tempo_label(s, bpm));
                 }
             }
@@ -1448,6 +1491,10 @@ impl App {
             self.toast(now, t("กำลังตรวจสอบอัปเดต…"));
             ui.close();
         }
+        if ui.button(t("สนับสนุนโปรเจกต์…")).clicked() {
+            self.donate = qr_texture(&ctx);
+            ui.close();
+        }
         if ui.button(t("เกี่ยวกับ…")).clicked() {
             self.about_open = true;
             ui.close();
@@ -1458,7 +1505,7 @@ impl App {
         }
     }
 
-    /// Modal dialogs: delete song, exit, about, update available.
+    /// Modal dialogs: delete song, exit, donate, about, update available.
     fn dialogs(&mut self, ctx: &egui::Context, now: f64) {
         if let Some((songs, files)) = &mut self.delete_confirm {
             let (mut go, mut cancel) = (false, false);
@@ -1507,6 +1554,25 @@ impl App {
                     }
                 });
             });
+        }
+        if let Some(qr) = &self.donate {
+            let r = egui::Modal::new(egui::Id::unique("donate")).show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.set_width(340.0);
+                    ui.heading(t("สนับสนุนโปรเจกต์"));
+                    ui.add_space(8.0);
+                    ui.add(egui::Image::new(qr).fit_to_exact_size(Vec2::splat(300.0)));
+                    ui.add_space(8.0);
+                    ui.label(t("สแกนด้วยแอปธนาคาร\nเลี้ยงกาแฟผู้พัฒนาผ่านพร้อมเพย์"));
+                    ui.label(t("ขอบคุณที่ช่วยให้ Ultra Karaoke พัฒนาต่อไปได้ ขอให้ร้องเพลงอย่างมีความสุข"));
+                    ui.add_space(8.0);
+                    ui.button(t("ปิดหน้าต่าง")).clicked()
+                })
+                .inner
+            });
+            if r.inner || r.should_close() {
+                self.donate = None;
+            }
         }
         if self.about_open {
             let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
@@ -2142,13 +2208,7 @@ impl App {
         let resp = ui.interact(bar_r.expand(8.0), ui.scope_id().with("seek"), egui::Sense::click_and_drag());
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
             let f = ((pos.x - bar_r.left()) / bar_r.width()).clamp(0.0, 1.0);
-            let target = (end as f32 * f) as u32;
-            match &mut self.media {
-                Some(m) => m.seek(target),
-                None => {
-                    self.with_player(|p| p.seek(target));
-                }
-            }
+            self.seek_to(f);
         }
     }
 
@@ -2427,7 +2487,8 @@ impl eframe::App for App {
         if let Some(n) = ctx.input_mut(|i| rhythms::take_fill_key(&mut i.events)) {
             self.play_fill(n, now);
         }
-        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some();
+        self.poll_remote(&ctx, now);
+        let modal = self.delete_confirm.is_some() || self.confirm_exit || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some();
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_exit = true;

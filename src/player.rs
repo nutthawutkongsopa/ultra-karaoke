@@ -676,6 +676,11 @@ impl Player {
         true
     }
 
+    /// `play_fill` would play something now.
+    pub fn can_fill(&self) -> bool {
+        self.playing && self.active_loop().is_some_and(|(l, _)| l.fills.iter().any(|f| !f.is_empty()))
+    }
+
     /// Where the drum loop is: the fill being played, and ticks into the loop.
     pub fn rhythm_at(&self) -> (Option<usize>, u32) {
         let fill = self.fill.filter(|f| (f.1..f.2).contains(&self.rhythm_pos)).map(|f| f.0);

@@ -6,7 +6,7 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 11] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "การค้นหา", "นำเข้า/ส่งออก", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 12] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "การค้นหา", "นำเข้า/ส่งออก", "รีโมต", "ปุ่มลัด"];
 
 const SHORTCUTS: [(&str, &str); 31] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
@@ -1200,6 +1200,7 @@ impl App {
                             6 => self.page_display(ui),
                             7 => self.page_playback(ui),
                             9 => self.page_backup(ui),
+                            10 => self.page_remote(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });

@@ -17,6 +17,22 @@ pub fn t(th: &'static str) -> &'static str {
 }
 
 const EN: &[(&str, &str)] = &[
+    ("รีโมต", "Remote"),
+    ("เปิดรีโมตไม่ได้", "Could not start the remote"),
+    ("รีโมตเชื่อมต่อแล้ว", "Remote connected"),
+    ("ปิดหน้าตั้งค่า (F12) ที่เครื่องก่อน", "Close Settings (F12) on the player first"),
+    ("คิวเปลี่ยนไปแล้ว ลองอีกครั้ง", "The queue has changed, try again"),
+    ("ตัดช่วงได้เฉพาะเพลง MIDI", "Only MIDI songs can be cut"),
+    ("ควบคุมจากมือถือ Android ได้", "Allow control from an Android phone"),
+    ("ค้นหาเพลง จัดคิว ปรับซินธ์มิกเซอร์ และเมดเลย์จากแอป Ultra Karaoke Remote มือถือต้องอยู่ Wi-Fi เดียวกับเครื่องนี้", "Search, queue, synth mixer and medley from the Ultra Karaoke Remote app. The phone must be on the same Wi-Fi as this computer"),
+    ("ข้อมูลไม่ได้เข้ารหัส ใช้กับเครือข่ายในบ้านหรือที่ไว้ใจได้เท่านั้น", "The connection is not encrypted: use it only on a network you trust, such as at home"),
+    ("กด บันทึก เพื่อเริ่มใช้", "Press Save to start it"),
+    ("เปลี่ยน PIN", "Change PIN"),
+    ("มือถือที่เคยเชื่อมต่อต้องใส่ PIN ใหม่", "Phones that were connected need the new PIN"),
+    ("ที่อยู่ของเครื่องนี้", "This computer's address"),
+    ("ใส่ในแอปเมื่อแอปหาเครื่องนี้ไม่เจอเอง", "Type it in the app when it does not find this computer"),
+    ("มือถือที่เชื่อมต่ออยู่", "Connected phones"),
+    ("ยังไม่มี", "None"),
     ("การค้นหา", "Search"),
     ("รูปแบบรหัส", "Code template"),
     ("ใส่รหัสให้ทุกเพลง", "Fill in every code"),
@@ -179,6 +195,8 @@ const EN: &[(&str, &str)] = &[
     ("เพลง", "songs"),
     ("เพลงในคลัง", "songs in library"),
     ("เพิ่มเข้าคิว", "Queued"),
+    ("เอาออกจากคิวแล้ว", "Removed from the queue"),
+    ("ใส่กลับในคิวแล้ว", "Put back in the queue"),
     ("เพิ่มโฟลเดอร์…", "Add folder…"),
     ("ฟอนต์", "Font"),
     ("โฟลเดอร์ (สไลด์)…", "Folder (slideshow)…"),
@@ -581,6 +599,10 @@ const EN: &[(&str, &str)] = &[
     ("เต็มหน้าจอ (ย่อ/ขยาย)", "Fullscreen (toggle)"),
     ("ตรวจสอบอัปเดต…", "Check for updates…"),
     ("กำลังตรวจสอบอัปเดต…", "Checking for updates…"),
+    ("สนับสนุนโปรเจกต์…", "Donate…"),
+    ("สนับสนุนโปรเจกต์", "Donate"),
+    ("สแกนด้วยแอปธนาคาร\nเลี้ยงกาแฟผู้พัฒนาผ่านพร้อมเพย์", "Scan with a Thai banking app to buy the developer a coffee via PromptPay"),
+    ("ขอบคุณที่ช่วยให้ Ultra Karaoke พัฒนาต่อไปได้ ขอให้ร้องเพลงอย่างมีความสุข", "Thank you for helping Ultra Karaoke keep going. Happy singing!"),
     ("เกี่ยวกับ…", "About…"),
     ("ออกจากโปรแกรม", "Quit"),
     ("ลบเพลงนี้ออกจากคลังหรือไม่", "Remove this song from the library?"),
@@ -678,7 +700,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/remote.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

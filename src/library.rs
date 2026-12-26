@@ -145,7 +145,7 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
 }
 
 /// Settings that only make sense on this machine's current state, never exported.
-const LOCAL_KEYS: [&str; 3] = ["last_update_check", "scanned_dirs", "settings_rev"];
+const LOCAL_KEYS: [&str; 4] = ["last_update_check", "remote_pin", "scanned_dirs", "settings_rev"];
 
 /// Settings + song→profile links as one JSON file (paths are kept as-is).
 pub fn export_settings(db: &Connection) -> rusqlite::Result<String> {

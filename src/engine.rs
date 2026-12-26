@@ -398,6 +398,13 @@ impl EngineCfg {
         if s.mute || (solo && !s.solo) { 0.0 } else { s.gain }
     }
 
+    /// Every strip back to 100%, not muted or soloed; bus routing stays.
+    pub fn reset_strips(&mut self) {
+        for g in &mut self.groups {
+            g.strip = InstStrip { bus: g.strip.bus, ..Default::default() };
+        }
+    }
+
     /// A group's sound (None = default SoundFont, song's program).
     pub fn patch(&self, group: Option<usize>) -> Option<&Patch> {
         self.groups.get(group?)?.patch.as_ref()

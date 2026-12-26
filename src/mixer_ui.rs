@@ -430,7 +430,7 @@ pub fn patch_label(cfg: &EngineCfg, g: usize) -> (String, bool) {
     cfg.patch(Some(g)).map_or_else(|| (t("ค่าเริ่มต้น").to_string(), false), |p| (p.name.clone(), true))
 }
 
-fn profile_name(cfg: &EngineCfg, i: usize) -> String {
+pub fn profile_name(cfg: &EngineCfg, i: usize) -> String {
     if i == 0 { t(DEFAULT_PROFILE).to_string() } else { cfg.profiles[i].name.clone() }
 }
 
@@ -470,9 +470,7 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 ui.radio_value(&mut win.keep, true, t("ค้างโปรไฟล์ปัจจุบันไว้"));
                 ui.separator();
                 if ui.button(t("ตั้งทุกเครื่องเป็น 100%")).clicked() {
-                    for g in &mut cfg.groups {
-                        g.strip = crate::engine::InstStrip { bus: g.strip.bus, ..Default::default() };
-                    }
+                    cfg.reset_strips();
                     ui.close();
                 }
             });
