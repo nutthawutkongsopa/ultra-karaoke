@@ -505,13 +505,14 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                     ui.close();
                 }
             });
-            // tie the playing song to a profile (songs not tied play with General)
+            // tie the playing song to a profile (songs not tied go by their genre)
             let (on, mut tied) = (song_profile.is_some(), song_profile.as_ref().map(|s| s.to_string()).unwrap_or_default());
-            let shown = if tied.is_empty() { profile_name(cfg, 0) } else { tied.clone() };
+            let shown = if tied.is_empty() { t("อัตโนมัติ").into() } else if tied == DEFAULT_PROFILE { profile_name(cfg, 0) } else { tied.clone() };
             ui.add_enabled_ui(on, |ui| {
                 egui::ComboBox::from_id_salt("song-profile").width(150.0).wrap_mode(egui::TextWrapMode::Truncate).selected_text(if on { shown } else { "-".into() }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut tied, String::new(), t("อัตโนมัติ")).on_hover_text(t("เลือกตามแนวเพลง ตั้งได้ที่ ตั้งค่า (F12) › การเล่น"));
                     for i in 0..cfg.profiles.len() {
-                        let name = if i == 0 { String::new() } else { cfg.profiles[i].name.clone() };
+                        let name = cfg.profiles[i].name.clone();
                         if ui.selectable_value(&mut tied, name, profile_name(cfg, i)).clicked() {
                             cfg.set_profile(i);
                         }

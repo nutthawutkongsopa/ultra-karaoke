@@ -6,12 +6,13 @@ use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
 
-pub(super) const TABS: [&str; 12] = ["คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "การค้นหา", "นำเข้า/ส่งออก", "รีโมต", "ปุ่มลัด"];
+pub(super) const TABS: [&str; 13] = ["ทั่วไป", "คลังเพลง", "ซาวด์ฟ้อนท์", "เสียงและอุปกรณ์", "ปลั๊กอิน VST", "โปรไฟล์มิกเซอร์", "เนื้อร้อง", "หน้าจอ", "การเล่น", "การค้นหา", "นำเข้า/ส่งออก", "รีโมต", "ปุ่มลัด"];
 
-const SHORTCUTS: [(&str, &str); 31] = [
+const SHORTCUTS: [(&str, &str); 32] = [
     ("พิมพ์อะไรก็ได้", "ค้นหาเพลง (รหัส / ชื่อเพลง / ศิลปิน)"),
     ("← →", "เปิดผลการค้นหาล่าสุด (หรือรายชื่อเพลงทั้งหมด) และเลื่อนผลค้นหา"),
     ("Tab", "เปลี่ยนโหมดค้นหา"),
+    ("Ctrl + ← → ตอนค้นหา", "เลือกแนวเพลงที่ค้นหา"),
     ("Shift + Tab", "สลับค้นหาในคลังเพลง / YouTube"),
     ("Enter", "เพิ่มเพลงเข้าคิว"),
     ("↑ ↓", "เปิดคิวเพลง"),
@@ -833,13 +834,44 @@ impl App {
     fn page_profiles(&mut self, ui: &mut egui::Ui) -> Option<EngineCfg> {
         let mut cfg = self.prefs.engine.clone();
         let before = cfg.clone();
-        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์แยกกัน สลับโปรไฟล์หรือกำหนดโปรไฟล์ให้เพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้กำหนดจะใช้โปรไฟล์ทั่วไป"));
+        theme::help(ui, t("แต่ละโปรไฟล์มีกลุ่มเครื่องดนตรี เสียง และค่ามิกเซอร์แยกกัน สลับโปรไฟล์หรือกำหนดโปรไฟล์ให้เพลงได้ที่ซินธ์มิกเซอร์ (F10) เพลงที่ไม่ได้กำหนดจะใช้โปรไฟล์ตามแนวเพลงที่ตั้งไว้ในแท็บ การเล่น หรือโปรไฟล์ทั่วไป"));
         if let Some((from, to)) = crate::mixer_ui::profiles_editor(ui, &mut cfg, &self.sf_path.clone()) {
             library::rename_song_profile(&self.db, &from, &to);
+            self.prefs.genre_profiles.retain(|_, p| *p != from || !to.is_empty());
+            self.prefs.genre_profiles.values_mut().filter(|p| **p == from).for_each(|p| *p = to.clone());
         }
         ui.separator();
         self.groups_editor(ui, &mut cfg);
         (cfg != before).then_some(cfg)
+    }
+
+    /// The profile that songs of each genre play with.
+    fn genre_profiles_ui(&mut self, ui: &mut egui::Ui) {
+        let cfg = &self.prefs.engine;
+        theme::help(ui, t("เพลงที่กำหนดโปรไฟล์ไว้เองจะใช้โปรไฟล์นั้นก่อนเสมอ แนวเพลงดูจากชื่อศิลปินและชื่อเพลง ถ้าไม่ตรงแก้ได้ที่ จัดการรายการเพลง"));
+        if self.prefs.synth_keep {
+            theme::help(ui, t("ยังไม่มีผล เพราะซินธ์มิกเซอร์ (F10) › ตัวเลือก ตั้งให้ค้างโปรไฟล์ปัจจุบันไว้"));
+        }
+        egui::Grid::new("genre-profiles").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
+            for (id, label) in crate::genre::GENRES {
+                row(ui, t(label), |ui| {
+                    let mut at = self.prefs.genre_profiles.get(id).and_then(|p| cfg.profiles.iter().position(|x| x.name == *p)).unwrap_or(0);
+                    let before = at;
+                    egui::ComboBox::from_id_salt(("genre-profile", id)).width(220.0).selected_text(crate::mixer_ui::profile_name(cfg, at)).show_ui(ui, |ui| {
+                        for i in 0..cfg.profiles.len() {
+                            ui.selectable_value(&mut at, i, crate::mixer_ui::profile_name(cfg, i));
+                        }
+                    });
+                    if at != before {
+                        if at == 0 {
+                            self.prefs.genre_profiles.remove(id);
+                        } else {
+                            self.prefs.genre_profiles.insert(id.into(), cfg.profiles[at].name.clone());
+                        }
+                    }
+                });
+            }
+        });
     }
 
     fn page_lyrics(&mut self, ui: &mut egui::Ui) {
@@ -925,6 +957,43 @@ impl App {
         }
     }
 
+    /// Settings › General: what is about the program itself, not the stage or the songs.
+    fn page_general(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, t("ภาษา"));
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.prefs.english, false, "ไทย");
+            ui.radio_value(&mut self.prefs.english, true, "English");
+        });
+
+        if !ANDROID {
+            theme::section(ui, t("หน้าต่าง"));
+            ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
+            ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
+            theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
+        }
+
+        theme::section(ui, t("อัปเดต"));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.prefs.update_on_start, t("ตรวจสอบรุ่นใหม่ทุกครั้งที่เปิดโปรแกรม"));
+            if ui.button(t("ตรวจสอบทันที")).clicked() {
+                self.update_silent = false;
+                self.check_updates();
+            }
+        });
+        theme::help(ui, format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION).as_str());
+        if ANDROID {
+            // on the desktop these are in the right-click menu
+            ui.horizontal(|ui| {
+                if ui.button(t("สนับสนุนโปรเจกต์")).clicked() {
+                    self.donate = qr_texture(ui.ctx());
+                }
+                if ui.button(t("เกี่ยวกับ…")).clicked() {
+                    self.about_open = true;
+                }
+            });
+        }
+    }
+
     fn page_display(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, t("ภาพพื้นหลัง"));
         ui.horizontal(|ui| {
@@ -960,13 +1029,10 @@ impl App {
             });
         }
 
-        theme::section(ui, if ANDROID { t("หน้าจอ") } else { t("หน้าต่าง") });
+        theme::section(ui, t("หน้าจอ"));
         if !ANDROID {
-            ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
             ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
             theme::help(ui, t("เปิดหน้าต่างเนื้อร้องเพิ่มอีกหนึ่งหน้าต่าง ลากไปยังจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อแสดงเต็มจอ"));
-            ui.checkbox(&mut self.prefs.synth_separate, t("ซินธ์มิกเซอร์เป็นหน้าต่างแยก"));
-            theme::help(ui, t("แสดงซินธ์มิกเซอร์ (F10) ในหน้าต่างแยก ซึ่งขยายหรือย้ายไปจออื่นได้ หากไม่เลือก ซินธ์มิกเซอร์จะแสดงภายในหน้าต่างหลัก"));
         }
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_welcome, t("แสดงข้อความบนหน้าจอรอเพลง"));
@@ -984,12 +1050,6 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.prefs.vu_hold, 0.0..=5.0).suffix(t(" วินาที")));
             });
         }
-
-        theme::section(ui, t("ภาษา"));
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut self.prefs.english, false, "ไทย");
-            ui.radio_value(&mut self.prefs.english, true, "English");
-        });
     }
 
     fn page_playback(&mut self, ui: &mut egui::Ui) {
@@ -1010,26 +1070,8 @@ impl App {
         });
         theme::help(ui, t("ในโหมดเมดเลย์ (F4) ทุกเพลงจะเล่นที่ความเร็วนี้ และเล่นต่อกันเฉพาะช่วงที่ตัดไว้"));
 
-        theme::section(ui, t("อัปเดต"));
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.prefs.update_on_start, t("ตรวจสอบรุ่นใหม่ทุกครั้งที่เปิดโปรแกรม"));
-            if ui.button(t("ตรวจสอบทันที")).clicked() {
-                self.update_silent = false;
-                self.check_updates();
-            }
-        });
-        theme::help(ui, format!("{} {}", t("รุ่นที่ใช้อยู่"), crate::update::VERSION).as_str());
-        if ANDROID {
-            // on the desktop these are in the right-click menu
-            ui.horizontal(|ui| {
-                if ui.button(t("สนับสนุนโปรเจกต์")).clicked() {
-                    self.donate = qr_texture(ui.ctx());
-                }
-                if ui.button(t("เกี่ยวกับ…")).clicked() {
-                    self.about_open = true;
-                }
-            });
-        }
+        theme::section(ui, t("เลือกโปรไฟล์อัตโนมัติตามแนวเพลง"));
+        self.genre_profiles_ui(ui);
     }
 
     fn page_backup(&mut self, ui: &mut egui::Ui) {
@@ -1257,9 +1299,9 @@ impl App {
                         }
                         // these scroll their table, so that its buttons stay in view
                         match self.settings_tab {
-                            1 => return self.page_soundfonts(ui),
-                            3 => return self.page_vst(ui),
-                            8 => {
+                            2 => return self.page_soundfonts(ui),
+                            4 => return self.page_vst(ui),
+                            9 => {
                                 // much above its table: in a small window the page scrolls too, to leave the table some rows
                                 let h = ui.available_height().max(620.0);
                                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1271,14 +1313,15 @@ impl App {
                             _ => {}
                         }
                         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.settings_tab {
-                            0 => self.page_library(ui),
-                            2 => sound = Some(self.page_sound(ui)),
-                            4 => groups = self.page_profiles(ui),
-                            5 => self.page_lyrics(ui),
-                            6 => self.page_display(ui),
-                            7 => self.page_playback(ui),
-                            9 => self.page_backup(ui),
-                            10 => self.page_remote(ui),
+                            0 => self.page_general(ui),
+                            1 => self.page_library(ui),
+                            3 => sound = Some(self.page_sound(ui)),
+                            5 => groups = self.page_profiles(ui),
+                            6 => self.page_lyrics(ui),
+                            7 => self.page_display(ui),
+                            8 => self.page_playback(ui),
+                            10 => self.page_backup(ui),
+                            11 => self.page_remote(ui),
                             _ => self.page_shortcuts(ui),
                         });
                     });

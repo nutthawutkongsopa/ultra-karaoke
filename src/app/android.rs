@@ -18,6 +18,8 @@ enum Do {
     Key(Key, Modifiers),
     /// In the library, or on YouTube.
     Search(bool),
+    /// The next genre to search in.
+    Genre,
     Manage,
     Rhythms,
     /// Steps of 10 %.
@@ -264,7 +266,7 @@ impl App {
             painter.layout_job(job)
         };
         let asked = if self.query.trim().is_empty() { t("เพลงทั้งหมด").to_string() } else { self.query.clone() };
-        let title = line(format!("{} [{}]  {asked}", t("ค้นหา"), t(self.mode.label())), 21.0, GOLD, count.left() - r.left() - 40.0);
+        let title = line(format!("{} [{}]  {asked}", t("ค้นหา"), self.search_label()), 21.0, GOLD, count.left() - r.left() - 40.0);
         painter.galley(Pos2::new(r.left() + 20.0, head - title.size().y / 2.0), title, GOLD);
         let hint = if phone { t("แตะที่เพลง: เพิ่มเข้าคิว   ·   แตะแถบด้านบน: ค้นหาใหม่") } else { t("ขึ้น/ลง: เลือกเพลง   ·   OK: เพิ่มเข้าคิว   ·   ย้อนกลับ: ปิด") };
         painter.text(Pos2::new(r.left() + 20.0, r.bottom() - 18.0), Align2::LEFT_CENTER, hint, FontId::proportional(14.0), Color32::from_gray(170));
@@ -559,6 +561,7 @@ impl App {
                 (format!("{} −", t("ย่อหน้าจอ")), Do::Zoom(-1.0), true),
                 (format!("{} +", t("ขยายหน้าจอ")), Do::Zoom(1.0), true),
                 (t("เปิดหน้าตั้งค่า").into(), Do::Key(Key::F12, none), false),
+                (format!("{}: {}", t("แนวเพลง"), if self.genre.is_empty() { t("ทั้งหมด") } else { t(crate::genre::label(self.genre)) }), Do::Genre, true),
                 (t("สนับสนุนโปรเจกต์").into(), Do::Donate, false),
                 (t("ออกจากโปรแกรม").into(), Do::Exit, false),
             ]);
@@ -604,6 +607,10 @@ impl App {
                     self.toggle_youtube(now);
                 }
                 self.ask_search();
+            }
+            Do::Genre => {
+                self.genre = crate::genre::step(self.genre, 1);
+                self.refresh_search();
             }
             Do::Manage => self.open_manage(),
             Do::Rhythms => self.rhythm_win = Some(Default::default()),

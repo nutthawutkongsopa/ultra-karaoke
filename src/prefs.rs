@@ -6,6 +6,7 @@ use crate::engine::EngineCfg;
 use crate::player::Locks;
 use crate::rhythm::{self, Rhythm};
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 
 /// A YouTube channel whose karaoke videos count as official.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -95,6 +96,8 @@ pub struct Prefs {
     pub synth_keep: bool,
     /// Keep the separate synth-mixer window above other windows.
     pub synth_on_top: bool,
+    /// Mixer profile (its name) for songs of a genre (`genre::GENRES`) that are not tied to one.
+    pub genre_profiles: BTreeMap<String, String>,
     /// Song types listed first in search results (`library::TYPES`), best first; empty = by code only.
     pub search_order: Vec<&'static str>,
     /// Search YouTube too. Off: no online search, songs already queued still play.
@@ -148,6 +151,7 @@ impl Default for Prefs {
             synth_separate: true,
             synth_keep: false,
             synth_on_top: false,
+            genre_profiles: BTreeMap::new(),
             search_order: Vec::new(),
             yt_enabled: true,
             yt_channels: default_channels(),
@@ -229,6 +233,7 @@ impl Prefs {
             synth_separate: flag("synth_separate", d.synth_separate),
             synth_keep: flag("synth_keep", d.synth_keep),
             synth_on_top: flag("synth_on_top", d.synth_on_top),
+            genre_profiles: serde_json::from_str(&g("genre_profiles")).unwrap_or_default(),
             search_order,
             yt_enabled: flag("yt_enabled", d.yt_enabled),
             yt_channels: serde_json::from_str(&g("yt_channels")).unwrap_or(d.yt_channels),
@@ -283,6 +288,7 @@ impl Prefs {
             ("synth_separate", b(self.synth_separate).to_string()),
             ("synth_keep", b(self.synth_keep).to_string()),
             ("synth_on_top", b(self.synth_on_top).to_string()),
+            ("genre_profiles", serde_json::to_string(&self.genre_profiles).unwrap_or_default()),
             ("search_order", self.search_order.join(",")),
             ("yt_enabled", b(self.yt_enabled).to_string()),
             ("yt_channels", serde_json::to_string(&self.yt_channels).unwrap_or_default()),
@@ -337,6 +343,7 @@ mod tests {
         p.synth_separate = false;
         p.synth_keep = true;
         p.synth_on_top = true;
+        p.genre_profiles.insert("isan".into(), "หมอลำ".into());
         p.search_order = vec!["MP3", "VIDEO"];
         p.yt_enabled = false;
         p.yt_channels.clear(); // an emptied list stays empty

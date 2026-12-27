@@ -22,6 +22,8 @@ pub(super) struct Manage {
     selected: HashSet<String>,
     /// The one ticked song being edited: its path, title, artist, key.
     edit: Option<(String, String, String, String)>,
+    /// Its genre as chosen by hand (`None` = by the app), and whether a new one is for all songs of the artist.
+    genre: (Option<String>, bool),
     cut: Option<Cut>,
     /// Android: the one song's details stand in for the list, which has no room beside them.
     details: bool,
@@ -446,6 +448,21 @@ impl AddReport {
 }
 
 impl App {
+    /// Keep the genre picked in the song's details, when it is a new one.
+    fn save_genre(&mut self, path: &str, artist: &str, (genre, all): (Option<String>, bool)) -> rusqlite::Result<()> {
+        let old = crate::genre::chosen(&self.db, path);
+        if let (true, Some(g)) = (all, &genre) {
+            crate::genre::choose_artist(&self.db, artist, g)?;
+            crate::genre::choose(&self.db, path, None)?; // it goes with its artist now
+        } else if genre != old {
+            crate::genre::choose(&self.db, path, genre.as_deref())?;
+        }
+        if all || (genre.is_none() && old.is_some()) {
+            self.start_genres();
+        }
+        Ok(())
+    }
+
     pub(super) fn open_manage(&mut self) {
         self.manage = Some(Manage { rows: library::search(&self.db, "", Mode::All, LIMIT), ..Default::default() });
     }
@@ -967,6 +984,7 @@ impl App {
                 match one {
                     Some(s) if m.edit.as_ref().is_none_or(|e| e.0 != s.path) => {
                         m.edit = Some((s.path.clone(), s.title.clone(), s.artist.clone(), s.key.clone()));
+                        m.genre = (crate::genre::chosen(&self.db, &s.path), false);
                         m.cut = if library::is_media(s) { None } else { Cut::open(&self.db, s) };
                     }
                     None => (m.edit, m.cut) = (None, None),
@@ -975,6 +993,7 @@ impl App {
                 if crate::app::ANDROID && !details {
                     // the details have a page of their own
                 } else if let Some((path, title, artist, key)) = &mut m.edit {
+                    let artist_name = &artist.clone();
                     let body = |ui: &mut egui::Ui| {
                         if details && ui.button(t("กลับไปรายการเพลง")).clicked() {
                             m.details = false;
@@ -986,6 +1005,21 @@ impl App {
                                 ui.add(theme::field(value).layouter(&mut layout).desired_width(w));
                             }
                             save = ui.add_enabled(self.tagging.is_none(), egui::Button::new(t("บันทึก"))).on_disabled_hover_text(t("กำลังบันทึกลงไฟล์เพลง")).clicked();
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(t("แนวเพลง"));
+                            let auto = format!("{} ({})", t("อัตโนมัติ"), t(crate::genre::label(&crate::genre::of_song(&self.db, path))));
+                            let (genre, all) = &mut m.genre;
+                            let shown = genre.as_deref().map_or(auto, |g| t(crate::genre::label(g)).into());
+                            egui::ComboBox::from_id_salt("song-genre").width(230.0).height(400.0).selected_text(shown).show_ui(ui, |ui| {
+                                ui.selectable_value(genre, None, t("อัตโนมัติ"));
+                                for id in crate::genre::GENRES.iter().map(|g| g.0).chain([""]) {
+                                    ui.selectable_value(genre, Some(id.into()), t(crate::genre::label(id)));
+                                }
+                            });
+                            let one = genre.is_some() && !crate::genre::key(artist_name).is_empty();
+                            ui.add_enabled(one, egui::Checkbox::new(all, t("ใช้กับทุกเพลงของศิลปินนี้")));
+                            *all &= one;
                         });
                         ui.add(egui::Label::new(RichText::new(path.as_str()).size(13.0).color(theme::MUTED)).truncate()).on_hover_text(path.as_str());
                         if let Some(c) = &mut m.cut {
@@ -1009,13 +1043,14 @@ impl App {
                 }
             });
 
-        let edit = m.edit.clone();
+        let (edit, genre) = (m.edit.clone(), m.genre.clone());
         if let Some(a) = act {
             self.cut_action(a, ctx.input(|i| i.time));
         }
         if save && let Some((path, title, artist, key)) = edit {
             let now = ctx.input(|i| i.time);
-            match library::edit_song(&self.db, &path, title.trim(), artist.trim(), key.trim()) {
+            let saved = library::edit_song(&self.db, &path, title.trim(), artist.trim(), key.trim()).and_then(|()| self.save_genre(&path, artist.trim(), genre));
+            match saved {
                 Ok(()) if library::media_kind(Path::new(&path)).is_some() => {
                     self.toast(now, t("กำลังบันทึกลงไฟล์เพลง"));
                     // in the background: the whole file is copied, and videos are big

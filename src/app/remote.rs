@@ -219,7 +219,7 @@ impl App {
                     }
                     _ => Mode::All,
                 };
-                let songs = library::search_ranked(&self.db, &q, mode, RESULTS, &self.prefs.search_order);
+                let songs = library::search_ranked(&self.db, &q, mode, RESULTS, &self.prefs.search_order, "");
                 self.remote_results(id, seq, songs, "");
             }
             "channel_add" if self.settings_saved.is_some() => self.remote_added(id, t(SETTINGS_OPEN), true),
@@ -278,7 +278,7 @@ impl App {
                             return None;
                         }
                         let path = self.queue[i].path.clone();
-                        self.tie_profile(&path, to, now);
+                        self.tie_profile(&path, Some(to), now);
                     }
                     _ => {
                         let Some((mut a, mut b, bars)) = self.medley_cut(&self.queue[i]) else {
@@ -350,7 +350,7 @@ impl App {
                 let path = self.now.as_ref().filter(|n| !library::is_media(&n.song))?.song.path.clone();
                 let mut cfg = self.prefs.engine.clone();
                 let i = place(m, cfg.profiles.len(), |i| crate::mixer_ui::profile_name(&cfg, i))?;
-                library::set_song_profile(&self.db, &path, if i == 0 { "" } else { &cfg.profiles[i].name });
+                library::set_song_profile(&self.db, &path, &cfg.profiles[i].name);
                 cfg.set_profile(i);
                 self.remote_mixed(Some(cfg), now);
             }
@@ -392,9 +392,9 @@ impl App {
         })
     }
 
-    /// The mixer profile a MIDI song is tied to (0 = the default one); MP3 and video have none.
+    /// The mixer profile a MIDI song plays with, tied to it or by its genre (0 = the default one); MP3 and video have none.
     fn tied_profile(&self, s: &Song) -> Option<usize> {
-        let name = (!library::is_media(s)).then(|| library::song_profile(&self.db, &s.path))?;
+        let name = (!library::is_media(s)).then(|| self.profile_for(&s.path))?;
         Some(self.prefs.engine.profiles.iter().skip(1).position(|p| p.name == name).map_or(0, |i| i + 1))
     }
 

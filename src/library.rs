@@ -1,6 +1,6 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
-use crate::{dbf, emk, media, ncn, player, zipfile};
+use crate::{dbf, emk, genre, media, ncn, player, zipfile};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -96,10 +96,13 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS song_edits (path TEXT PRIMARY KEY, title TEXT, artist TEXT, key TEXT);
          CREATE TABLE IF NOT EXISTS yt_cache (id TEXT PRIMARY KEY, title TEXT, channel TEXT, size INTEGER, used INTEGER);
          CREATE TABLE IF NOT EXISTS added_songs (path TEXT PRIMARY KEY, code TEXT);
+         CREATE TABLE IF NOT EXISTS song_genres (path TEXT PRIMARY KEY, genre TEXT);
+         CREATE TABLE IF NOT EXISTS artist_genres (artist TEXT PRIMARY KEY, genre TEXT);
          CREATE INDEX IF NOT EXISTS songs_code ON songs (code COLLATE NOCASE);",
     )?;
     // libraries made before songs could be in a zip; an error = the column is there
     let _ = db.execute("ALTER TABLE songs ADD COLUMN at TEXT NOT NULL DEFAULT ''", []);
+    let _ = db.execute("ALTER TABLE songs ADD COLUMN genre TEXT NOT NULL DEFAULT ''", []); // see `genre`
     Ok(db)
 }
 
@@ -150,7 +153,7 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
 }
 
 /// Settings that only make sense on this machine's current state, never exported.
-const LOCAL_KEYS: [&str; 4] = ["last_update_check", "remote_pin", "scanned_dirs", "settings_rev"];
+const LOCAL_KEYS: [&str; 5] = ["genre_rev", "last_update_check", "remote_pin", "scanned_dirs", "settings_rev"];
 
 /// The parts of a settings file that can be left out, as shown to the user.
 pub const PARTS: [&str; 10] = ["โปรไฟล์มิกเซอร์", "ซาวด์ฟ้อนท์", "เสียง อุปกรณ์ และปลั๊กอิน", "คลังเพลง", "เนื้อร้อง", "หน้าจอ", "จังหวะ", "การค้นหา", "โปรไฟล์และช่วงเมดเลย์ของแต่ละเพลง", "การเล่นและอื่นๆ"];
@@ -160,7 +163,7 @@ pub const ALL_PARTS: Parts = [true; PARTS.len()];
 /// The part a setting belongs to; `engine.x` is a field of the engine's JSON.
 fn part_of(key: &str) -> usize {
     match key {
-        "engine.profiles" | "engine.profile" | "engine.groups" | "engine.inst" | "engine.icons_seeded" | "engine.icons_set" => 0,
+        "engine.profiles" | "engine.profile" | "engine.groups" | "engine.inst" | "engine.icons_seeded" | "engine.icons_set" | "genre_profiles" => 0,
         "soundfont" | "engine.extra_soundfonts" => 1,
         "audio_device" | "midi_in" | "latency_ms" | "vst_plugins" => 2,
         "song_dirs" | "code_template" => 3,
@@ -280,12 +283,13 @@ pub const TYPES: [&str; 3] = ["VIDEO", "MP3", "MIDI"];
 
 /// `All`: code prefix or title/artist substring. Empty query browses everything (by code).
 pub fn search(db: &Connection, q: &str, mode: Mode, limit: usize) -> Vec<Song> {
-    search_ranked(db, q, mode, limit, &[])
+    search_ranked(db, q, mode, limit, &[], "")
 }
 
 /// `search` with these `TYPES` first, in this order; the others follow. Within a type: by code.
 /// Songs whose code was typed stay above the rest, the exact code on top.
-pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: &[&str]) -> Vec<Song> {
+/// `genre`: only songs of that one (`genre::GENRES`), "" = all.
+pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: &[&str], genre: &str) -> Vec<Song> {
     let q = q.trim();
     let like = format!("%{}%", q.replace(['%', '_'], ""));
     let prefix = format!("{}%", q.replace(['%', '_'], ""));
@@ -303,11 +307,11 @@ pub fn search_ranked(db: &Connection, q: &str, mode: Mode, limit: usize, order: 
     }).collect();
     let rank = if rank.is_empty() { rank } else { format!("CASE {rank}ELSE {} END, ", order.len()) };
     let sql = format!(
-        "SELECT kind, code, title, artist, key, path, at FROM songs WHERE {filter}
+        "SELECT kind, code, title, artist, key, path, at FROM songs WHERE ({filter}) AND (?5 = '' OR genre = ?5)
          ORDER BY code LIKE ?1 DESC, code = ?4 COLLATE NOCASE DESC, {rank}code, title LIMIT ?3"
     );
     let mut st = db.prepare_cached(&sql).unwrap();
-    st.query_map(params![prefix, like, limit as i64, q], |r| {
+    st.query_map(params![prefix, like, limit as i64, q, genre], |r| {
         Ok(Song {
             kind: r.get(0)?,
             code: r.get(1)?,
@@ -712,6 +716,7 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
     )?;
     // so do codes chosen when adding
     tx.execute("UPDATE songs SET code = a.code FROM added_songs a WHERE songs.path = a.path", [])?;
+    genre::assign(&tx)?;
     tx.commit()?;
     Ok(n)
 }
@@ -895,7 +900,7 @@ pub fn add_song(db: &Connection, song: &Song, place: &Place) -> Result<Option<So
     let fail = |e: rusqlite::Error| e.to_string();
     if moved {
         // a library song takes what was set for it along
-        for table in ["song_edits", "song_cuts", "song_profiles"] {
+        for table in ["song_edits", "song_cuts", "song_profiles", "song_genres"] {
             db.execute(&format!("UPDATE OR REPLACE {table} SET path = ?2 WHERE path = ?1"), [&song.path, &s.path]).map_err(fail)?;
         }
         for table in ["songs", "added_songs"] {
@@ -918,6 +923,7 @@ pub fn add_song(db: &Connection, song: &Song, place: &Place) -> Result<Option<So
         (s.title, s.artist, s.key) = e;
         edit_song(db, &s.path, &s.title, &s.artist, &s.key).map_err(fail)?;
     }
+    genre::assign_one(db, &s.path).map_err(fail)?;
     if moved {
         remove_originals(song).map_err(|e| format!("added, but the original could not be deleted: {e}"))?;
     }
@@ -928,7 +934,10 @@ pub fn add_song(db: &Connection, song: &Song, place: &Place) -> Result<Option<So
 pub fn edit_song(db: &Connection, path: &str, title: &str, artist: &str, key: &str) -> rusqlite::Result<()> {
     db.execute("INSERT OR REPLACE INTO song_edits (path, title, artist, key) VALUES (?, ?, ?, ?)", [path, title, artist, key])?;
     db.execute("UPDATE songs SET title = ?2, artist = ?3, key = ?4 WHERE path = ?1", [path, title, artist, key])?;
-    Ok(())
+    match genre::assign_one(db, path) {
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(()), // not in the library
+        r => r,
+    }
 }
 
 /// Remove a song from the library; with `files`, also delete it from disk (NCN: .mid/.lyr/.cur).
@@ -943,6 +952,7 @@ pub fn delete_song(db: &Connection, song: &Song, files: bool) -> Result<(), Stri
         return Ok(());
     }
     db.execute("DELETE FROM song_edits WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
+    db.execute("DELETE FROM song_genres WHERE path = ?", [&song.path]).map_err(|e| e.to_string())?;
     set_song_cut(db, &song.path, None).map_err(|e| e.to_string())?;
     let p = Path::new(&song.path);
     let mut paths = vec![p.to_path_buf()];
@@ -1360,12 +1370,15 @@ mod tests {
         for (kind, code) in [("NCN", "10"), ("MP3", "101"), ("EMK", "102"), ("VIDEO", "103"), ("MP3", "9")] {
             db.execute("INSERT INTO songs (kind, code, title, artist, key, path) VALUES (?1, ?2, 'ฝน', '', '', ?2)", [kind, code]).unwrap();
         }
-        let codes = |q: &str, order: &[&str]| search_ranked(&db, q, Mode::All, 10, order).into_iter().map(|s| s.code).collect::<Vec<_>>();
+        let codes = |q: &str, order: &[&str]| search_ranked(&db, q, Mode::All, 10, order, "").into_iter().map(|s| s.code).collect::<Vec<_>>();
         assert_eq!(codes("ฝน", &[]), ["10", "101", "102", "103", "9"]);
         assert_eq!(codes("ฝน", &["VIDEO", "MP3", "MIDI"]), ["103", "101", "9", "10", "102"]);
         assert_eq!(codes("ฝน", &["MP3"]), ["101", "9", "10", "102", "103"]); // the rest by code
         assert_eq!(codes("", &["MIDI"]), ["10", "102", "101", "103", "9"]);
         assert_eq!(codes("10", &["VIDEO"]), ["10", "103", "101", "102"]); // the exact code stays on top
+        db.execute("UPDATE songs SET genre = 'rock' WHERE code IN ('10', '9')", []).unwrap();
+        let rock = |q: &str| search_ranked(&db, q, Mode::All, 10, &[], "rock").into_iter().map(|s| s.code).collect::<Vec<_>>();
+        assert_eq!((rock("ฝน"), rock("10")), (vec!["10".to_string(), "9".into()], vec!["10".to_string()]));
     }
 
     #[test]

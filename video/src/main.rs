@@ -14,6 +14,8 @@ mod emk;
 mod engine;
 #[path = "../../src/fx.rs"]
 mod fx;
+#[path = "../../src/genre.rs"]
+mod genre;
 #[path = "../../src/gm.rs"]
 mod gm;
 #[path = "../../src/icons.rs"]

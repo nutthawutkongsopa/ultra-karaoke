@@ -120,6 +120,8 @@ pub struct App {
     prefs: Prefs,
     query: String,
     mode: Mode,
+    /// Only songs of this genre are searched (`genre::GENRES`, "" = all).
+    genre: &'static str,
     results: Vec<Song>,
     /// A YouTube search on its way; its songs become `results`.
     yt_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Song>, String>>>,
@@ -182,6 +184,8 @@ pub struct App {
     tex: HashMap<String, Tex>,
     bg: Bg,
     scan: Option<Scan>,
+    genres_checked: bool,
+    genre_job: Option<std::thread::JoinHandle<Result<(), String>>>,
     adding: Option<manage::Adding>,
     /// A title and artist being written into the song's file.
     tagging: Option<std::thread::JoinHandle<Result<(), String>>>,
@@ -528,6 +532,7 @@ impl App {
             prefs,
             query: String::new(),
             mode: Mode::All,
+            genre: "",
             results: Vec::new(),
             yt_rx: None,
             yt_note: String::new(),
@@ -573,6 +578,8 @@ impl App {
             tex: HashMap::new(),
             bg: Bg::default(),
             scan: None,
+            genres_checked: false,
+            genre_job: None,
             adding: None,
             tagging: None,
             add_report: None,
@@ -583,7 +590,7 @@ impl App {
             synth_open: false,
             mixer_tab: 0,
             fx_tab: 0,
-            settings_tab: 0,
+            settings_tab: 1, // the library: the first thing to set up
             search_cache: false,
             settings_rev: String::new(),
             settings_rev_checked: 0.0,
@@ -771,6 +778,15 @@ impl App {
         Ok((l.midi, Now { song, lines: l.lines, vocal_ch: l.vocal_ch, start: cut.map_or(0, |c| c.0) }, cut))
     }
 
+    /// The mixer profile a song plays with: the one it is tied to, else the one for its genre ("" = the default one).
+    fn profile_for(&self, path: &str) -> String {
+        let tied = library::song_profile(&self.db, path);
+        if !tied.is_empty() || self.prefs.genre_profiles.is_empty() {
+            return tied;
+        }
+        self.prefs.genre_profiles.get(&crate::genre::of_song(&self.db, path)).cloned().unwrap_or_default()
+    }
+
     /// Switch to the song's own mixer profile, else the default one; synth_keep and a medley leave the current one.
     fn use_profile(&mut self, profile: &str) {
         let want = self.prefs.engine.profiles.iter().position(|p| p.name == profile).unwrap_or(0);
@@ -853,7 +869,7 @@ impl App {
             let title = song.title.clone();
             match self.prepare(song) {
                 Ok((midi, now, cut)) => {
-                    self.use_profile(&library::song_profile(&self.db, &now.song.path)); // before load, so it seeks with it
+                    self.use_profile(&self.profile_for(&now.song.path)); // before load, so it seeks with it
                     let mute = self.vocal_off.then_some(now.vocal_ch);
                     self.with_player(|p| {
                         p.melody_ch = now.vocal_ch;
@@ -1053,12 +1069,27 @@ impl App {
         self.scan = Some(Scan { progress, job });
     }
 
+    /// Work out the songs' genres again in the background; `poll` lists the results anew.
+    fn start_genres(&mut self) {
+        let path = self.db_path.clone();
+        self.genre_job = Some(std::thread::spawn(move || {
+            let db = library::open(&path).map_err(|e| e.to_string())?;
+            crate::genre::assign(&db).map_err(|e| e.to_string())
+        }));
+    }
+
     fn research(&mut self) {
         self.yt_rx = None; // a search still running is for the old text
         self.yt_note.clear();
-        self.results = library::search_ranked(&self.db, &self.query, self.mode, 500, &self.prefs.search_order);
+        self.results = library::search_ranked(&self.db, &self.query, self.mode, 500, &self.prefs.search_order, self.genre);
         self.sel = 0;
         self.pre_key = 0;
+    }
+
+    /// What is searched, for the head of the results: the mode and the genre.
+    fn search_label(&self) -> String {
+        let mode = t(self.mode.label());
+        if self.genre.is_empty() || self.mode == Mode::YouTube { mode.into() } else { format!("{mode} · {}", t(crate::genre::label(self.genre))) }
     }
 
     /// The search settings changed: list again, and leave YouTube when it was turned off.
@@ -1231,7 +1262,7 @@ impl App {
         if self.pl_sel < h { self.history.get(self.history.len() - h + self.pl_sel) } else { self.sel_queue().map(|i| &self.queue[i]) }
     }
 
-    /// Tie the song under the playlist cursor to the previous / next mixer profile.
+    /// Tie the song under the playlist cursor to the previous / next mixer profile; before the first: not tied, by genre.
     fn change_song_profile(&mut self, d: isize, t_now: f64) {
         let Some(path) = self.sel_song().filter(|s| !library::is_media(s)).map(|s| s.path.clone()) else { return };
         let profiles = &self.prefs.engine.profiles;
@@ -1239,19 +1270,19 @@ impl App {
             return self.toast(t_now, t("ยังไม่มีโปรไฟล์อื่น เพิ่มได้ที่ ตั้งค่า (F12) › โปรไฟล์มิกเซอร์"));
         }
         let tied = library::song_profile(&self.db, &path);
-        let at = profiles.iter().skip(1).position(|p| p.name == tied).map_or(0, |i| i + 1);
-        let to = (at as isize + d).rem_euclid(profiles.len() as isize) as usize;
-        self.tie_profile(&path, to, t_now);
+        let at = profiles.iter().position(|p| p.name == tied).map_or(0, |i| i + 1);
+        let to = (at as isize + d).rem_euclid(profiles.len() as isize + 1) as usize;
+        self.tie_profile(&path, to.checked_sub(1), t_now);
     }
 
-    /// Tie a song to mixer profile `to`; a song playing now switches to it.
-    fn tie_profile(&mut self, path: &str, to: usize, t_now: f64) {
-        let name = if to == 0 { String::new() } else { self.prefs.engine.profiles[to].name.clone() }; // 0 = General: not tied
+    /// Tie a song to mixer profile `to` (`None` = to none); a song playing now switches to it.
+    fn tie_profile(&mut self, path: &str, to: Option<usize>, t_now: f64) {
+        let name = to.map_or(String::new(), |i| self.prefs.engine.profiles[i].name.clone());
         library::set_song_profile(&self.db, path, &name);
         if self.prefs.synth_keep {
             self.toast(t_now, t("จำไว้แล้ว แต่ยังไม่มีผล เพราะซินธ์มิกเซอร์ (F10) › ตัวเลือก ตั้งให้ค้างโปรไฟล์ปัจจุบันไว้"));
         } else if self.now.as_ref().is_some_and(|n| n.song.path == path) {
-            self.use_profile(&name);
+            self.use_profile(&self.profile_for(path));
         }
     }
 
@@ -1461,6 +1492,10 @@ impl App {
                 self.overlay_until = now + self.overlay_secs();
             }
             // search
+            (Key::ArrowLeft | Key::ArrowRight, Overlay::Search) if ctrl && self.mode != Mode::YouTube => {
+                self.genre = crate::genre::step(self.genre, if key == Key::ArrowRight { 1 } else { -1 });
+                self.research();
+            }
             (Key::ArrowRight, Overlay::Search) => {
                 self.sel = (self.sel + 1).min(self.results.len().saturating_sub(1));
                 self.pre_key = 0;
@@ -1912,7 +1947,7 @@ impl App {
         }
         if std::mem::take(&mut self.vst.manage) {
             self.show_settings = true;
-            self.settings_tab = 3;
+            self.settings_tab = 4;
         }
         if let Some((id, title)) = self.vst.open.take() {
             match self.editors.iter().find(|e| e.id == id) {
@@ -2385,7 +2420,7 @@ impl App {
                 let r = Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, rect.top() + 70.0), Vec2::new(w, 200.0));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
-                let mut job = egui::text::LayoutJob::simple_singleline(format!("{} [{}]  {}_", t("ค้นหา"), t(self.mode.label()), self.query), FontId::proportional(24.0), GOLD);
+                let mut job = egui::text::LayoutJob::simple_singleline(format!("{} [{}]  {}_", t("ค้นหา"), self.search_label(), self.query), FontId::proportional(24.0), GOLD);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(w - 150.0); // a pasted link is long
                 painter.galley(p, painter.layout_job(job), GOLD);
                 painter.text(r.right_top() + Vec2::new(-24.0, 22.0), Align2::RIGHT_TOP,
@@ -2417,8 +2452,8 @@ impl App {
                 painter.text(r.left_bottom() + Vec2::new(24.0, -14.0), Align2::LEFT_BOTTOM,
                     if self.mode == Mode::YouTube && self.results.is_empty() { t("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
                     else if self.mode == Mode::YouTube { t("←/→ เลือก   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
-                    else if !self.prefs.yt_enabled { t("←/→ เลือก   Tab โหมดค้นหา   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }
-                    else { t("←/→ เลือก   Tab โหมดค้นหา   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
+                    else if !self.prefs.yt_enabled { t("←/→ เลือก   Tab โหมดค้นหา   Ctrl+←/→ แนวเพลง   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }
+                    else { t("←/→ เลือก   Tab โหมดค้นหา   Ctrl+←/→ แนวเพลง   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
             }
             Overlay::Playlist | Overlay::Medley(..) => {
                 let row = crate::theme::row_h(34.0);
@@ -2443,9 +2478,13 @@ impl App {
                     if let (true, Some((a, b))) = (self.medley, s.cut) {
                         right = format!("{} {}-{}   {right}", t("ห้อง"), a + 1, b);
                     }
-                    let profile = library::song_profile(&self.db, &s.path);
-                    if !profile.is_empty() && !library::is_media(s) {
-                        right = format!("[{profile}]   {right}");
+                    if !library::is_media(s) {
+                        let auto = library::song_profile(&self.db, &s.path).is_empty();
+                        let profile = self.profile_for(&s.path);
+                        if !profile.is_empty() {
+                            let profile = if profile == crate::engine::DEFAULT_PROFILE { t(crate::engine::DEFAULT_PROFILE) } else { &profile };
+                            right = format!("[{profile}{}]   {right}", if auto { format!(" · {}", t("อัตโนมัติ")) } else { String::new() });
+                        }
                     }
                     let right = painter.text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, right, FontId::proportional(16.0), GOLD);
                     let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(18.0), if played { Color32::from_gray(140) } else { Color32::WHITE });
@@ -2653,6 +2692,17 @@ impl eframe::App for App {
         self.poll_tagging(now);
         self.poll_youtube(now);
         self.poll_cache(now);
+        // a library made or last filled in by an older version has no genres, or old ones
+        if self.genre_job.is_none() && self.scan.is_none() && !std::mem::replace(&mut self.genres_checked, true) && library::get_setting(&self.db, "genre_rev") != crate::genre::revision() {
+            self.start_genres();
+        }
+        if let Some(job) = self.genre_job.take_if(|j| j.is_finished()) {
+            if let Ok(Err(e)) = job.join() {
+                self.toast(now, format!("{}: {e}", t("จัดแนวเพลงไม่สำเร็จ")));
+            } else if !self.genre.is_empty() {
+                self.refresh_search();
+            }
+        }
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
             let msg = match s.job.join() {
@@ -2836,6 +2886,10 @@ impl eframe::App for App {
                 && let (Some(n), Some(sp)) = (&self.now, song)
             {
                 library::set_song_profile(&self.db, &n.song.path, &sp);
+                if sp.is_empty() && !win.keep {
+                    let name = self.profile_for(&n.song.path);
+                    cfg.set_profile(cfg.profiles.iter().position(|p| p.name == name).unwrap_or(0));
+                }
             }
             if (win.separate, win.on_top, win.keep) != (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) {
                 (self.prefs.synth_separate, self.prefs.synth_on_top, self.prefs.synth_keep) = (win.separate, win.on_top, win.keep);

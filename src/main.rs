@@ -8,6 +8,7 @@ mod emk;
 mod engine;
 mod fx;
 mod fx_ui;
+mod genre;
 mod gm;
 mod library;
 mod mixer_ui;
