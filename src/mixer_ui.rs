@@ -481,12 +481,6 @@ pub struct SynthWin {
 /// Mixer: switch profile (options menu on the right), tie the playing song to one.
 fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&mut String>, win: &mut SynthWin, vst: &mut VstUi) {
     ui.horizontal(|ui| {
-        ui.label(t("โปรไฟล์"));
-        for i in 0..cfg.profiles.len() {
-            if ui.selectable_label(cfg.profile == i, profile_name(cfg, i)).clicked() {
-                cfg.set_profile(i);
-            }
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             vst.undo_button(ui, cfg);
             ui.menu_button(t("ตัวเลือก"), |ui| {
@@ -523,6 +517,18 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                 *sp = tied;
             }
             ui.label(t("โปรไฟล์ของเพลงนี้"));
+            // what is left of the row; more profiles than fit scroll
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(t("โปรไฟล์"));
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    for i in 0..cfg.profiles.len() {
+                        let r = ui.selectable_label(cfg.profile == i, profile_name(cfg, i));
+                        if r.clicked() {
+                            cfg.set_profile(i);
+                        }
+                    }
+                });
+            });
         });
     });
 }

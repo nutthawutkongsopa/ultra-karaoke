@@ -32,6 +32,11 @@ fn song_json(s: &Song) -> Value {
     json!({"code": code, "title": s.title, "artist": s.artist, "kind": s.kind, "key": s.key, "transpose": s.transpose, "cut": s.cut})
 }
 
+/// What a search can be narrowed to.
+fn remote_genres() -> Value {
+    json!({"t": "genres", "ids": crate::genre::GENRES.map(|g| g.0), "names": crate::genre::GENRES.map(|g| t(g.1))})
+}
+
 /// The place in a list of `len` that a command means: `i`, if the name there is still the one the phone saw (`of`).
 fn place(m: &Value, len: usize, name: impl Fn(usize) -> String) -> Option<usize> {
     let i = usize::try_from(m["i"].as_u64()?).ok().filter(|&i| i < len)?;
@@ -163,7 +168,7 @@ impl App {
         self.remote_mixed(mixed, now);
         if !self.remote.clients.is_empty() && (busy || now >= self.remote.next) {
             self.remote.next = now + 0.25;
-            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels())] {
+            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels()), ("genres", remote_genres())] {
                 let text = v.to_string();
                 for c in &mut self.remote.clients {
                     c.update(kind, &text);
@@ -214,12 +219,19 @@ impl App {
                     }
                     "youtube" => {
                         let (channels, verified) = (self.prefs.yt_channels.clone(), self.prefs.yt_verified);
-                        self.remote.server.as_ref()?.later(move || Event::Found(id, seq, crate::youtube::find(&q, &channels, verified)));
+                        // "in": only this channel
+                        let one = m["in"].as_str().filter(|_| !crate::youtube::is_link(&q)).map(|name| channels.iter().find(|c| c.name == name).cloned());
+                        let songs = move || match one {
+                            None => crate::youtube::find(&q, &channels, verified),
+                            Some(None) => Err(t("ช่องนี้ไม่อยู่ในรายการแล้ว").into()),
+                            Some(Some(c)) => crate::youtube::search_in(&q, &c).and_then(|s| if s.is_empty() { Err(t("ไม่พบคาราโอเกะเพลงนี้ในช่องนี้").into()) } else { Ok(s) }),
+                        };
+                        self.remote.server.as_ref()?.later(move || Event::Found(id, seq, songs()));
                         return None;
                     }
                     _ => Mode::All,
                 };
-                let songs = library::search_ranked(&self.db, &q, mode, RESULTS, &self.prefs.search_order, "");
+                let songs = library::search_ranked(&self.db, &q, mode, RESULTS, &self.prefs.search_order, m["genre"].as_str().unwrap_or_default());
                 self.remote_results(id, seq, songs, "");
             }
             "channel_add" if self.settings_saved.is_some() => self.remote_added(id, t(SETTINGS_OPEN), true),
@@ -430,7 +442,8 @@ impl App {
     }
 
     fn remote_channels(&self) -> Value {
-        json!({"t": "channels", "names": self.prefs.yt_channels.iter().map(|c| &c.name).collect::<Vec<_>>()})
+        // "pick": a search can be for one of them
+        json!({"t": "channels", "pick": true, "names": self.prefs.yt_channels.iter().map(|c| &c.name).collect::<Vec<_>>()})
     }
 
     /// Settings › Remote.

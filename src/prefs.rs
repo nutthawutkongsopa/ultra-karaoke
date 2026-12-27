@@ -15,6 +15,9 @@ pub struct Channel {
     pub name: String,
 }
 
+/// Thai Music Copyright, whose videos a search of all YouTube often leaves out.
+pub const TMC: &str = "UCtsBu3xKUht4PVQFDHgQ5Sg";
+
 /// Labels, broadcasters and licensed karaoke publishers whose videos often don't say "official",
 /// or which have no verified mark (as of 2026-12).
 pub fn default_channels() -> Vec<Channel> {
@@ -34,6 +37,7 @@ pub fn default_channels() -> Vec<Channel> {
         ("UCwTRjvjVge51X-ILJ4i22ew", "Sing King"),
         ("UCbqcG1rdt9LMwOJN4PyGTKg", "KaraFun Karaoke"),
         ("UCrk8mp-ugqtAbjif6JARjlw", "Zoom Karaoke Official"),
+        (TMC, "TMC บริษัท ลิขสิทธิ์เพลงไทย จำกัด"),
     ]
     .map(|(id, name)| Channel { id: id.into(), name: name.into() })
     .into()
@@ -184,6 +188,8 @@ impl Prefs {
             "0" => false,
             _ => def,
         };
+        // Android has one window; settings from a computer may ask for more
+        let windows = !cfg!(target_os = "android");
         let col = |k: &str, def: [u8; 3]| unhex(&g(k)).unwrap_or(def);
         let patch = |k: &str| g(k).parse::<u8>().ok().filter(|&p| p < 128);
         let mut search_order = Vec::new();
@@ -221,7 +227,7 @@ impl Prefs {
             vu_hold: num("vu_hold", d.vu_hold).clamp(0.0, 10.0),
             engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
             audio_device: g("audio_device"),
-            second_screen: flag("second_screen", d.second_screen),
+            second_screen: windows && flag("second_screen", d.second_screen),
             show_clock: flag("show_clock", d.show_clock),
             show_welcome: flag("show_welcome", d.show_welcome),
             show_info: flag("show_info", d.show_info),
@@ -230,7 +236,7 @@ impl Prefs {
             latency_ms: num("latency_ms", 0.0).clamp(0.0, 500.0) as u32,
             keep_played: flag("keep_played", d.keep_played),
             update_on_start: flag("update_on_start", d.update_on_start),
-            synth_separate: flag("synth_separate", d.synth_separate),
+            synth_separate: windows && flag("synth_separate", d.synth_separate),
             synth_keep: flag("synth_keep", d.synth_keep),
             synth_on_top: flag("synth_on_top", d.synth_on_top),
             genre_profiles: serde_json::from_str(&g("genre_profiles")).unwrap_or_default(),

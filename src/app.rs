@@ -125,6 +125,8 @@ pub struct App {
     results: Vec<Song>,
     /// A YouTube search on its way; its songs become `results`.
     yt_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Song>, String>>>,
+    /// Search only this channel, picked from the list that `@` brings up.
+    yt_in: Option<crate::prefs::Channel>,
     /// How the last YouTube search ended when it gave no songs.
     yt_note: String,
     /// Settings › YouTube channels: the link typed, its lookup on the way, and how the last one ended (text, failed).
@@ -537,6 +539,7 @@ impl App {
             genre: "",
             results: Vec::new(),
             yt_rx: None,
+            yt_in: None,
             yt_note: String::new(),
             yt_link: String::new(),
             export_parts: library::ALL_PARTS,
@@ -1088,7 +1091,18 @@ impl App {
     fn research(&mut self) {
         self.yt_rx = None; // a search still running is for the old text
         self.yt_note.clear();
-        self.results = library::search_ranked(&self.db, &self.query, self.mode, 500, &self.prefs.search_order, self.genre);
+        if self.prefs.yt_enabled && let Some(name) = self.query.strip_prefix('@') {
+            self.mode = Mode::YouTube;
+            self.results = crate::youtube::pick_channel(name, &self.prefs.yt_channels);
+            if self.results.is_empty() {
+                self.yt_note = t("ไม่มีช่องชื่อนี้ในรายการ เพิ่มช่องได้ที่ F12 › การค้นหา").into();
+            }
+        } else {
+            self.results = library::search_ranked(&self.db, &self.query, self.mode, 500, &self.prefs.search_order, self.genre);
+        }
+        if self.mode != Mode::YouTube {
+            self.yt_in = None;
+        }
         self.sel = 0;
         self.pre_key = 0;
     }
@@ -1096,7 +1110,22 @@ impl App {
     /// What is searched, for the head of the results: the mode and the genre.
     fn search_label(&self) -> String {
         let mode = t(self.mode.label());
+        if let Some(c) = self.yt_in.as_ref().filter(|_| !self.query.starts_with('@')) {
+            return format!("{mode} · {}", c.name);
+        }
         if self.genre.is_empty() || self.mode == Mode::YouTube { mode.into() } else { format!("{mode} · {}", t(crate::genre::label(self.genre))) }
+    }
+
+    /// A channel's `@name` means nothing in the library, and would lead back to the channels.
+    fn drop_channel_text(&mut self) {
+        if self.query.starts_with('@') {
+            self.query.clear();
+        }
+    }
+
+    /// The rows found are channels, one of which is to be searched.
+    fn picking_channel(&self) -> bool {
+        self.results.first().is_some_and(|s| s.kind == crate::youtube::CHANNEL)
     }
 
     /// The search settings changed: list again, and leave YouTube when it was turned off.
@@ -1113,11 +1142,18 @@ impl App {
     fn search_youtube(&mut self) {
         self.mode = Mode::YouTube;
         self.research();
+        if self.query.starts_with('@') {
+            return; // the channels to pick from are listed
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let query = self.query.trim().to_string();
+        let one = self.yt_in.clone().filter(|_| !crate::youtube::is_link(&query));
         let (channels, verified) = (self.prefs.yt_channels.clone(), self.prefs.yt_verified);
         std::thread::spawn(move || {
-            let _ = tx.send(crate::youtube::find(&query, &channels, verified));
+            let _ = tx.send(match one {
+                Some(c) => crate::youtube::search_in(&query, &c),
+                None => crate::youtube::find(&query, &channels, verified),
+            });
         });
         self.yt_rx = Some(rx);
     }
@@ -1158,6 +1194,7 @@ impl App {
         }
         if self.mode == Mode::YouTube {
             self.mode = Mode::All;
+            self.drop_channel_text();
             self.research();
         } else if self.query.trim().is_empty() {
             self.mode = Mode::YouTube;
@@ -1173,6 +1210,7 @@ impl App {
         let Ok(r) = rx.try_recv() else { return };
         self.yt_rx = None;
         match r {
+            Ok(songs) if songs.is_empty() && self.yt_in.is_some() => self.yt_note = t("ไม่พบคาราโอเกะเพลงนี้ในช่องนี้ ลบคำค้นให้หมดแล้วกด Backspace เพื่อค้นทุกช่อง").into(),
             Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่องที่ F12 › การค้นหา").into(),
             Ok(songs) => self.results = songs,
             Err(e) => self.yt_note = e,
@@ -1520,6 +1558,7 @@ impl App {
             (Key::Delete, Overlay::None | Overlay::Search) => self.change_key(-1, now),
             (Key::Tab, _) if m.shift => self.toggle_youtube(now),
             (Key::Tab, Overlay::Search) => {
+                self.drop_channel_text();
                 self.mode = self.mode.next();
                 if self.mode == Mode::YouTube && !self.prefs.yt_enabled {
                     self.mode = Mode::All;
@@ -1527,13 +1566,23 @@ impl App {
                 self.research();
             }
             (Key::Backspace, Overlay::Search) => {
-                self.query.pop();
+                if self.query.pop().is_none() {
+                    self.yt_in = None;
+                }
                 self.research();
             }
             (Key::Enter, Overlay::Search) if self.results.is_empty() && !self.query.trim().is_empty() => {
                 if self.yt_rx.is_none() && self.prefs.yt_enabled {
                     self.search_youtube();
                 }
+            }
+            (Key::Enter, Overlay::Search) if self.picking_channel() => {
+                let id = &self.results[self.sel].path;
+                self.yt_in = self.prefs.yt_channels.iter().find(|c| c.id == *id).cloned();
+                self.query.clear();
+                self.research();
+                #[cfg(target_os = "android")]
+                self.ask_search();
             }
             (Key::Enter, Overlay::Search) => {
                 if let Some(mut s) = self.results.get(self.sel).cloned() {
@@ -1543,6 +1592,8 @@ impl App {
                 }
                 self.overlay = Overlay::None;
             }
+            (Key::ArrowUp, Overlay::Search) if self.picking_channel() => self.sel = self.sel.saturating_sub(1),
+            (Key::ArrowDown, Overlay::Search) if self.picking_channel() => self.sel = (self.sel + 1).min(self.results.len() - 1),
             // playlist
             (Key::ArrowUp | Key::ArrowDown, Overlay::None | Overlay::Search) => {
                 self.overlay = Overlay::Playlist;
@@ -2424,7 +2475,9 @@ impl App {
             Overlay::Search => {
                 let w = (rect.width() * 0.7).min(900.0);
                 // top of the stage: the lyrics run along the bottom
-                let r = Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, rect.top() + 70.0), Vec2::new(w, 200.0));
+                let picking = self.picking_channel();
+                let rows = if picking { self.results.len().min(8) } else { 0 };
+                let r = Rect::from_min_size(Pos2::new(rect.center().x - w / 2.0, rect.top() + 70.0), Vec2::new(w, if picking { 104.0 + 32.0 * rows as f32 } else { 200.0 }));
                 painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 let p = r.left_top() + Vec2::new(24.0, 18.0);
                 let mut job = egui::text::LayoutJob::simple_singleline(format!("{} [{}]  {}_", t("ค้นหา"), self.search_label(), self.query), FontId::proportional(24.0), GOLD);
@@ -2437,7 +2490,17 @@ impl App {
                         n => format!("{} / {n}", self.sel + 1),
                     },
                     FontId::proportional(18.0), Color32::from_gray(180));
-                if let Some(s) = self.results.get(self.sel) {
+                if picking {
+                    let first = (self.sel + 1).saturating_sub(rows);
+                    for (n, s) in self.results.iter().enumerate().skip(first).take(rows) {
+                        let row = Rect::from_min_size(p + Vec2::new(-12.0, 40.0 + 32.0 * (n - first) as f32), Vec2::new(w - 24.0, 32.0));
+                        if n == self.sel {
+                            painter.rect_filled(row, 6.0, ACCENT.gamma_multiply(0.35));
+                        }
+                        let name = painter.with_clip_rect(row.shrink2(Vec2::new(8.0, 0.0)));
+                        name.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, &s.title, FontId::proportional(21.0), Color32::WHITE);
+                    }
+                } else if let Some(s) = self.results.get(self.sel) {
                     let mut job = egui::text::LayoutJob::simple_singleline(named(s), FontId::proportional(34.0), Color32::WHITE);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(w - 48.0);
                     painter.galley(p + Vec2::new(0.0, 46.0), painter.layout_job(job), Color32::WHITE);
@@ -2447,7 +2510,8 @@ impl App {
                 } else if self.mode == Mode::YouTube || (self.prefs.yt_enabled && !self.query.trim().is_empty()) {
                     let note = match self.yt_note.as_str() {
                         _ if self.yt_rx.is_some() => t("กำลังค้นใน YouTube…"),
-                        "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter หรือวางลิงก์คลิป (Ctrl+V)"),
+                        "" if self.query.trim().is_empty() && self.yt_in.is_some() => t("พิมพ์ชื่อเพลง แล้วกด Enter เพื่อค้นในช่องนี้   กด Backspace เพื่อค้นทุกช่อง"),
+                        "" if self.query.trim().is_empty() => t("พิมพ์ชื่อเพลงหรือศิลปิน แล้วกด Enter หรือพิมพ์ @ เพื่อเลือกช่อง หรือวางลิงก์คลิป (Ctrl+V)"),
                         "" => t("กด Enter เพื่อค้นคาราโอเกะ official ใน YouTube"),
                         e => e,
                     };
@@ -2457,7 +2521,8 @@ impl App {
                     }
                 }
                 painter.text(r.left_bottom() + Vec2::new(24.0, -14.0), Align2::LEFT_BOTTOM,
-                    if self.mode == Mode::YouTube && self.results.is_empty() { t("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
+                    if picking { t("↑/↓ เลือกช่อง   Enter ค้นในช่องนี้   Esc ปิด") }
+                    else if self.mode == Mode::YouTube && self.results.is_empty() { t("Enter ค้นหา   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
                     else if self.mode == Mode::YouTube { t("←/→ เลือก   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Shift+Tab กลับไปคลังเพลง   Esc ปิด") }
                     else if !self.prefs.yt_enabled { t("←/→ เลือก   Tab โหมดค้นหา   Ctrl+←/→ แนวเพลง   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }
                     else { t("←/→ เลือก   Tab โหมดค้นหา   Ctrl+←/→ แนวเพลง   Shift+Tab YouTube   Ins/Del คีย์   Enter เพิ่มเข้าคิว   Esc ปิด") }, FontId::proportional(15.0), Color32::from_gray(150));
@@ -2624,7 +2689,7 @@ fn default_cut(lines: &[Line], midi: &crate::player::Midi) -> (u32, u32) {
 
 /// Code and title; a YouTube video has no code.
 fn named(s: &Song) -> String {
-    if s.kind == "YOUTUBE" { s.title.clone() } else { format!("{}  {}", s.code, s.title) }
+    if s.kind == "YOUTUBE" || s.kind == crate::youtube::CHANNEL { s.title.clone() } else { format!("{}  {}", s.code, s.title) }
 }
 
 /// Artist and key; of a YouTube video the channel, and the key only once it is changed.

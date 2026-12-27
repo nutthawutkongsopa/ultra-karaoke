@@ -108,7 +108,8 @@ fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
     let mut c = command();
     c.args(["--flat-playlist", "--no-playlist", "--no-warnings", "--socket-timeout", "10", "-J"]);
     if !target.starts_with("ytsearch") {
-        c.args(["--playlist-items", "1"]); // a channel: its name is enough, not every video
+        // a channel: its name is enough, not every video
+        c.args(["--playlist-items", if target.contains(IN_CHANNEL) { "1:30" } else { "1" }]);
     }
     c.args(["--", target]);
     let out = c.output().map_err(not_started)?;
@@ -125,20 +126,59 @@ fn ytdlp(target: &str, failed: &str) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("yt-dlp: {e}"))
 }
 
+/// Between a channel's address and the words to find in it.
+const IN_CHANNEL: &str = "/search?query=";
+
+/// Karaoke videos of one channel for `query`, best match first (blocking).
+pub fn search_in(query: &str, channel: &Channel) -> Result<Vec<Song>, String> {
+    let ask = if cfg!(target_os = "android") {
+        format!("ytsearch30:คาราโอเกะ {query} {}", channel.name) // NewPipe cannot search inside a channel
+    } else {
+        let words: String = query.bytes().map(|b| format!("%{b:02X}")).collect();
+        format!("https://www.youtube.com/channel/{}{IN_CHANNEL}{words}", channel.id)
+    };
+    Ok(merge(&[ytdlp(&ask, t("ค้นใน YouTube ไม่สำเร็จ"))?], std::slice::from_ref(channel), false))
+}
+
+/// The channels whose names have `text` in them, to pick one from: a row each in the list of songs found.
+pub fn pick_channel(text: &str, channels: &[Channel]) -> Vec<Song> {
+    let text = text.trim().to_lowercase();
+    let row = |c: &Channel| Song { kind: CHANNEL.into(), title: c.name.clone(), path: c.id.clone(), ..Default::default() };
+    channels.iter().filter(|c| c.name.to_lowercase().contains(&text)).map(row).collect()
+}
+
+/// The kind of a row that is a channel, not a song.
+pub const CHANNEL: &str = "CHANNEL";
+
+/// What to ask YouTube for `query`. Titles mostly start with "คาราโอเกะ"; extra words push some of those out
+/// but bring in others, so ask both ways. An answer is 30 videos, often none of them from a small channel
+/// the user added, or from TMC: with its name those come first.
+// shortcut: the first 6 such channels, each question runs a yt-dlp; ask in turns if someone needs more
+fn questions(query: &str, channels: &[Channel]) -> Vec<String> {
+    let known = crate::prefs::default_channels();
+    let added = channels.iter().filter(|c| c.id == crate::prefs::TMC || known.iter().all(|k| k.id != c.id)).take(6);
+    let words = ["", " official karaoke"].map(String::from).into_iter().chain(added.map(|c| format!(" {}", c.name)));
+    words.map(|w| format!("ytsearch30:คาราโอเกะ {query}{w}")).collect()
+}
+
 /// Official karaoke videos for `query`, best match first (blocking; run it off the UI thread).
 /// Official = from `channels`, or with `verified` also from verified channels that say so.
 pub fn search(query: &str, channels: &[Channel], verified: bool) -> Result<Vec<Song>, String> {
-    // Titles mostly start with "คาราโอเกะ"; extra words push some of those out but bring in others, so ask both ways.
-    let ask = |words: String| ytdlp(&format!("ytsearch30:{words}"), t("ค้นใน YouTube ไม่สำเร็จ"));
-    let (plain, more) = std::thread::scope(|s| {
-        let more = s.spawn(|| ask(format!("คาราโอเกะ {query} official karaoke")));
-        (ask(format!("คาราโอเกะ {query}")), more.join().unwrap())
+    let asks = questions(query, channels);
+    let answers: Vec<_> = std::thread::scope(|s| {
+        let jobs: Vec<_> = asks.iter().map(|a| s.spawn(|| ytdlp(a, t("ค้นใน YouTube ไม่สำเร็จ")))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap()).collect()
     });
-    let found = match (plain, more) {
-        (Err(e), Err(_)) => return Err(e),
-        (a, b) => [a, b].into_iter().flatten().collect::<Vec<_>>(),
-    };
-    Ok(merge(&found, channels, verified))
+    if answers.iter().all(Result::is_err) {
+        return Err(answers.into_iter().find_map(Result::err).unwrap());
+    }
+    let found: Vec<_> = answers.into_iter().flatten().collect();
+    let mut songs = merge(&found, channels, verified);
+    // the matches from an added channel come last, though one may be the very song
+    let plain = |s: &str| s.to_lowercase().split_whitespace().collect::<String>();
+    let words = plain(query);
+    songs.sort_by_key(|s| !plain(&s.title).contains(&words));
+    Ok(songs)
 }
 
 /// The official videos of several searches, each once.
@@ -238,6 +278,42 @@ mod tests {
         let v = |ids: &[&str]| json!({"entries": ids.iter().map(|id| json!({"id": id, "title": "คาราโอเกะ", "channel_id": list[0].id, "duration": 300.0})).collect::<Vec<_>>()});
         let got = merge(&[v(&["a", "b"]), v(&["b", "c"])], &list, false);
         assert_eq!(got.iter().map(|s| &s.path[s.path.len() - 1..]).collect::<String>(), "abc");
+    }
+
+    #[test]
+    fn added_channels() {
+        let mut list = default_channels();
+        let tmc = list.pop().unwrap();
+        assert_eq!(questions("x", &list), ["ytsearch30:คาราโอเกะ x", "ytsearch30:คาราโอเกะ x official karaoke"]);
+        assert_eq!(questions("x", std::slice::from_ref(&tmc))[2..], [format!("ytsearch30:คาราโอเกะ x {}", tmc.name)]);
+        list.insert(0, Channel { id: "UCmine".into(), name: "mine".into() });
+        assert_eq!(questions("x", &list)[2..], ["ytsearch30:คาราโอเกะ x mine"]);
+    }
+
+    #[test]
+    fn channels_to_pick() {
+        let list = default_channels();
+        assert_eq!(pick_channel("", &list).len(), list.len());
+        let got = pick_channel(" gmm", &list);
+        assert_eq!((got.len(), got[0].kind.as_str(), &got[0].path), (1, CHANNEL, &list[0].id));
+    }
+
+    /// `cargo test in_added -- --ignored --nocapture` (needs the network and yt-dlp).
+    #[test]
+    #[ignore]
+    fn in_added() {
+        let list = default_channels();
+        let tmc = list.iter().find(|c| c.id == crate::prefs::TMC).unwrap();
+        for q in ["หันมาแหน่นา", "ความลับ", "นกเขาอ้ายขันบ่อ"] {
+            let t0 = std::time::Instant::now();
+            let found = search(q, &list, true).unwrap();
+            println!("{q}: {} in {:?}, first: {} [{}]", found.len(), t0.elapsed(), found[0].title, found[0].artist);
+            assert!(found.iter().take(8).any(|s| s.title.contains(q) && s.title.contains("TMC")), "{q}");
+            let t0 = std::time::Instant::now();
+            let one = search_in(q, tmc).unwrap();
+            println!("  in the channel: {} in {:?}, first: {}", one.len(), t0.elapsed(), one[0].title);
+            assert!(one[0].title.contains(q));
+        }
     }
 
     #[test]

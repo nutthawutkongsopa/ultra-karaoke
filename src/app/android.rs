@@ -136,15 +136,34 @@ fn move_focus(ctx: &egui::Context, key: Key, events: &mut Vec<Event>) {
         let ahead = if forward { a.center() - along.center() } else { along.center() - a.center() };
         let gap = if forward { a.min - along.max } else { along.min - a.max };
         let aside = (c.min - across.max).max(across.min - c.max).max(0.0);
-        (w.id != cur.id && ahead > 1.0 && gap > -0.5 * along.span().min(a.span())).then_some(gap.max(0.0) + 3.0 * aside)
+        let shown = !upright || w.interact_rect.width() > 0.0; // up and down stay among the columns in view
+        (w.id != cur.id && shown && ahead > 1.0 && gap > -0.5 * along.span().min(a.span())).then_some(gap.max(0.0) + 3.0 * aside + if !upright && aside > 0.0 { 200.0 } else { 0.0 }) // sideways: from fader to fader
     };
     let next = widgets.iter().filter_map(|w| Some((score(w)?, w))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|n| n.1);
     if let Some(w) = next {
         ctx.memory_mut(|m| m.request_focus(w.id));
         ctx.data_mut(|d| d.insert_temp(last, (w.layer_id, w.rect.center())));
     }
-    // out of view: turn the wheel, over a widget that is in view, until the next one is where that is
+    let mut wheel = |at: Pos2, by: Vec2| {
+        // presses in the same frame all count from where things were drawn last: the latest one holds
+        events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
+        events.push(Event::PointerMoved(at));
+        // `Start` makes it scroll at once: smoothed, the pointer is gone before it gets there
+        events.extend([(egui::TouchPhase::Start, Vec2::ZERO), (egui::TouchPhase::Move, by)].map(|(phase, delta)| {
+            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }
+        }));
+    };
     let in_view = |w: &egui::WidgetRect| w.interact_rect.height() >= w.rect.height() - 1.0;
+    // cut off at a side: turn the wheel just inside the edge that cuts it, until it is clear of it
+    if let Some(w) = next.filter(|w| (!upright || in_view(w)) && w.interact_rect.width() < w.rect.width() - 1.0) {
+        let (seen, y) = (w.interact_rect, w.rect.center().y);
+        if seen.right() < w.rect.right() {
+            wheel(Pos2::new(seen.right() - 4.0, y), Vec2::new(seen.right() - w.rect.right() - 40.0, 0.0));
+        } else {
+            wheel(Pos2::new(seen.left() + 4.0, y), Vec2::new(seen.left() - w.rect.left() + 40.0, 0.0));
+        }
+    }
+    // out of view: turn the wheel, over a widget that is in view, until the next one is where that is
     if upright && next.is_none_or(|w| !in_view(w)) {
         let to = next.unwrap_or(cur).rect;
         let beside = |w: &&egui::WidgetRect| in_view(w) && w.rect.x_range().intersects(to.x_range());
@@ -152,14 +171,16 @@ fn move_focus(ctx: &egui::Context, key: Key, events: &mut Vec<Event>) {
         let near = widgets.iter().filter(beside).min_by(|a, b| far(a).total_cmp(&far(b)));
         let Some(seen) = Some(cur).filter(|w| in_view(w)).or(near) else { return };
         let by = next.map_or(if forward { -120.0 } else { 120.0 }, |w| seen.rect.center().y - w.rect.center().y);
-        // presses in the same frame all count from where things were drawn last: the latest one holds
-        events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
-        events.push(Event::PointerMoved(seen.interact_rect.center()));
-        // `Start` makes it scroll at once: smoothed, the pointer is gone before it gets there
-        events.extend([(egui::TouchPhase::Start, 0.0), (egui::TouchPhase::Move, by)].map(|(phase, y)| {
-            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, y), phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }
-        }));
+        wheel(seen.interact_rect.center(), Vec2::new(0.0, by));
     }
+}
+
+/// OK was pressed on a line that opens a submenu of `opener`'s menu, instead of one that picks something.
+fn submenu_opened(ctx: &egui::Context, opener: Option<egui::Id>) -> bool {
+    use egui::containers::menu::{MenuState, SubMenu};
+    let sub = ctx.memory(|m| m.focused()).map(SubMenu::id_from_widget_id);
+    let below = |id: &egui::Id| MenuState::from_id(ctx, *id, |m| m.open_item);
+    sub.is_some() && std::iter::successors(opener.map(|id| id.with("popup")), below).skip(1).any(|id| Some(id) == sub)
 }
 
 /// The focused slider, if the focus is on one.
@@ -200,8 +221,6 @@ pub(super) fn stage_list(ui: &mut egui::Ui, id: &str, area: Rect, row: f32, n: u
 
 impl App {
     pub(super) fn android_start(&mut self) {
-        self.prefs.synth_separate = false;
-        self.prefs.second_screen = false;
         rfd::activity("setEnglish", &[if self.prefs.english { "1" } else { "0" }]);
     }
 
@@ -252,10 +271,11 @@ impl App {
         self.tv.panel = Some(r);
         let painter = ui.painter_at(rect);
         painter.rect(r, CornerRadius::same(14), PANEL, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+        let picking = self.picking_channel();
         let count = match self.results.len() {
             0 if self.mode == Mode::YouTube => String::new(),
             0 => t("ไม่พบเพลง").into(),
-            n if phone => format!("{} {}", settings::thousands(n), t("เพลง")),
+            n if phone => format!("{} {}", settings::thousands(n), if picking { t("ช่อง") } else { t("เพลง") }),
             n => format!("{} / {}", settings::thousands(self.sel + 1), settings::thousands(n)),
         };
         let head = r.top() + 28.0;
@@ -268,7 +288,7 @@ impl App {
         let asked = if self.query.trim().is_empty() { t("เพลงทั้งหมด").to_string() } else { self.query.clone() };
         let title = line(format!("{} [{}]  {asked}", t("ค้นหา"), self.search_label()), 21.0, GOLD, count.left() - r.left() - 40.0);
         painter.galley(Pos2::new(r.left() + 20.0, head - title.size().y / 2.0), title, GOLD);
-        let hint = if phone { t("แตะที่เพลง: เพิ่มเข้าคิว   ·   แตะแถบด้านบน: ค้นหาใหม่") } else { t("ขึ้น/ลง: เลือกเพลง   ·   OK: เพิ่มเข้าคิว   ·   ย้อนกลับ: ปิด") };
+        let hint = if picking { t("เลือกช่องที่จะค้นหา") } else if phone { t("แตะที่เพลง: เพิ่มเข้าคิว   ·   แตะแถบด้านบน: ค้นหาใหม่") } else { t("ขึ้น/ลง: เลือกเพลง   ·   OK: เพิ่มเข้าคิว   ·   ย้อนกลับ: ปิด") };
         painter.text(Pos2::new(r.left() + 20.0, r.bottom() - 18.0), Align2::LEFT_CENTER, hint, FontId::proportional(14.0), Color32::from_gray(170));
         let area = Rect::from_min_max(Pos2::new(r.left() + 10.0, r.top() + 54.0), Pos2::new(r.right() - 10.0, r.bottom() - 36.0));
         if self.results.is_empty() {
@@ -290,7 +310,7 @@ impl App {
         }
         let tapped = stage_list(ui, "results", area, row, self.results.len(), self.sel, |p, i, rr| {
             let s = &self.results[i];
-            let kind = if s.kind == "YOUTUBE" { String::new() } else { s.kind.clone() };
+            let kind = if picking || s.kind == "YOUTUBE" { String::new() } else { s.kind.clone() };
             let kind = p.text(rr.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER, kind, FontId::proportional(14.0), Color32::from_gray(190));
             let width = kind.left() - rr.left() - 28.0;
             let (title, by) = (line(named(s), 20.0, Color32::WHITE, width), line([s.artist.clone(), if s.key.is_empty() { String::new() } else { format!("{} {}", t("คีย์"), s.key) }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("   ·   "), 15.0, Color32::from_gray(200), width));
@@ -324,7 +344,7 @@ impl App {
         }
     }
 
-    fn ask_search(&mut self) {
+    pub(super) fn ask_search(&mut self) {
         let old = if self.overlay == Overlay::Search { self.query.clone() } else { String::new() };
         self.ask(true, old);
     }
@@ -339,7 +359,7 @@ impl App {
         let Ok(Some(text)) = job.join() else { return };
         if search {
             self.overlay = Overlay::None;
-            let online = self.mode == Mode::YouTube && !text.trim().is_empty();
+            let online = self.mode == Mode::YouTube && !text.trim().is_empty() && !text.trim().starts_with('@');
             self.tv.later.push(Event::Paste(text));
             self.tv.later.extend(online.then(|| press(Key::Enter, Modifiers::NONE))); // the library is searched as one types
         } else {
@@ -454,7 +474,7 @@ impl App {
 
     /// End of the frame: a focused text field opens Android's text box when it is tapped or OK is pressed.
     pub(super) fn android_text(&mut self, ctx: &egui::Context) {
-        if std::mem::take(&mut self.tv.closing) {
+        if std::mem::take(&mut self.tv.closing) && !submenu_opened(ctx, self.tv.opener) {
             egui::Popup::close_all(ctx);
             if let Some(id) = self.tv.opener.take() {
                 ctx.memory_mut(|m| m.request_focus(id));
