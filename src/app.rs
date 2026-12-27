@@ -917,7 +917,7 @@ impl App {
         match &self.media {
             Some(m) => m.set_playing(on),
             None => {
-                self.with_player(|p| p.playing = on);
+                self.with_player(|p| p.set_playing(on));
             }
         }
     }

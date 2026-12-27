@@ -65,7 +65,7 @@ pub(super) fn playing(p: &Arc<Mutex<Player>>) {
 /// The screen went to another app: stop singing behind it.
 pub fn pause_all() {
     if let Some(p) = PLAYER.lock().unwrap().upgrade() {
-        p.lock().unwrap().playing = false;
+        p.lock().unwrap().set_playing(false);
     }
     Media::pause_any();
 }

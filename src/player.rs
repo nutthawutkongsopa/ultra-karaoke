@@ -570,6 +570,33 @@ impl Player {
         self.playing = true;
     }
 
+    /// Pause or go on. Pausing releases the held notes, which would otherwise sound until the song goes on.
+    pub fn set_playing(&mut self, on: bool) {
+        if on == self.playing {
+            return;
+        }
+        self.playing = on;
+        for ch in 0..16 {
+            // the sustain pedal holds released notes, so it is up while paused
+            let pedal = self.cc[ch as usize][64];
+            if on {
+                if pedal != UNSET {
+                    self.send(ch, 0xB0, 64, pedal);
+                }
+            } else {
+                self.send(ch, 0xB0, 64, 0);
+                self.cc[ch as usize][64] = pedal;
+                for s in &mut self.slots {
+                    s.notes_off(ch, false);
+                }
+            }
+        }
+        if !on {
+            self.route = [[NO_SLOT; 128]; 16];
+            self.all_notes_off_hw();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.midi = None;
         self.next = None;
@@ -1276,6 +1303,30 @@ mod tests {
         assert!(energy(None) > 1.0);
         assert_eq!(energy(Some(0)), 0.0);
         assert!(energy(Some(8)) > 1.0);
+    }
+
+    /// Pausing releases held notes even with the pedal down; the pedal is back when the song goes on.
+    #[test]
+    fn pause_releases_notes() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let mut p = Player::new(vec![Arc::new(SoundFont::new(&mut f).unwrap())], 44100, EngineCfg::default()).unwrap();
+        // an organ note held for 8 bars, and another at bar 5
+        p.load(parse_midi(&smf_of(&[&[0, 0xC0, 16], &[0, 0xB0, 64, 127], &[0, 0x90, 60, 100], &[0x8C, 0x00, 0x90, 64, 100], &[0x8C, 0x00, 0x80, 60, 0]])).unwrap());
+        let mut half = vec![0f32; 44100];
+        let mut loudest = |p: &mut Player| {
+            p.fill(&mut half, 2);
+            half.iter().fold(0f32, |m, s| m.max(s.abs()))
+        };
+        assert!(loudest(&mut p) > 0.01);
+        p.set_playing(false);
+        let at = p.tick();
+        (0..4).for_each(|_| _ = loudest(&mut p)); // release and reverb tail
+        assert!(loudest(&mut p) < 1e-3, "a held note sounds while paused");
+        assert_eq!(p.tick(), at);
+        p.sent.clear();
+        p.set_playing(true);
+        assert_eq!(p.sent, [[0, 0xB0, 64, 127]]);
+        assert!((0..20).any(|_| loudest(&mut p) > 0.01), "no sound after going on");
     }
 
     /// Single-track SMF with `events` as raw track bytes, 96 ticks per quarter.
