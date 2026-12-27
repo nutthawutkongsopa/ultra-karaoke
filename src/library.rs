@@ -164,7 +164,7 @@ fn part_of(key: &str) -> usize {
         "soundfont" | "engine.extra_soundfonts" => 1,
         "audio_device" | "midi_in" | "latency_ms" | "vst_plugins" => 2,
         "song_dirs" | "code_template" => 3,
-        "bg_path" | "bg_secs" | "on_top" | "second_screen" | "info_secs" | "vu_hold" | "lang_en" | "synth_separate" | "synth_on_top" => 5,
+        "bg_path" | "bg_secs" | "on_top" | "second_screen" | "info_secs" | "vu_hold" | "lang_en" | "synth_separate" | "synth_on_top" | "ui_scale" => 5,
         "search_order" => 7,
         "song_profiles" | "song_cuts" => 8,
         _ if key.starts_with("engine.") || key.starts_with("lock_") => 2,

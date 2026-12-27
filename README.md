@@ -190,7 +190,7 @@ cargo run --release -- song.emk a.kar    # เปิดเล่นไฟล์�
 
 - **Windows**: `cargo build --release` (ใช้ toolchain MSVC) หรือโหลด artifact จาก GitHub Actions
 - **Release**: push tag `vX.Y.Z` แล้ว CI จะแนบ `ultra-karaoke-linux-x86_64.tar.gz` และ `ultra-karaoke-windows-x86_64.zip` (ตัวเล่น + Utils + Video + icon + ไฟล์เมนู) ไว้ใน GitHub Releases ซึ่ง script ติดตั้งและเมนู "ตรวจสอบอัปเดต" ใช้
-- **Linux**: ต้องมี `libasound2-dev` และฟอนต์ภาษาไทย (เช่น `fonts-thai-tlwg` หรือ `fonts-noto-core`)
+- **Linux**: ต้องมี `libasound2-dev`
 
 ## รูปแบบไฟล์ EMK
 
@@ -267,6 +267,6 @@ icon โปรแกรม (`packaging/linux/ultra-karaoke.svg` และ `.ico`
 
 รูปเครื่องดนตรีฝังอยู่ในตัวโปรแกรม: `assets/icons/gen/` (200 รูป: เครื่องดนตรีทั่วไป 118 รูป และเครื่องดนตรีไทย 82 รูป `th_*`) สร้างให้โปรเจกต์นี้ด้วย ChatGPT แล้วตัดเป็นรูปละชิ้นพื้นโปร่งใส ส่วน `assets/icons/*.png` (20 รูป) มาจาก [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT, ดู `assets/icons/LICENSE-fluentui-emoji`)
 
-ฟอนต์ของเมนูและหน้าจอ (ไม่รวมเนื้อร้อง ซึ่งเลือกได้ในตั้งค่า) คือ [Noto Sans Thai](https://github.com/notofonts/thai) สัญญาอนุญาต [SIL OFL 1.1](assets/fonts/OFL.txt)
+ฟอนต์ของเมนู หน้าจอ และเนื้อร้อง (ค่าเริ่มต้น เปลี่ยนได้ในตั้งค่า) คือ [Noto Sans Thai](https://github.com/notofonts/thai) สัญญาอนุญาต [SIL OFL 1.1](assets/fonts/OFL.txt)
 
 release ของ Windows แนบโปรแกรมของผู้อื่นมาด้วย ซึ่งใช้สัญญาอนุญาตของตัวเอง: [FFmpeg](https://ffmpeg.org) (GPL v3, build ของ [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) ดู `ffmpeg-LICENSE.txt` และที่อยู่ source ใน `ffmpeg-README.txt`), [libmpv](https://github.com/mpv-player/mpv) (GPL, build และ source ของ [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)), [Vulkan Loader](https://github.com/KhronosGroup/Vulkan-Loader) (Apache 2.0 ดู `vulkan-LICENSE.txt`) และ [yt-dlp](https://github.com/yt-dlp/yt-dlp) (ไฟล์ `.exe` รวมส่วนที่เป็น GPL v3 ดู [รายละเอียด](https://github.com/yt-dlp/yt-dlp#licensing))

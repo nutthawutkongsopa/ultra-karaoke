@@ -873,9 +873,9 @@ impl App {
         }
         egui::Grid::new("lyrics").num_columns(2).spacing([20.0, 10.0]).show(ui, |ui| {
             row(ui, t("ฟอนต์"), |ui| {
-                let shown = if self.prefs.style.family.is_empty() { t("ค่าเริ่มต้นของระบบ").to_string() } else { self.prefs.style.family.clone() };
+                let shown = if self.prefs.style.family.is_empty() { t("ค่าเริ่มต้นของแอป").to_string() } else { self.prefs.style.family.clone() };
                 egui::ComboBox::from_id_salt("font").width(280.0).selected_text(shown).height(400.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.prefs.style.family, String::new(), t("ค่าเริ่มต้นของระบบ"));
+                    ui.selectable_value(&mut self.prefs.style.family, String::new(), t("ค่าเริ่มต้นของแอป"));
                     for f in &self.families {
                         ui.selectable_value(&mut self.prefs.style.family, f.clone(), f);
                     }

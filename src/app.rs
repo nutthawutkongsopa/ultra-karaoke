@@ -1689,7 +1689,9 @@ impl App {
                     ui.set_width(340.0);
                     ui.heading(t("สนับสนุนโปรเจกต์"));
                     ui.add_space(8.0);
-                    ui.add(egui::Image::new(qr).fit_to_exact_size(Vec2::splat(300.0)));
+                    // a phone's screen is low: leave room for the texts and the button
+                    let side = (ui.ctx().content_rect().height() - 260.0).clamp(140.0, 300.0);
+                    ui.add(egui::Image::new(qr).fit_to_exact_size(Vec2::splat(side)));
                     ui.add_space(8.0);
                     ui.label(t("สแกนด้วยแอปธนาคาร\nเลี้ยงกาแฟผู้พัฒนาผ่านพร้อมเพย์"));
                     ui.label(t("ขอบคุณที่ช่วยให้ Ultra Karaoke พัฒนาต่อไปได้ ขอให้ร้องเพลงอย่างมีความสุข"));
@@ -2710,6 +2712,8 @@ impl eframe::App for App {
         }
         if modal {
             // dialogs own the keyboard
+        } else if egui::Popup::is_any_open(&ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // Esc closes an open menu or list first, which they do themselves
         } else if self.show_settings {
             if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && self.cache_save.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
@@ -2726,7 +2730,6 @@ impl eframe::App for App {
             }
         } else if self.overlay == Overlay::None
             && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
-            && !egui::Popup::is_any_open(&ctx) // Esc closes an open menu first
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
             // Esc closes the floating windows before it reaches the stage

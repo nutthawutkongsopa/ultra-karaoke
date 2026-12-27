@@ -17,6 +17,8 @@ pub struct Rendered {
 /// Built in (OFL, `assets/fonts/OFL.txt`), so every machine shows the same Thai and Latin.
 const FONT: &str = "Noto Sans Thai";
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansThai-Regular.ttf");
+/// Lyrics are always bold.
+const BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSansThai-Bold.ttf");
 
 /// Make it the UI font (lyrics keep their own setting); egui's fonts stay behind it for symbols and emoji.
 pub fn ui_font(ctx: &egui::Context) {
@@ -28,7 +30,7 @@ pub fn ui_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Lyric look: font family ("" = system sans) and RGB colors.
+/// Lyric look: font family ("" = the app's own font) and RGB colors.
 #[derive(Clone, PartialEq)]
 pub struct Style {
     pub family: String,
@@ -57,7 +59,6 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Self {
-        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         let mut fonts = FontSystem::new();
         #[cfg(target_os = "android")]
         {
@@ -68,8 +69,14 @@ impl Renderer {
                     let _ = fonts.db_mut().load_font_file(f.path());
                 }
             }
-            fonts.db_mut().set_sans_serif_family(FONT);
         }
+        // the system's copy would be picked over ours, and it often has no Latin
+        let db = fonts.db_mut();
+        let system: Vec<_> = db.faces().filter(|f| f.families.iter().any(|(n, _)| n == FONT)).map(|f| f.id).collect();
+        for id in system {
+            db.remove_face(id);
+        }
+        db.load_font_data(BOLD.to_vec());
         Renderer { fonts, cache: SwashCache::new() }
     }
 
@@ -85,7 +92,7 @@ impl Renderer {
     fn shape(&mut self, text: &str, px: f32, family: &str) -> Buffer {
         let mut b = Buffer::new(&mut self.fonts, Metrics::new(px, px * 1.5));
         b.set_size(None, None);
-        let fam = if family.is_empty() { Family::SansSerif } else { Family::Name(family) };
+        let fam = Family::Name(if family.is_empty() { FONT } else { family });
         b.set_text(text, &Attrs::new().family(fam).weight(Weight::BOLD), Shaping::Advanced, None);
         b.shape_until_scroll(&mut self.fonts, false);
         b
@@ -209,6 +216,17 @@ mod tests {
         assert_eq!(wipe_x(&[0, u32::MAX], &[0.0, 10.0], 5), 0.0);
         // a letter with two marks fills steadily from its first tick
         assert_eq!(wipe_x(&[0, 100, 200, 300], &[0.0, 0.0, 0.0, 12.0], 150), 6.0);
+    }
+
+    #[test]
+    fn default_font_is_built_in() {
+        let mut r = Renderer::new();
+        let b = r.shape("Love กี่", 40.0, "");
+        for g in b.layout_runs().flat_map(|l| l.glyphs) {
+            let face = r.fonts.db().face(g.font_id).unwrap();
+            assert_eq!(face.families[0].0, FONT);
+            assert!(matches!(face.source, cosmic_text::fontdb::Source::Binary(_)));
+        }
     }
 
     #[test]

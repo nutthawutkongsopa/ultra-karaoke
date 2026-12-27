@@ -54,6 +54,8 @@ pub struct Prefs {
     pub rhythm: usize,
     /// Never empty.
     pub rhythms: Vec<Rhythm>,
+    /// Android: size of the menus and windows, 0.6-1. At 1 they just fit a phone's screen.
+    pub ui_scale: f32,
     /// Multiplier on the automatic lyric size.
     pub lyric_scale: f32,
     /// Lyric lines on stage: 1 or 2.
@@ -123,6 +125,7 @@ impl Default for Prefs {
             rhythm_on: false,
             rhythm: 0,
             rhythms: rhythm::builtin(),
+            ui_scale: 1.0,
             lyric_scale: 1.0,
             lyric_lines: 2,
             lyric_align: 0,
@@ -197,6 +200,7 @@ impl Prefs {
             rhythm_on: flag("rhythm_on", d.rhythm_on),
             rhythm: (num("rhythm", 0.0) as usize).min(rhythms.len() - 1),
             rhythms,
+            ui_scale: num("ui_scale", d.ui_scale as f64).clamp(0.6, 1.0) as f32,
             lyric_scale: num("lyric_scale", d.lyric_scale as f64).clamp(0.5, 2.0) as f32,
             lyric_lines: num("lyric_lines", d.lyric_lines as f64).clamp(1.0, 2.0) as u8,
             lyric_align: num("lyric_align", d.lyric_align as f64).clamp(0.0, 3.0) as u8,
@@ -250,6 +254,7 @@ impl Prefs {
             ("rhythm_on", b(self.rhythm_on).to_string()),
             ("rhythm", self.rhythm.to_string()),
             ("rhythms", serde_json::to_string(&self.rhythms).unwrap_or_default()),
+            ("ui_scale", self.ui_scale.to_string()),
             ("lyric_scale", self.lyric_scale.to_string()),
             ("lyric_lines", self.lyric_lines.to_string()),
             ("lyric_align", self.lyric_align.to_string()),
@@ -320,6 +325,7 @@ mod tests {
         p.midi_in = "USB MIDI".into();
         p.latency_ms = 40;
         p.keep_played = true;
+        p.ui_scale = 0.8;
         p.lyric_lines = 1;
         p.lyric_align = 2;
         p.update_on_start = false;

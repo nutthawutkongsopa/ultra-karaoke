@@ -20,6 +20,9 @@ enum Do {
     Search(bool),
     Manage,
     Rhythms,
+    /// Steps of 10 %.
+    Zoom(f32),
+    Donate,
     Exit,
 }
 
@@ -42,6 +45,10 @@ pub(super) struct Tv {
     wheeled: bool,
     /// The slider that OK took hold of: the arrows change it.
     grabbed: Option<egui::Id>,
+    /// What OK was pressed on while no popup was open: the button of the one that is open now.
+    opener: Option<egui::Id>,
+    /// The open popup closes in this frame, and its button gets the focus back.
+    closing: bool,
     /// Where the open list is on the stage.
     panel: Option<Rect>,
     /// Events for the next frame.
@@ -134,14 +141,22 @@ fn move_focus(ctx: &egui::Context, key: Key, events: &mut Vec<Event>) {
         ctx.memory_mut(|m| m.request_focus(w.id));
         ctx.data_mut(|d| d.insert_temp(last, (w.layer_id, w.rect.center())));
     }
-    // out of view: turn the wheel over where we are
-    let hidden = next.is_none_or(|w| w.interact_rect.height() < w.rect.height() - 1.0);
-    if upright && hidden {
-        let by = next.map_or(if forward { -120.0 } else { 120.0 }, |w| cur.rect.center().y - w.rect.center().y);
-        events.extend([
-            Event::PointerMoved(cur.interact_rect.center()),
-            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, by), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE },
-        ]);
+    // out of view: turn the wheel, over a widget that is in view, until the next one is where that is
+    let in_view = |w: &egui::WidgetRect| w.interact_rect.height() >= w.rect.height() - 1.0;
+    if upright && next.is_none_or(|w| !in_view(w)) {
+        let to = next.unwrap_or(cur).rect;
+        let beside = |w: &&egui::WidgetRect| in_view(w) && w.rect.x_range().intersects(to.x_range());
+        let far = |w: &egui::WidgetRect| (w.rect.center().y - to.center().y).abs();
+        let near = widgets.iter().filter(beside).min_by(|a, b| far(a).total_cmp(&far(b)));
+        let Some(seen) = Some(cur).filter(|w| in_view(w)).or(near) else { return };
+        let by = next.map_or(if forward { -120.0 } else { 120.0 }, |w| seen.rect.center().y - w.rect.center().y);
+        // presses in the same frame all count from where things were drawn last: the latest one holds
+        events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
+        events.push(Event::PointerMoved(seen.interact_rect.center()));
+        // `Start` makes it scroll at once: smoothed, the pointer is gone before it gets there
+        events.extend([(egui::TouchPhase::Start, 0.0), (egui::TouchPhase::Move, by)].map(|(phase, y)| {
+            Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, y), phase, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }
+        }));
     }
 }
 
@@ -336,7 +351,8 @@ impl App {
 
     pub(super) fn android_input(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
         if let Some(h) = raw.screen_rect.map(|r| r.height() * ctx.zoom_factor()).filter(|h| *h > 0.0) {
-            let zoom = if touch() { (h / PHONE_POINTS).min(1.0) } else { h / TV_POINTS };
+            let fit = if touch() { (h / PHONE_POINTS).min(1.0) } else { h / TV_POINTS };
+            let zoom = fit * self.prefs.ui_scale;
             if (ctx.zoom_factor() - zoom).abs() > 0.01 {
                 ctx.set_zoom_factor(zoom);
             }
@@ -352,6 +368,14 @@ impl App {
                 events.push(ev);
                 continue;
             };
+            if pressed && !repeat && matches!(key, Key::Enter | Key::BrowserBack) {
+                if !egui::Popup::is_any_open(ctx) {
+                    self.tv.opener = ctx.memory(|m| m.focused());
+                } else {
+                    // egui closes a combo box on a click, but not on a key; menus see to it themselves
+                    self.tv.closing = key == Key::BrowserBack || self.tv.opener.is_some_and(|id| egui::ComboBox::is_open(ctx, id));
+                }
+            }
             let to = match key {
                 Key::Enter if self.tv.asking.is_some() || self.tv.answered.is_some_and(|t| t.elapsed().as_millis() < 400) => continue,
                 Key::BrowserBack if self.on_stage() && self.overlay == Overlay::None => {
@@ -428,6 +452,12 @@ impl App {
 
     /// End of the frame: a focused text field opens Android's text box when it is tapped or OK is pressed.
     pub(super) fn android_text(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.tv.closing) {
+            egui::Popup::close_all(ctx);
+            if let Some(id) = self.tv.opener.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         self.tv.grabbed = self.tv.grabbed.filter(|id| ctx.memory(|m| m.has_focus(*id)));
         // with a remote something always has the focus, from the moment a window opens
         if !touch() && !self.on_stage() && ctx.memory(|m| m.focused()).is_none() {
@@ -526,7 +556,10 @@ impl App {
                 (t("มิกเซอร์").into(), Do::Key(Key::F2, none), false),
                 (t("เอฟเฟกต์").into(), Do::Key(Key::F3, none), false),
                 (t("จัดการจังหวะ").into(), Do::Rhythms, false),
+                (format!("{} −", t("ย่อหน้าจอ")), Do::Zoom(-1.0), true),
+                (format!("{} +", t("ขยายหน้าจอ")), Do::Zoom(1.0), true),
                 (t("เปิดหน้าตั้งค่า").into(), Do::Key(Key::F12, none), false),
+                (t("สนับสนุนโปรเจกต์").into(), Do::Donate, false),
                 (t("ออกจากโปรแกรม").into(), Do::Exit, false),
             ]);
             v
@@ -574,6 +607,12 @@ impl App {
             }
             Do::Manage => self.open_manage(),
             Do::Rhythms => self.rhythm_win = Some(Default::default()),
+            Do::Zoom(by) => {
+                self.prefs.ui_scale = ((self.prefs.ui_scale * 10.0 + by).round() / 10.0).clamp(0.6, 1.0);
+                self.save_at = Some(now + 0.5);
+                self.toast(now, format!("{} {:.0}%", t("ขนาดหน้าจอ"), self.prefs.ui_scale * 100.0));
+            }
+            Do::Donate => self.donate = qr_texture(ctx),
             Do::Exit => self.confirm_exit = true,
         }
         self.overlay_until = now + self.overlay_secs();

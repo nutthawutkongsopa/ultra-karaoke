@@ -36,7 +36,7 @@ const KEYS: &[(&str, &str)] = &[
     ("vu_hold", "VU peak hold in seconds, 0-10"),
     ("bg_path", "background image file or folder (\"\" = none)"),
     ("bg_secs", "seconds per background image, 3-600"),
-    ("lyric_font", "lyric font family (\"\" = built-in)"),
+    ("lyric_font", "lyric font family (\"\" = the app's own, Noto Sans Thai)"),
     ("lyric_scale", "lyric size, 0.5-2.0"),
     ("lyric_lines", "lyric lines on screen, 1-2"),
     ("lyric_align", "lyric alignment, 0-3"),
