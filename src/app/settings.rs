@@ -1280,7 +1280,7 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         egui::ScrollArea::vertical().id_salt("settings-tabs").auto_shrink([false, true]).show(ui, |ui| {
                             for (i, name) in TABS.iter().enumerate() {
-                                if cfg!(target_os = "android") && matches!(i, 3 | 11) {
+                                if cfg!(target_os = "android") && matches!(i, 4 | 12) {
                                     continue; // no VST plugins and no function keys there
                                 }
                                 let sel = self.settings_tab == i;
