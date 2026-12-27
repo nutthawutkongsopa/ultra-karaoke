@@ -2,6 +2,7 @@
 //! Everything saves as soon as it changes; the only explicit action is rescanning the library.
 
 use super::*;
+use crate::engine::sf_name;
 use crate::fx_ui::Action;
 use crate::theme;
 use egui::RichText;
@@ -322,7 +323,7 @@ impl App {
                 }
                 return;
             }
-            ui.label(RichText::new(theme::file_name(&list[i])).strong()).on_hover_text(&list[i]);
+            ui.label(RichText::new(sf_name(&list[i])).strong()).on_hover_text(&list[i]);
             if list[i] == self.sf_path {
                 theme::badge(ui, t("ค่าเริ่มต้น"), theme::GOLD);
             }
@@ -624,13 +625,13 @@ impl App {
             }
             // into the settings draft, like everything else on the page
             Pick::SoundFonts => {
-                let list = &mut self.prefs.engine.extra_soundfonts;
                 for f in d.add_filter("SoundFont", &["sf2", "SF2"]).pick_files().unwrap_or_default() {
                     let f = f.to_string_lossy().into_owned();
-                    if self.sf_path.is_empty() {
+                    // profiles know a file by its name: another file of that name takes its place
+                    if self.sf_path.is_empty() || sf_name(&f) == sf_name(&self.sf_path) {
                         self.sf_path = f;
-                    } else if f != self.sf_path && !list.contains(&f) {
-                        list.push(f);
+                    } else {
+                        self.prefs.engine.add_soundfont(f);
                     }
                 }
             }
@@ -1127,9 +1128,10 @@ impl App {
         }
         if go {
             match library::import_settings(&mut self.db, json, chosen) {
-                Ok(()) => {
+                Ok(missing) => {
                     self.reload_settings();
-                    self.toast(now, t("นำเข้าการตั้งค่าแล้ว"));
+                    let done = t("นำเข้าการตั้งค่าแล้ว");
+                    self.toast(now, if missing.is_empty() { done.into() } else { format!("{done}  {}: {}", t("ไม่พบซาวด์ฟ้อนท์"), missing.join(", ")) });
                 }
                 Err(e) => self.toast(now, format!("{}: {e}", t("นำเข้าไม่สำเร็จ"))),
             }

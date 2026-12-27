@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Id kept in the database, and the name shown. A song whose genre is not known has "".
-pub const GENRES: [(&str, &str); 11] = [
+pub const GENRES: [(&str, &str); 12] = [
     ("lukthung", "ลูกทุ่ง"),
     ("isan", "ลูกทุ่งอีสาน/หมอลำ"),
     ("lukkrung", "ลูกกรุง"),
@@ -15,6 +15,7 @@ pub const GENRES: [(&str, &str); 11] = [
     ("dance", "แดนซ์"),
     ("hiphop", "ฮิปฮอป"),
     ("life", "เพื่อชีวิต"),
+    ("jazz", "แจ๊ส"),
     ("intl", "สากล"),
     ("chinese", "จีน"),
     ("indian", "อินเดีย"),
@@ -81,8 +82,25 @@ fn table() -> &'static Table {
     })
 }
 
+/// A title or artist that says it is a jazz version: "สายชล [Jazz]", "Jazzy * เปิ้ล พัชรา", "คนพิเศษ Bossa".
+fn says_jazz(name: &str) -> bool {
+    let s = name.to_lowercase();
+    if s.contains("jspkk") || s.contains("hates jazz") {
+        return false; // names of artists who do not play it
+    }
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    s.contains("bossa")
+        || s.match_indices("jazz").any(|(i, w)| {
+            let after = &s[i + w.len()..];
+            !letter(s[..i].chars().next_back()) && !letter(after.strip_prefix('y').unwrap_or(after).chars().next())
+        })
+}
+
 /// The genre an artist's name and a title tell, if they do.
 fn of_names(title: &str, artist: &str, key: &str) -> Option<&'static str> {
+    if says_jazz(title) || says_jazz(artist) {
+        return Some("jazz");
+    }
     let a = artist.to_lowercase();
     if a.contains("อินเดีย") || a.contains("โชเล่พเนจร") || a == "india" {
         return Some("indian");
@@ -122,6 +140,9 @@ pub fn assign(db: &Connection) -> rusqlite::Result<()> {
             r.map(|(id, path, old, title, name)| {
                 let artist = key(&name);
                 let genre = by_artist.get(&artist).cloned().or_else(|| {
+                    if says_jazz(&title) {
+                        return Some("jazz".into());
+                    }
                     known.entry((thai(&title), name)).or_insert_with_key(|(_, name)| of_names(&title, name, &artist)).map(str::to_string)
                 });
                 Row { id, path, old, title: key(&title), artist, genre }
@@ -129,9 +150,10 @@ pub fn assign(db: &Connection) -> rusqlite::Result<()> {
         })
         .collect::<Result<_, _>>()?;
     // the artists who sing a title, by genre: one artist is one vote, however many files there are
+    // (a jazz version tells nothing about the other versions of the song)
     let mut votes: HashMap<&str, HashMap<&str, HashSet<&str>>> = HashMap::new();
     for r in rows.iter().filter(|r| r.title.chars().count() >= 5) {
-        if let Some(g) = r.genre.as_deref().filter(|g| !g.is_empty()) {
+        if let Some(g) = r.genre.as_deref().filter(|g| !g.is_empty() && *g != "jazz") {
             votes.entry(&r.title).or_default().entry(g).or_default().insert(&r.artist);
         }
     }
@@ -202,10 +224,44 @@ pub fn choose(db: &Connection, path: &str, genre: Option<&str>) -> rusqlite::Res
     assign_one(db, path)
 }
 
-/// Choose the genre of every song of an artist; a song with a genre of its own keeps it. Run `assign` after.
-pub fn choose_artist(db: &Connection, artist: &str, genre: &str) -> rusqlite::Result<()> {
-    db.execute("INSERT OR REPLACE INTO artist_genres (artist, genre) VALUES (?, ?)", [&key(artist), genre])?;
+/// Choose the genre of every song of an artist (`None` = by the app); a song with a genre of its own keeps it. Run `assign` after.
+pub fn choose_artist(db: &Connection, artist: &str, genre: Option<&str>) -> rusqlite::Result<()> {
+    match genre {
+        Some(g) => db.execute("INSERT OR REPLACE INTO artist_genres (artist, genre) VALUES (?, ?)", [&key(artist), g])?,
+        None => db.execute("DELETE FROM artist_genres WHERE artist = ?", [key(artist)])?,
+    };
     Ok(())
+}
+
+pub struct Artist {
+    /// As most of the songs write it.
+    pub name: String,
+    pub songs: usize,
+    /// The genre of most of the songs.
+    pub genre: String,
+    /// The genre chosen by hand (`None` = worked out by the app).
+    pub chosen: Option<String>,
+}
+
+/// The artists in the library, the one with the most songs first.
+pub fn artists(db: &Connection) -> rusqlite::Result<Vec<Artist>> {
+    let mut by_artist = pairs(db, "SELECT artist, genre FROM artist_genres")?;
+    let mut all: HashMap<String, (HashMap<String, usize>, HashMap<String, usize>)> = HashMap::new(); // names and genres, with their songs
+    let mut st = db.prepare("SELECT artist, genre, COUNT(*) FROM songs GROUP BY 1, 2")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? as usize)))? {
+        let (name, genre, n) = r?;
+        let (names, genres) = all.entry(key(&name)).or_default();
+        *names.entry(name.trim().to_string()).or_default() += n;
+        *genres.entry(genre).or_default() += n;
+    }
+    all.remove("");
+    let most = |m: HashMap<String, usize>| m.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).unwrap_or_default().0;
+    let mut out: Vec<Artist> = all
+        .into_iter()
+        .map(|(k, (names, genres))| Artist { songs: names.values().sum(), name: most(names), genre: most(genres), chosen: by_artist.remove(&k) })
+        .collect();
+    out.sort_by(|a, b| b.songs.cmp(&a.songs).then_with(|| a.name.cmp(&b.name)));
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -247,6 +303,23 @@ mod tests {
     }
 
     #[test]
+    fn jazz() {
+        let db = db(&[
+            ("1", "My Way", "Frank Sinatra"),
+            ("2", "ลมหายใจ", "โก้ เศกพล Mr.Saxman"),
+            ("3", "สายชลนที [Jazz] ( C )", "By Nick_Karaoke"),
+            ("4", "คนของเธอคนเดียว", "Jazzy * เปิ้ล พัชรา ดีล่า"),
+            ("5", "คนพิเศษ Bossa Version", "Bodyslam"),
+            ("6", "สายชลนที", "คนทำมิดี้"), // the plain version is not jazz
+            ("7", "JazzAdd แจ๊สแอ๊ด", "Jspkk Ft. แอ๊ด คาราบาว"),
+            ("8", "Shattered Dreams", "Johny Hates Jazz"),
+            ("9", "หลวงพี่ 4G Ost หลวงพี่แจ๊ส", "แจ๊ส ชวนชื่น"),
+        ]);
+        let got: Vec<String> = (1..=9).map(|i| of_song(&db, &i.to_string())).collect();
+        assert_eq!(got, ["jazz", "jazz", "jazz", "jazz", "jazz", "", "", "intl", ""]);
+    }
+
+    #[test]
     fn by_title() {
         let db = db(&[
             ("1", "สาวนาสั่งแฟน", "พุ่มพวง ดวงจันทร์"),
@@ -263,7 +336,7 @@ mod tests {
     fn by_hand() {
         let db = db(&[("1", "ก", "คาราบาว"), ("2", "ข", "คาราบาว"), ("3", "ค", "ใครสักคน")]);
         choose(&db, "1", Some("rock")).unwrap();
-        choose_artist(&db, "คาราบาว", "pop").unwrap();
+        choose_artist(&db, "คาราบาว", Some("pop")).unwrap();
         assign(&db).unwrap();
         assert_eq!((of_song(&db, "1").as_str(), of_song(&db, "2").as_str()), ("rock", "pop"));
         choose(&db, "1", None).unwrap();
@@ -271,6 +344,20 @@ mod tests {
         choose(&db, "2", Some("")).unwrap(); // "not known" is a choice too
         assign(&db).unwrap();
         assert_eq!(of_song(&db, "2"), "");
+    }
+
+    #[test]
+    fn artist_list() {
+        let db = db(&[("1", "ก", "คาราบาว"), ("2", "ข", "คาราบาว"), ("3", "ค", "คาราบาว feat ใคร"), ("4", "ง", "ใครสักคน"), ("5", "จ", "")]);
+        let list = || artists(&db).unwrap().into_iter().map(|a| (a.name, a.songs, a.genre, a.chosen)).collect::<Vec<_>>();
+        let nobody = || ("ใครสักคน".to_string(), 1, String::new(), None);
+        assert_eq!(list(), [("คาราบาว".into(), 3, "life".into(), None), nobody()]);
+        choose_artist(&db, "คาราบาว", Some("lukthung")).unwrap();
+        assign(&db).unwrap();
+        assert_eq!(list(), [("คาราบาว".into(), 3, "lukthung".into(), Some("lukthung".into())), nobody()]);
+        choose_artist(&db, "คาราบาว", None).unwrap();
+        assign(&db).unwrap();
+        assert_eq!(list()[0].2, "life");
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub(crate) use crate::theme::{ANDROID, touch};
 const NOTE: &str = if ANDROID { "BPM" } else { "♩" };
 const NO_SOUNDFONT: &str = "ยังไม่มีซาวด์ฟ้อนท์ (.sf2) เพิ่มได้ที่ ตั้งค่า › ซาวด์ฟ้อนท์";
 /// Where songs go on Android until another folder is chosen.
-const HOME_ROOT: &str = "/storage/emulated/0/Karaoke";
+const HOME_ROOT: &str = library::HOME_ROOT;
 /// On a TV the stage must not take the focus from the windows over it.
 const STAGE_CLICK: egui::Sense = if ANDROID { egui::Sense::CLICK } else { egui::Sense::CLICK.union(egui::Sense::FOCUSABLE) };
 /// Medley default length when a song has no cut yet.
@@ -186,6 +186,8 @@ pub struct App {
     scan: Option<Scan>,
     genres_checked: bool,
     genre_job: Option<std::thread::JoinHandle<Result<(), String>>>,
+    /// Genres were chosen while they were being worked out: do it once more.
+    genres_again: bool,
     adding: Option<manage::Adding>,
     /// A title and artist being written into the song's file.
     tagging: Option<std::thread::JoinHandle<Result<(), String>>>,
@@ -580,6 +582,7 @@ impl App {
             scan: None,
             genres_checked: false,
             genre_job: None,
+            genres_again: false,
             adding: None,
             tagging: None,
             add_report: None,
@@ -1071,6 +1074,10 @@ impl App {
 
     /// Work out the songs' genres again in the background; `poll` lists the results anew.
     fn start_genres(&mut self) {
+        if self.genre_job.is_some() {
+            self.genres_again = true;
+            return;
+        }
         let path = self.db_path.clone();
         self.genre_job = Some(std::thread::spawn(move || {
             let db = library::open(&path).map_err(|e| e.to_string())?;
@@ -2702,6 +2709,11 @@ impl eframe::App for App {
             } else if !self.genre.is_empty() {
                 self.refresh_search();
             }
+            if std::mem::take(&mut self.genres_again) {
+                self.start_genres();
+            } else {
+                self.refresh_artists();
+            }
         }
         if self.scan.as_ref().is_some_and(|s| s.job.is_finished()) {
             let s = self.scan.take().unwrap();
@@ -2943,7 +2955,7 @@ mod soundfont_tests {
             let mut cfg = EngineCfg { extra_soundfonts: found.clone(), ..Default::default() };
             let (v, err) = load_soundfonts(gm, &cfg).unwrap();
             assert!(v.len() == 3 && Arc::ptr_eq(&v[0], &v[1]) && Arc::ptr_eq(&v[0], &v[2]) && err.is_none() && !needs_soundfonts(&cfg));
-            cfg.groups[0].patch = Some(crate::engine::Patch { sf: found[1].clone(), preset: None, name: String::new() });
+            cfg.groups[0].patch = Some(crate::engine::Patch { sf: crate::engine::sf_name(&found[1]).into(), preset: None, name: String::new() });
             assert!(needs_soundfonts(&cfg));
             let (w, _) = load_soundfonts(gm, &cfg).unwrap();
             assert!(Arc::ptr_eq(&v[0], &w[0]) && Arc::ptr_eq(&w[0], &w[1]) && !Arc::ptr_eq(&w[0], &w[2]) && !needs_soundfonts(&cfg));

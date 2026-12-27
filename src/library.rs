@@ -1,5 +1,6 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
+use crate::engine::EngineCfg;
 use crate::{dbf, emk, genre, media, ncn, player, zipfile};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
@@ -61,6 +62,9 @@ impl Mode {
         }
     }
 }
+
+/// The folder that other Android apps can put songs in.
+pub const HOME_ROOT: &str = "/storage/emulated/0/Karaoke";
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
@@ -238,8 +242,8 @@ pub fn export_settings(db: &Connection, parts: &Parts) -> rusqlite::Result<Strin
 }
 
 /// Write an exported file back. Values are stored as text; `Prefs::load` clamps them when read.
-/// Song→profile links are merged, links not in the file are kept.
-pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result<(), String> {
+/// Song→profile links are merged, links not in the file are kept. Returns the SoundFonts that are not here.
+pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result<Vec<String>, String> {
     let mut v = read_settings_file(json)?;
     keep_parts(&mut v, parts);
     if let Some(new) = v["settings"]["engine"].as_object_mut() {
@@ -250,6 +254,11 @@ pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result
         new.extend(old.into_iter().filter(|(k, _)| !brought.contains(&part(k))));
     }
     let map = |key: &str| v[key].as_object().cloned().unwrap_or_default();
+    let engine = |db: &Connection| serde_json::from_str::<EngineCfg>(&get_setting(db, "engine")).map(EngineCfg::sanitize).unwrap_or_default();
+    let had: Vec<String> = std::iter::once(get_setting(db, "soundfont")).chain(engine(db).extra_soundfonts).collect();
+    let dirs = get_setting(db, "song_dirs");
+    let home = if cfg!(target_os = "android") { HOME_ROOT.into() } else { data_dir() };
+    let dirs: Vec<PathBuf> = std::iter::once(home).chain(dirs.lines().map(|d| d.trim().into())).map(|d| d.join("SoundFont")).collect();
     let tx = db.transaction().map_err(|e| e.to_string())?;
     for (k, val) in map("settings") {
         let s = match val {
@@ -271,7 +280,16 @@ pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result
             tx.execute("INSERT OR REPLACE INTO song_cuts (path, cut) VALUES (?, ?)", [&path, s]).map_err(|e| e.to_string())?;
         }
     }
-    tx.commit().map_err(|e| e.to_string())
+    let mut missing = Vec::new();
+    if parts[0] || parts[1] {
+        let (mut main, mut cfg) = (get_setting(&tx, "soundfont"), engine(&tx));
+        missing = cfg.find_soundfonts(&mut main, &had, &dirs);
+        for (k, v) in [("soundfont", main), ("engine", serde_json::to_string(&cfg).unwrap_or_default())] {
+            tx.execute("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", [k, &v]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(missing)
 }
 
 pub fn count(db: &Connection) -> usize {

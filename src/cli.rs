@@ -20,7 +20,7 @@ const KEYS: &[(&str, &str)] = &[
     ("auto_next", "1/0: play the next queued song automatically"),
     ("keep_played", "1/0: keep played songs in the queue"),
     ("overlay_secs", "seconds before the search box and queue hide, 2-30"),
-    ("genre_profiles", "JSON: the mixer profile songs of a genre play with, like {\"isan\":\"my profile\"}; genres: lukthung isan lukkrung pop rock dance hiphop life intl chinese indian"),
+    ("genre_profiles", "JSON: the mixer profile songs of a genre play with, like {\"isan\":\"my profile\"}; genres: lukthung isan lukkrung pop rock dance hiphop life jazz intl chinese indian"),
     ("search_order", "song types listed first in search results, best first: VIDEO,MP3,MIDI or part of it (\"\" = by code only)"),
     ("yt_enabled", "1/0: search karaoke on YouTube"),
     ("remote", "1/0: let the Android remote control the player over the local network (the PIN is in the app, F12)"),
@@ -157,10 +157,10 @@ fn cmd(db: &mut Connection, args: &[String]) -> Result<String, String> {
         }
         ["import", file] => {
             let j = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            library::import_settings(db, &j, &library::ALL_PARTS)?;
+            let missing = library::import_settings(db, &j, &library::ALL_PARTS)?;
             Prefs::load(db).save(db);
             bump(db);
-            Ok(String::new())
+            Ok(if missing.is_empty() { String::new() } else { format!("SoundFonts not found: {}", missing.join(", ")) })
         }
         _ => Err(HELP.into()),
     }

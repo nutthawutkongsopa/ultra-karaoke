@@ -1,6 +1,7 @@
 //! Song list window: find songs, add them, fix their details, delete them.
 
 use super::{default_cut, App, Preview};
+use crate::genre::{self, Artist};
 use crate::i18n::t;
 use crate::library::{self, CodeProblem, Mode, Place, Song};
 use crate::theme;
@@ -29,6 +30,83 @@ pub(super) struct Manage {
     details: bool,
     /// The question about songs picked to be added.
     add: Option<AddAsk>,
+    /// The artists and their genres, in place of the songs.
+    artists: Option<Artists>,
+}
+
+#[derive(Default)]
+struct Artists {
+    all: Vec<Artist>,
+    query: String,
+    /// Only artists of this genre, "" = not known.
+    genre: Option<&'static str>,
+    /// The ones listed, as places in `all`. A new genre does not take its row away while the list is worked through.
+    shown: Vec<usize>,
+}
+
+impl Artists {
+    fn filter(&mut self) {
+        let q = self.query.trim().to_lowercase();
+        let fits = |a: &Artist| self.genre.is_none_or(|g| a.chosen.as_ref().unwrap_or(&a.genre) == g) && a.name.to_lowercase().contains(&q);
+        self.shown = (0..self.all.len()).filter(|&i| fits(&self.all[i])).collect();
+    }
+
+    /// Returns the artist given another genre, and whether to go back to the songs.
+    fn ui(&mut self, ui: &mut egui::Ui) -> (Option<usize>, bool) {
+        let (mut changed, mut back) = (None, false);
+        ui.horizontal(|ui| {
+            back = ui.button(t("กลับไปรายการเพลง")).clicked();
+            let mut layout = theme::layouter(FontId::proportional(16.0), false);
+            let mut again = ui.add(theme::field(&mut self.query).hint_text(t("ค้นหาศิลปิน")).layouter(&mut layout).desired_width(220.0)).changed();
+            let shown = self.genre.map_or(t("ทุกแนวเพลง"), |g| t(genre::label(g)));
+            egui::ComboBox::from_id_salt("artists-genre").width(180.0).height(400.0).selected_text(shown).show_ui(ui, |ui| {
+                again |= ui.selectable_value(&mut self.genre, None, t("ทุกแนวเพลง")).changed();
+                for id in genre::GENRES.iter().map(|g| g.0).chain([""]) {
+                    again |= ui.selectable_value(&mut self.genre, Some(id), t(genre::label(id))).changed();
+                }
+            });
+            if again {
+                self.filter();
+            }
+            theme::help(ui, &format!("{} {}", super::settings::thousands(self.shown.len()), t("ศิลปิน")));
+        });
+        theme::help(ui, t("เลือกแล้วใช้กับทุกเพลงของศิลปินทันที ยกเว้นเพลงที่เลือกแนวไว้เอง"));
+        ui.separator();
+        let row = theme::row_h(34.0).max(ui.spacing().interact_size.y); // as tall as the list to pick from
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row, self.shown.len(), |ui, range| {
+            for &i in &self.shown[range] {
+                let a = &mut self.all[i];
+                ui.horizontal(|ui| {
+                    let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
+                        ui.allocate_ui_with_layout(egui::vec2(w, row), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(w);
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
+                        });
+                    };
+                    let w = (ui.available_width() - 400.0).clamp(120.0, 500.0);
+                    cell(ui, w, RichText::new(&a.name));
+                    cell(ui, 90.0, RichText::new(format!("{} {}", super::settings::thousands(a.songs), t("เพลง"))).color(theme::MUTED));
+                    if genre_combo(ui, ("artist-genre", &a.name), &mut a.chosen, &a.genre) {
+                        changed = Some(i);
+                    }
+                });
+            }
+        });
+        (changed, back)
+    }
+}
+
+/// Pick a genre by hand, or leave it to the app, which says `auto`. Returns whether it changed.
+fn genre_combo(ui: &mut egui::Ui, id: impl egui::AsIdSalt, chosen: &mut Option<String>, auto: &str) -> bool {
+    let before = chosen.clone();
+    let shown = chosen.as_deref().map_or_else(|| format!("{} ({})", t("อัตโนมัติ"), t(genre::label(auto))), |g| t(genre::label(g)).into());
+    egui::ComboBox::from_id_salt(id).width(230.0).height(400.0).selected_text(shown).show_ui(ui, |ui| {
+        ui.selectable_value(chosen, None, t("อัตโนมัติ"));
+        for id in genre::GENRES.iter().map(|g| g.0).chain([""]) {
+            ui.selectable_value(chosen, Some(id.into()), t(genre::label(id)));
+        }
+    });
+    *chosen != before
 }
 
 /// Medley cut of the song being edited (MIDI only), in bars, end exclusive.
@@ -452,7 +530,7 @@ impl App {
     fn save_genre(&mut self, path: &str, artist: &str, (genre, all): (Option<String>, bool)) -> rusqlite::Result<()> {
         let old = crate::genre::chosen(&self.db, path);
         if let (true, Some(g)) = (all, &genre) {
-            crate::genre::choose_artist(&self.db, artist, g)?;
+            crate::genre::choose_artist(&self.db, artist, Some(g))?;
             crate::genre::choose(&self.db, path, None)?; // it goes with its artist now
         } else if genre != old {
             crate::genre::choose(&self.db, path, genre.as_deref())?;
@@ -467,9 +545,21 @@ impl App {
         self.manage = Some(Manage { rows: library::search(&self.db, "", Mode::All, LIMIT), ..Default::default() });
     }
 
-    /// Back from a song's details to the list. False when the list is up already.
+    /// Back from the artists or a song's details to the list. False when the list is up already.
     pub(super) fn leave_details(&mut self) -> bool {
-        self.manage.as_mut().is_some_and(|m| std::mem::take(&mut m.details) && m.selected.len() == 1)
+        self.manage.as_mut().is_some_and(|m| m.artists.take().is_some() || std::mem::take(&mut m.details) && m.selected.len() == 1)
+    }
+
+    /// List the artists again with their genres as they are now, if they are up.
+    pub(super) fn refresh_artists(&mut self) {
+        if let Some(a) = self.manage.as_mut().and_then(|m| m.artists.as_mut()) {
+            let all = genre::artists(&self.db).unwrap_or_default();
+            let same = all.len() == a.all.len(); // the order does not go by genre: rows stay where they are
+            a.all = all;
+            if !same {
+                a.filter();
+            }
+        }
     }
 
     pub(super) fn close_manage(&mut self) {
@@ -872,6 +962,7 @@ impl App {
         let Some(m) = &mut self.manage else { return };
         let mut act = None;
         let (mut open, mut refresh, mut delete, mut save, mut add, mut online) = (true, false, false, false, false, false);
+        let (mut artists, mut artist, mut back) = (false, None, false);
         let (scanning, yt) = (self.scan.is_some(), self.prefs.yt_enabled);
         let adding = self.adding.as_ref();
         let room = ctx.content_rect();
@@ -884,6 +975,10 @@ impl App {
             .default_pos(room.center());
         theme::full(ctx, window)
             .show(ctx, |ui| {
+                if let Some(a) = &mut m.artists {
+                    (artist, back) = a.ui(ui);
+                    return;
+                }
                 let font = FontId::proportional(16.0);
                 ui.horizontal(|ui| {
                     let mut layout = theme::layouter(font.clone(), false);
@@ -905,6 +1000,7 @@ impl App {
                         .on_hover_text(t("ค้นหาคลิปแล้วเก็บเป็นเพลงในคลัง ถ้ามีในแคชจะใช้ไฟล์นั้น ไม่ต้องโหลดใหม่"))
                         .on_disabled_hover_text(if !yt { t("ปิดการค้นหา YouTube อยู่ เปิดได้ที่ F12 › การค้นหา") } else if scanning { t("กำลังสแกนเพลง รอให้เสร็จก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") })
                         .clicked();
+                    artists = ui.button(t("แนวเพลงของศิลปิน…")).on_hover_text(t("ดูและแก้แนวเพลงทีละศิลปิน")).clicked();
                     if crate::app::ANDROID {
                         // in this row rather than in rows of their own: every song in view counts
                         let mut all = !m.rows.is_empty() && m.selected.len() == m.rows.len();
@@ -1008,15 +1104,8 @@ impl App {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(t("แนวเพลง"));
-                            let auto = format!("{} ({})", t("อัตโนมัติ"), t(crate::genre::label(&crate::genre::of_song(&self.db, path))));
                             let (genre, all) = &mut m.genre;
-                            let shown = genre.as_deref().map_or(auto, |g| t(crate::genre::label(g)).into());
-                            egui::ComboBox::from_id_salt("song-genre").width(230.0).height(400.0).selected_text(shown).show_ui(ui, |ui| {
-                                ui.selectable_value(genre, None, t("อัตโนมัติ"));
-                                for id in crate::genre::GENRES.iter().map(|g| g.0).chain([""]) {
-                                    ui.selectable_value(genre, Some(id.into()), t(crate::genre::label(id)));
-                                }
-                            });
+                            genre_combo(ui, "song-genre", genre, &crate::genre::of_song(&self.db, path));
                             let one = genre.is_some() && !crate::genre::key(artist_name).is_empty();
                             ui.add_enabled(one, egui::Checkbox::new(all, t("ใช้กับทุกเพลงของศิลปินนี้")));
                             *all &= one;
@@ -1043,6 +1132,20 @@ impl App {
                 }
             });
 
+        if back {
+            m.artists = None;
+        }
+        if let Some(a) = artist.and_then(|i| m.artists.as_ref()?.all.get(i)) {
+            match genre::choose_artist(&self.db, &a.name, a.chosen.as_deref()) {
+                Ok(()) => self.start_genres(),
+                Err(e) => self.toast(ctx.input(|i| i.time), format!("{}: {e}", t("บันทึกไม่สำเร็จ"))),
+            }
+        }
+        if artists && let Some(m) = &mut self.manage {
+            m.artists = Some(Artists::default());
+            self.refresh_artists();
+        }
+        let Some(m) = &mut self.manage else { return };
         let (edit, genre) = (m.edit.clone(), m.genre.clone());
         if let Some(a) = act {
             self.cut_action(a, ctx.input(|i| i.time));

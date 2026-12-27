@@ -2,7 +2,7 @@
 
 use crate::gm;
 use crate::i18n::t;
-use crate::engine::{DEFAULT_PROFILE, EngineCfg, FxSlot, InstGroup, Patch};
+use crate::engine::{DEFAULT_PROFILE, EngineCfg, FxSlot, InstGroup, Patch, sf_name};
 use crate::fx_ui::VstUi;
 use crate::player::{Locks, Player, Strip};
 use crate::theme;
@@ -548,14 +548,14 @@ pub fn profiles_editor(ui: &mut egui::Ui, cfg: &mut EngineCfg, main_sf: &str) ->
         ui.label(t("ซาวด์ฟ้อนท์ของโปรไฟล์"));
         let default = format!("{}  ({})", theme::file_name(main_sf), t("ค่าเริ่มต้น"));
         let sf = &mut cfg.profiles[active].sf;
-        if !sf.is_empty() && !cfg.extra_soundfonts.contains(sf) {
+        if !sf.is_empty() && cfg.extra_soundfonts.iter().all(|p| sf_name(p) != sf) {
             sf.clear(); // a removed file: back to the default
         }
-        let shown = if sf.is_empty() { default.clone() } else { theme::file_name(sf) };
+        let shown = if sf.is_empty() { default.clone() } else { sf.clone() };
         egui::ComboBox::from_id_salt("profile-sf").width(320.0).selected_text(shown).show_ui(ui, |ui| {
             ui.selectable_value(sf, String::new(), default);
             for p in &cfg.extra_soundfonts {
-                ui.selectable_value(sf, p.clone(), theme::file_name(p)).on_hover_text(p);
+                ui.selectable_value(sf, sf_name(p).into(), sf_name(p)).on_hover_text(p);
             }
         });
         theme::help(ui, t("กลุ่มที่ตั้งเสียงเป็น ค่าเริ่มต้น จะเล่นจากซาวด์ฟ้อนท์นี้"));
@@ -624,10 +624,10 @@ fn patch_items(ui: &mut egui::Ui, sf_paths: &[String], drum: bool, current: Opti
         }
         ui.separator();
         for (i, path) in sf_paths.iter().enumerate() {
-            let file = theme::file_name(path);
+            let file = sf_name(path).to_string();
             let title = if i == 0 { format!("{file}  ({})", t("ค่าเริ่มต้น")) } else { file.clone() };
             ui.menu_button(title, |ui| {
-                let whole = Patch { sf: path.clone(), preset: None, name: file.clone() };
+                let whole = Patch { sf: file.clone(), preset: None, name: file.clone() };
                 if ui.selectable_label(current == Some(&whole), t("ทั้งชุด (เสียงตามเพลง)")).clicked() {
                     pick = Some(Some(whole));
                 }
@@ -638,7 +638,7 @@ fn patch_items(ui: &mut egui::Ui, sf_paths: &[String], drum: bool, current: Opti
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     for (bank, prog, name) in presets.iter().cloned().filter(|p| (p.0 >= 128) == drum) {
                         let line = format!("{bank:03}:{prog:03}  {name}");
-                        let p = Patch { sf: path.clone(), preset: Some((bank, prog)), name };
+                        let p = Patch { sf: file.clone(), preset: Some((bank, prog)), name };
                         if ui.selectable_label(current == Some(&p), line).clicked() {
                             pick = Some(Some(p));
                         }

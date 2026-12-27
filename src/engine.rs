@@ -4,6 +4,7 @@
 use crate::fx;
 use crate::vst::{self, VstInfo, VstSlot};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum FxKind {
@@ -176,7 +177,8 @@ impl InstGroup {
 /// A group's sound: a whole SoundFont, or one preset in it.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Patch {
-    /// SoundFont file; one that is no longer in the list plays from the default SoundFont.
+    /// Name of the SoundFont file, without its folder, which differs between machines; one that is not in
+    /// the list plays from the default SoundFont.
     pub sf: String,
     /// (bank, program) in that SoundFont; None = the song's own program.
     pub preset: Option<(u16, u8)>,
@@ -198,7 +200,7 @@ pub struct OldPatch {
 pub struct Profile {
     pub name: String,
     pub groups: Vec<InstGroup>,
-    /// SoundFont file the profile's groups play from unless a group picks its own ("" = the default).
+    /// Name of the SoundFont file the profile's groups play from unless a group picks its own ("" = the default).
     pub sf: String,
 }
 
@@ -223,6 +225,11 @@ impl From<ProfileIn> for Profile {
             ProfileIn::Full { name, groups, sf } => Profile { name, groups, sf },
         }
     }
+}
+
+/// The name profiles know a SoundFont file by (the path may come from another system).
+pub fn sf_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Name of the fixed first mixer profile.
@@ -253,7 +260,7 @@ pub struct EngineCfg {
     pub buses: Vec<BusCfg>,
     /// Master chain: EQ 31, reverb, chorus (HandyKaraoke's main effects), each switchable.
     pub master: Vec<FxSlot>,
-    /// Extra SoundFonts; index 0 is always the main SoundFont from the settings.
+    /// Paths of the extra SoundFonts, each with a name of its own (`sf_name`); index 0 is always the main SoundFont from the settings.
     pub extra_soundfonts: Vec<String>,
     /// Mixer profiles; [0] is the fixed default profile.
     pub profiles: Vec<Profile>,
@@ -450,11 +457,12 @@ impl EngineCfg {
     /// Forget an extra SoundFont; groups and profiles on it go back to the default.
     pub fn remove_soundfont(&mut self, path: &str) {
         self.extra_soundfonts.retain(|p| p != path);
-        for p in self.profiles.iter_mut().filter(|p| p.sf == path) {
+        let name = sf_name(path);
+        for p in self.profiles.iter_mut().filter(|p| p.sf == name) {
             p.sf.clear();
         }
         for g in self.all_groups() {
-            if g.patch.as_ref().is_some_and(|p| p.sf == path) {
+            if g.patch.as_ref().is_some_and(|p| p.sf == name) {
                 g.patch = None;
             }
         }
@@ -463,12 +471,55 @@ impl EngineCfg {
     /// How many profiles and groups (of all profiles) are set to this SoundFont.
     pub fn soundfont_uses(&self, path: &str) -> usize {
         let groups = self.groups.iter().chain(self.profiles.iter().flat_map(|p| &p.groups));
-        self.profiles.iter().filter(|p| p.sf == path).count() + groups.filter(|g| g.patch.as_ref().is_some_and(|p| p.sf == path)).count()
+        let name = sf_name(path);
+        self.profiles.iter().filter(|p| p.sf == name).count() + groups.filter(|g| g.patch.as_ref().is_some_and(|p| p.sf == name)).count()
     }
 
-    /// Loaded-SoundFont index of a file: 0 = default (also for files not in the list).
-    pub fn sf_index(&self, path: &str) -> usize {
-        self.extra_soundfonts.iter().position(|p| p == path).map_or(0, |i| i + 1)
+    /// List a SoundFont; one of the same name gives way to it.
+    pub fn add_soundfont(&mut self, path: String) {
+        match self.extra_soundfonts.iter_mut().find(|p| sf_name(p) == sf_name(&path)) {
+            Some(p) => *p = path,
+            None => self.extra_soundfonts.push(path),
+        }
+    }
+
+    /// Settings came from another machine: find the SoundFont files by name in the lists and folders of
+    /// this one. `old`: the files listed before, the default one first. Returns the names not found.
+    pub fn find_soundfonts(&mut self, main: &mut String, old: &[String], dirs: &[PathBuf]) -> Vec<String> {
+        let find = |p: &str| {
+            let there = |f: &Path| f.is_file().then(|| f.to_string_lossy().into_owned());
+            let listed = || old.iter().filter(|o| sf_name(o) == sf_name(p)).find_map(|o| there(Path::new(o)));
+            there(Path::new(p)).or_else(listed).or_else(|| dirs.iter().find_map(|d| there(&d.join(sf_name(p)))))
+        };
+        for p in &mut self.extra_soundfonts {
+            *p = find(p).unwrap_or_else(|| std::mem::take(p));
+        }
+        if !main.is_empty() {
+            match find(main) {
+                Some(p) => *main = p,
+                // without its default SoundFont the player is silent: keep the one here
+                None => {
+                    let here = old.first().filter(|o| Path::new(o).is_file()).cloned().unwrap_or_default();
+                    self.add_soundfont(std::mem::replace(main, here));
+                }
+            }
+        }
+        let mut names: Vec<String> = self.profiles.iter().map(|p| p.sf.clone()).collect();
+        names.extend(self.all_groups().filter_map(|g| g.patch.as_ref()).map(|p| p.sf.clone()));
+        for n in names {
+            // listed even when not found, so that the settings show what is missing
+            if !n.is_empty() && n != sf_name(main) && self.sf_index(&n) == 0 {
+                self.extra_soundfonts.push(find(&n).unwrap_or(n));
+            }
+        }
+        let main: &String = main;
+        let all = std::iter::once(main).chain(&self.extra_soundfonts);
+        all.filter(|p| !p.is_empty() && !Path::new(p).is_file()).map(|p| sf_name(p).to_string()).collect()
+    }
+
+    /// Loaded-SoundFont index of a file name: 0 = default (also for files not in the list).
+    pub fn sf_index(&self, name: &str) -> usize {
+        self.extra_soundfonts.iter().position(|p| sf_name(p) == name).map_or(0, |i| i + 1)
     }
 
     /// SoundFont a group plays from in the active profile: its own pick, else the profile's.
@@ -559,7 +610,11 @@ impl EngineCfg {
             self.icons_set = 2;
         }
         self.migrate_profiles();
+        // up to 0.21 the SoundFonts were kept as paths
+        let name = |sf: &mut String| *sf = sf_name(sf).to_string();
+        self.profiles.iter_mut().for_each(|p| name(&mut p.sf));
         for g in self.all_groups() {
+            g.patch.iter_mut().for_each(|p| name(&mut p.sf));
             g.members.retain(|&m| m < 128);
             g.members.sort();
             g.members.dedup();
@@ -654,13 +709,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn soundfonts_of_another_machine() {
+        let dir = std::env::temp_dir().join(format!("uk-sf-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("own")).unwrap();
+        let here = |f: &str| dir.join(f).to_string_lossy().into_owned();
+        for f in ["main.sf2", "own/listed.sf2", "folder.sf2"] {
+            std::fs::write(here(f), "").unwrap();
+        }
+        let patch = |sf: &str| Some(Patch { sf: sf.into(), preset: None, name: String::new() });
+        let mut c = EngineCfg { extra_soundfonts: vec![r"C:\sf\listed.sf2".into()], ..Default::default() };
+        c.profiles[0].sf = r"C:\sf\listed.sf2".into(); // as 0.21 saved it
+        c.groups[0].patch = patch("/there/folder.sf2");
+        c.groups[1].patch = patch("gone.sf2");
+        let mut c = c.sanitize();
+        let (mut main, old) = ("/there/other.sf2".to_string(), [here("main.sf2"), here("own/listed.sf2")]);
+        let missing = c.find_soundfonts(&mut main, &old, std::slice::from_ref(&dir));
+        assert_eq!(main, here("main.sf2"));
+        assert_eq!(c.extra_soundfonts, [here("own/listed.sf2"), "/there/other.sf2".into(), here("folder.sf2"), "gone.sf2".into()]);
+        assert_eq!(missing, ["other.sf2", "gone.sf2"]);
+        assert_eq!((c.sf_for(None, 5), c.sf_for(Some(0), 5), c.sf_for(Some(1), 5)), (1, 3, 4));
+        // the missing file is picked later: it takes the place of its name
+        c.add_soundfont("/found/gone.sf2".into());
+        assert_eq!((c.extra_soundfonts.len(), c.extra_soundfonts[3].as_str()), (4, "/found/gone.sf2"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn routing_and_persistence() {
         let mut c = EngineCfg::default();
         c.buses.push(BusCfg { name: "Vocal".into(), channels: 1 << 8, gain: 1.0, speaker: Speaker::Left, fx: vec![FxSlot::new(FxKind::Echo)] });
         assert_eq!((c.bus_of(8), c.bus_of(0)), (1, 0));
         c.extra_soundfonts = vec!["/sf/a.sf2".into(), "/sf/b.sf2".into()];
         let pat = |sf: &str, preset: Option<(u16, u8)>| Some(Patch { sf: sf.into(), preset, name: String::new() });
-        c.groups[5].patch = pat("/sf/a.sf2", None); // Bass: whole extra SoundFont 1
+        c.groups[5].patch = pat("a.sf2", None); // Bass: whole extra SoundFont 1
 
         let json = serde_json::to_string(&c).unwrap();
         let back: EngineCfg = serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize();
@@ -676,7 +757,7 @@ mod tests {
         // SoundFonts by file: unknown files and "no sound" play from the default one
         assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3), c.sf_for(Some(5), 1)), (1, 0, 0, 0));
         // a profile SoundFont applies to groups without their own pick (and to ungrouped notes)
-        c.profiles[0].sf = "/sf/b.sf2".into();
+        c.profiles[0].sf = "b.sf2".into();
         assert_eq!((c.sf_for(Some(5), 3), c.sf_for(Some(0), 3), c.sf_for(None, 3)), (1, 2, 2));
         assert_eq!(c.used_soundfonts(3), vec![0, 1, 2]);
         let p = c.extra_soundfonts[1].clone();
@@ -685,12 +766,12 @@ mod tests {
         assert!(uses > 0 && c.soundfont_uses(&p) == 0);
         assert_eq!((c.profiles[0].sf.as_str(), c.sf_for(Some(0), 3)), ("", 0));
         c.extra_soundfonts.push("/sf/b.sf2".into());
-        c.groups[0].patch = pat("/gone.sf2", Some((0, 3)));
+        c.groups[0].patch = pat("gone.sf2", Some((0, 3)));
         assert_eq!(c.sf_for(Some(0), 3), 0);
         // profiles: a new one copies the active groups; each keeps its own groups, sounds and faders
         c.add_profile("ลูกทุ่ง".into());
-        assert_eq!((c.profile, c.groups[5].patch.clone(), c.profiles[1].groups.len()), (1, pat("/sf/a.sf2", None), 0));
-        c.groups[5].patch = pat("/sf/b.sf2", Some((0, 33)));
+        assert_eq!((c.profile, c.groups[5].patch.clone(), c.profiles[1].groups.len()), (1, pat("a.sf2", None), 0));
+        c.groups[5].patch = pat("b.sf2", Some((0, 33)));
         c.groups[5].strip.gain = 0.3;
         c.groups.pop();
         assert_eq!(c.used_soundfonts(3), vec![0, 2]);
@@ -717,8 +798,8 @@ mod tests {
         )
         .unwrap();
         let v1 = v1.sanitize();
-        assert_eq!((v1.profile, v1.groups[0].patch.as_ref().map(|p| p.preset), v1.groups[1].patch.as_ref().map(|p| p.sf.as_str())), (1, Some(Some((0, 4))), Some("/x.sf2")));
-        assert_eq!(v1.profiles[0].groups[0].patch.as_ref().map(|p| p.sf.as_str()), Some("/x.sf2"));
+        assert_eq!((v1.profile, v1.groups[0].patch.as_ref().map(|p| p.preset), v1.groups[1].patch.as_ref().map(|p| p.sf.as_str())), (1, Some(Some((0, 4))), Some("x.sf2")));
+        assert_eq!(v1.profiles[0].groups[0].patch.as_ref().map(|p| p.sf.as_str()), Some("x.sf2"));
         // configs from before profiles drop the old SoundFont map and get the default profile
         let old: EngineCfg = serde_json::from_str(r#"{"sf_map":[2],"sf_maps":[[1]],"sf_preset":3}"#).unwrap();
         let old = old.sanitize();
