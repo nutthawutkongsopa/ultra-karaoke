@@ -33,7 +33,13 @@ mod ytcache;
 mod zipfile;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::platform::android::activity::AndroidApp;
+use winit::window::WindowId;
 
 /// Runs on a TV: watched from afar and worked with a remote.
 pub static IS_TV: AtomicBool = AtomicBool::new(false);
@@ -42,6 +48,56 @@ pub static IS_TV: AtomicBool = AtomicBool::new(false);
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_nutthawutkongsopa_ultrakaraoke_player_MainActivity_left(_env: *mut std::ffi::c_void, _activity: *mut std::ffi::c_void) {
     app::pause_all();
+}
+
+/// eframe's window, with the keys of a TV remote that egui has no name for and would drop.
+struct Window<'a>(eframe::EframeWinitApplication<'a>);
+
+impl ApplicationHandler<eframe::UserEvent> for Window<'_> {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, mut event: WindowEvent) {
+        if let WindowEvent::KeyboardInput { event: key, .. } = &mut event {
+            match key.logical_key {
+                Key::Named(NamedKey::MediaPlay) => key.logical_key = Key::Named(NamedKey::F5), // play, or go on
+                Key::Named(NamedKey::MediaPause) => key.logical_key = Key::Named(NamedKey::MediaPlayPause),
+                _ => {}
+            }
+        }
+        self.0.window_event(event_loop, id, event);
+    }
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.resumed(event_loop);
+    }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.suspended(event_loop);
+    }
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.0.new_events(event_loop, cause);
+    }
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: eframe::UserEvent) {
+        self.0.user_event(event_loop, event);
+    }
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        self.0.device_event(event_loop, id, event);
+    }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.about_to_wait(event_loop);
+    }
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.exiting(event_loop);
+    }
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.memory_warning(event_loop);
+    }
+}
+
+/// `eframe::run_native`, but through `Window`.
+fn run(android: AndroidApp, opts: eframe::NativeOptions) -> Result<(), winit::error::EventLoopError> {
+    let event_loop = EventLoop::<eframe::UserEvent>::with_user_event().with_android_app(android).build()?;
+    let app = eframe::create_native("Ultra Karaoke", opts, Box::new(|cc| {
+        cc.egui_ctx.set_embed_viewports(true); // there is only the one window
+        Ok(Box::new(app::App::new(cc)))
+    }), &event_loop);
+    event_loop.run_app(&mut Window(app))
 }
 
 #[unsafe(no_mangle)]
@@ -59,12 +115,9 @@ fn android_main(android: AndroidApp) {
             std::env::set_var("TMPDIR", &dir); // `std::env::temp_dir` is not writable for an app
         }
     }
-    let opts = eframe::NativeOptions { android_app: Some(android), ..Default::default() };
-    if let Err(e) = eframe::run_native("Ultra Karaoke", opts, Box::new(|cc| {
-        cc.egui_ctx.set_embed_viewports(true); // there is only the one window
-        Ok(Box::new(app::App::new(cc)))
-    })) {
-        eprintln!("eframe: {e}");
+    let opts = eframe::NativeOptions { android_app: Some(android.clone()), ..Default::default() };
+    if let Err(e) = run(android, opts) {
+        eprintln!("event loop: {e}");
     }
     // Android keeps the process after the window closes, and a second start would meet the old statics
     std::process::exit(0);
