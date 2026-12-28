@@ -57,6 +57,7 @@ const KEYS: &[(&str, &str)] = &[
 const USAGE: &str = "usage: ultra-karaoke [song files...]    open the player; the files are queued and played
        ultra-karaoke settings <command>  read and change settings (`settings --help` lists the commands)
        ultra-karaoke vst-info <file>     print the VST plugins in a file as JSON
+       ultra-karaoke --debug             open the player and log what it does (Windows: to %APPDATA%\\ultra-karaoke\\debug.log)
        ultra-karaoke --help              show this help";
 
 const HELP: &str = "usage: ultra-karaoke settings <command>

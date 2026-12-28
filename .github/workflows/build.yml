@@ -85,7 +85,6 @@ jobs:
           path: files
       - shell: pwsh
         run: |
-          Copy-Item packaging\windows\* files
           $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" "/DFiles=$PWD\files" "/O$PWD" packaging\setup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -112,7 +111,7 @@ jobs:
           cp packaging/linux/* linux/
           tar -czf ultra-karaoke-linux-x86_64.tar.gz -C linux .
           rm -r artifacts/ultra-karaoke-tools-Windows/win7 # only the setup can choose by system
-          cp artifacts/ultra-karaoke-Windows/* artifacts/ultra-karaoke-tools-Windows/* packaging/windows/* windows/
+          cp artifacts/ultra-karaoke-Windows/* artifacts/ultra-karaoke-tools-Windows/* windows/
           zip -j ultra-karaoke-windows-x86_64.zip windows/*
           mv artifacts/setup/ultra-karaoke-setup-x86_64.exe .
       - uses: softprops/action-gh-release@v2

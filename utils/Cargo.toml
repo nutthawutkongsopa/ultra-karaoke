@@ -1,5 +1,6 @@
 [package]
 name = "ultra-karaoke-utils"
+build = "../build.rs"
 version = "0.1.0"
 license = "MIT"
 description = "Make karaoke songs: remove vocals, split Thai words, time lyrics"
