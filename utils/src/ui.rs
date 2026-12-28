@@ -1816,31 +1816,28 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, #[cfg(windows)] _gl: Option<&eframe::glow::Context>) {
         self.player = None;
         let _ = std::fs::remove_dir_all(temp_dir());
     }
 }
 
 pub fn run(file: Option<PathBuf>) -> eframe::Result {
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Ultra Karaoke Utils")
-            .with_app_id("ultra-karaoke-utils")
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-utils.png")).unwrap_or_default())
-            .with_inner_size([1280.0, 800.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Ultra Karaoke Utils")
+        .with_app_id("ultra-karaoke-utils")
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-utils.png")).unwrap_or_default())
+        .with_inner_size([1280.0, 800.0]);
+    crate::theme::run_native(
         "Ultra Karaoke Utils",
-        opts,
-        Box::new(|cc| {
+        viewport,
+        |cc| {
             let mut app = App::new(cc);
-            if let Some(f) = file {
-                app.open(f);
+            if let Some(f) = &file {
+                app.open(f.clone());
             }
             Ok(Box::new(app))
-        }),
+        },
     )
 }
 

@@ -24,3 +24,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10"
 ureq = "3.6.0"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38.1", features = ["glow"] } # for theme::run_native
+egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] } # Windows 7 has no font with ⏸ and ♩
+windows-sys = { version = "0.61.2", features = ["Win32_System_Com_Urlmon"] } # for media.rs

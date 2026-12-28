@@ -26,7 +26,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=6.1sp1
 ChangesEnvironment=yes
 ; the uninstaller offers to delete the settings of the user who runs it
 UsedUserAreasWarning=no
@@ -55,7 +55,14 @@ en.Purge=Also delete your settings, song list, mixer profiles and YouTube cache?
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
-Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\*"; Excludes: "libmpv-2.dll,yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion; MinVersion: 10.0
+Source: "{#Files}\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion; MinVersion: 10.0
+; Windows 7 and 8: builds that run there, and the C runtime Windows 10 brings itself
+Source: "{#Files}\win7\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion; OnlyBelowVersion: 10.0
+Source: "{#Files}\win7\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion; OnlyBelowVersion: 10.0
+; kept when there: in use while the player runs, and any version does
+Source: "{#Files}\win7\*"; Excludes: "libmpv-2.dll,yt-dlp.exe"; DestDir: "{app}"; Flags: onlyifdoesntexist; OnlyBelowVersion: 10.0
 
 [INI]
 ; src/update.rs reads this to update in the same mode
@@ -201,6 +208,10 @@ begin
     MoveAside('yt-dlp.exe');
     MoveAside('libmpv-2.dll');
     MoveAside('vulkan-1.dll');
+    MoveAside('vcruntime140.dll');
+    MoveAside('vcruntime140_1.dll');
+    MoveAside('msvcp140.dll');
+    MoveAside('msvcp140_1.dll');
   end else if CurStep = ssPostInstall then begin
     Installed := True;
     SetPath(True);
@@ -221,6 +232,10 @@ begin
     PutBack('yt-dlp.exe');
     PutBack('libmpv-2.dll');
     PutBack('vulkan-1.dll');
+    PutBack('vcruntime140.dll');
+    PutBack('vcruntime140_1.dll');
+    PutBack('msvcp140.dll');
+    PutBack('msvcp140_1.dll');
   except
     { cancelled before a folder was chosen: nothing was moved }
   end;

@@ -17,6 +17,22 @@ pub const OK: Color32 = Color32::from_rgb(90, 220, 140);
 
 pub const ANDROID: bool = cfg!(target_os = "android");
 
+/// Opens the program's window. Old graphics cards on Windows have only OpenGL 2, too little for wgpu: glow draws there.
+#[cfg(not(target_os = "android"))]
+pub fn run_native(name: &str, viewport: egui::ViewportBuilder, app: impl Fn(&eframe::CreationContext) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>>) -> eframe::Result {
+    let run = |opts: eframe::NativeOptions| eframe::run_native(name, eframe::NativeOptions { viewport: viewport.clone(), ..opts }, Box::new(|cc| app(cc)));
+    let r = run(Default::default());
+    #[cfg(windows)]
+    if let Err(eframe::Error::Wgpu(first)) = r {
+        return run(eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() }).inspect_err(|e| {
+            // there is no console to read the error in
+            let text = format!("เปิดหน้าต่างไม่ได้ กรุณาติดตั้งไดรเวอร์การ์ดจอ (OpenGL 2.0 ขึ้นไป)\nCould not open the window. Please install the graphics card's driver (OpenGL 2.0 or later).\n\n{first}\n{e}");
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(name).set_description(text).show();
+        });
+    }
+    r
+}
+
 /// A phone or tablet, worked by its screen.
 pub fn touch() -> bool {
     #[cfg(target_os = "android")]
