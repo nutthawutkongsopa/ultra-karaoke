@@ -662,7 +662,7 @@ impl App {
             app.check_updates();
         }
         // files given on the command line (or "open with") are queued straight away
-        for a in std::env::args_os().skip(1) {
+        for a in std::env::args_os().skip(1).filter(|a| a != "--debug") {
             let p = Path::new(&a);
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ukp")) {
                 app.open_playlist(p, 0.0);
@@ -2768,6 +2768,11 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_os = "android"))]
+        {
+            static DRAWN: std::sync::Once = std::sync::Once::new();
+            DRAWN.call_once(|| log::info!("first picture"));
+        }
         #[cfg(target_os = "android")]
         if self.picture.is_none()
             && let Some(p) = _frame.gl().cloned().and_then(|gl| crate::media::Picture::new(gl).ok())

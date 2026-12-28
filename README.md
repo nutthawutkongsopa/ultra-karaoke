@@ -181,6 +181,10 @@ ultra-karaoke settings export backup.json       # / import backup.json
 
 คีย์ที่ไม่รู้จัก JSON ของ `engine` ที่อ่านไม่ได้ และชื่อโปรไฟล์ที่ไม่มีอยู่ จะถูกปฏิเสธ (exit code 2) บน Windows ผลลัพธ์จะออกเมื่อส่งต่อผ่าน pipe เช่น `ultra-karaoke.exe settings list | more` เพราะตัวโปรแกรมเป็นแอปหน้าต่าง
 
+## เปิดแล้วไม่ขึ้นอะไรเลย
+
+สั่ง `ultra-karaoke --debug` แล้วดูบรรทัดท้าย ๆ ของ log: Linux ออกทางเทอร์มินัล ส่วน Windows เขียนลงไฟล์ `%APPDATA%\ultra-karaoke\debug.log` (เขียนใหม่ทุกครั้งที่เปิดด้วย `--debug`) บอกรุ่น การ์ดจอที่พบ ข้อผิดพลาด และชื่อไฟล์ที่ทำให้โปรแกรมล้ม ถ้าไม่มีไฟล์นี้เลย แปลว่า Windows ไม่ได้เริ่มโปรแกรม เช่น ไฟล์ DLL หาย
+
 ## ใช้งาน
 
 ```sh

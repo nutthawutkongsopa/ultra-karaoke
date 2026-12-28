@@ -23,13 +23,21 @@ pub fn run_native(name: &str, viewport: egui::ViewportBuilder, app: impl Fn(&efr
     let run = |opts: eframe::NativeOptions| eframe::run_native(name, eframe::NativeOptions { viewport: viewport.clone(), ..opts }, Box::new(|cc| app(cc)));
     let r = run(Default::default());
     #[cfg(windows)]
-    if let Err(eframe::Error::Wgpu(first)) = r {
-        return run(eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() }).inspect_err(|e| {
+    let r = {
+        let mut first = String::new();
+        let r = match r {
+            Err(eframe::Error::Wgpu(e)) => {
+                first = format!("{e}\n");
+                run(eframe::NativeOptions { renderer: eframe::Renderer::Glow, ..Default::default() })
+            }
+            r => r,
+        };
+        r.inspect_err(|e| {
             // there is no console to read the error in
-            let text = format!("เปิดหน้าต่างไม่ได้ กรุณาติดตั้งไดรเวอร์การ์ดจอ (OpenGL 2.0 ขึ้นไป)\nCould not open the window. Please install the graphics card's driver (OpenGL 2.0 or later).\n\n{first}\n{e}");
+            let text = format!("เปิดหน้าต่างไม่ได้ กรุณาติดตั้งไดรเวอร์การ์ดจอ (OpenGL 2.0 ขึ้นไป)\nCould not open the window. Please install the graphics card's driver (OpenGL 2.0 or later).\n\n{first}{e}");
             rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(name).set_description(text).show();
-        });
-    }
+        })
+    };
     r
 }
 

@@ -34,7 +34,7 @@ UsedUserAreasWarning=no
 CloseApplications=no
 WizardStyle=modern
 SetupIconFile=windows\ultra-karaoke.ico
-UninstallDisplayIcon={app}\ultra-karaoke.ico
+UninstallDisplayIcon={app}\ultra-karaoke.exe
 UninstallDisplayName={#Name}
 Compression=lzma2
 SolidCompression=yes
@@ -69,10 +69,10 @@ Source: "{#Files}\win7\*"; Excludes: "libmpv-2.dll,yt-dlp.exe"; DestDir: "{app}"
 Filename: "{app}\setup.ini"; Section: "setup"; Key: "mode"; String: "{code:Mode}"
 
 [Icons]
-Name: "{autoprograms}\Ultra Karaoke"; Filename: "{app}\ultra-karaoke.exe"; IconFilename: "{app}\ultra-karaoke.ico"
-Name: "{autoprograms}\Ultra Karaoke Utils"; Filename: "{app}\ultra-karaoke-utils.exe"; IconFilename: "{app}\ultra-karaoke-utils.ico"
-Name: "{autoprograms}\Ultra Karaoke Video"; Filename: "{app}\ultra-karaoke-video.exe"; IconFilename: "{app}\ultra-karaoke-video.ico"
-Name: "{autodesktop}\Ultra Karaoke"; Filename: "{app}\ultra-karaoke.exe"; IconFilename: "{app}\ultra-karaoke.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Ultra Karaoke"; Filename: "{app}\ultra-karaoke.exe"
+Name: "{autoprograms}\Ultra Karaoke Utils"; Filename: "{app}\ultra-karaoke-utils.exe"
+Name: "{autoprograms}\Ultra Karaoke Video"; Filename: "{app}\ultra-karaoke-video.exe"
+Name: "{autodesktop}\Ultra Karaoke"; Filename: "{app}\ultra-karaoke.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\ultra-karaoke.exe"; Description: "{cm:LaunchProgram,Ultra Karaoke}"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -80,6 +80,8 @@ Filename: "{app}\ultra-karaoke.exe"; Description: "{cm:LaunchProgram,Ultra Karao
 [InstallDelete]
 ; an install made by the old install.ps1 in the same folder becomes this one
 Type: files; Name: "{app}\uninstall.ps1"
+; up to 0.24.0 the icons were beside the programs
+Type: files; Name: "{app}\ultra-karaoke*.ico"
 
 [UninstallDelete]
 Type: files; Name: "{app}\setup.ini"
