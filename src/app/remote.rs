@@ -21,6 +21,8 @@ pub(super) struct Remote {
     undo: Value,
     /// When clients are next told what changed.
     next: f64,
+    /// When the ones that show meters are next sent the levels.
+    next_levels: f64,
 }
 
 fn percent(gain: f32) -> i64 {
@@ -66,6 +68,39 @@ fn mix(cfg: &mut EngineCfg, m: &Value) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The 16-channel mixer (F2): a value that is null goes back to the song's own. `false` = it does not fit.
+fn channel_strip(strips: &mut [crate::player::Strip; 16], m: &Value) -> bool {
+    let Some(s) = m["i"].as_u64().and_then(|i| strips.get_mut(usize::try_from(i).ok()?)) else { return false };
+    if m["reset"] == true {
+        *s = Default::default();
+    }
+    for (k, v) in [("program", &mut s.program), ("vol", &mut s.vol), ("pan", &mut s.pan), ("reverb", &mut s.reverb), ("chorus", &mut s.chorus)] {
+        match m.get(k) {
+            Some(Value::Null) => *v = None,
+            Some(n) => *v = n.as_i64().map(|n| n.clamp(0, 127) as u8).or(*v),
+            None => {}
+        }
+    }
+    s.mute = m["mute"].as_bool().unwrap_or(s.mute);
+    s.solo = m["solo"].as_bool().unwrap_or(s.solo);
+    true
+}
+
+/// A strip's picture, small.
+fn icon_png(icon: &str) -> Option<Vec<u8>> {
+    if let Some(b) = crate::icons::bytes(icon) {
+        return Some(b.to_vec());
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::open(icon).ok()?.thumbnail(128, 128).to_rgba8().write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+/// The instruments and drum kits a channel can be given; the same for every song.
+fn remote_patches() -> Value {
+    json!({"t": "patches", "programs": crate::gm::PROGRAMS.as_slice(), "families": crate::gm::GROUPS, "kits": crate::gm::DRUM_KITS})
 }
 
 impl App {
@@ -166,9 +201,16 @@ impl App {
             }
         }
         self.remote_mixed(mixed, now);
+        if now >= self.remote.next_levels && self.remote.clients.iter().any(|c| c.levels) {
+            self.remote.next_levels = now + 0.1;
+            let text = self.remote_levels().to_string();
+            for c in self.remote.clients.iter_mut().filter(|c| c.levels) {
+                c.update("levels", &text);
+            }
+        }
         if !self.remote.clients.is_empty() && (busy || now >= self.remote.next) {
             self.remote.next = now + 0.25;
-            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels()), ("genres", remote_genres())] {
+            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels()), ("genres", remote_genres()), ("patches", remote_patches()), ("strips", self.remote_strips())] {
                 let text = v.to_string();
                 for c in &mut self.remote.clients {
                     c.update(kind, &text);
@@ -355,6 +397,21 @@ impl App {
                 self.prefs.rhythm_on = m["on"].as_bool()?;
                 self.prefs.save(&self.db);
             }
+            "channel_strip" => {
+                self.with_player(|p| {
+                    if channel_strip(&mut p.strips, m) {
+                        p.apply_all(); // mute/solo on one strip changes the others too
+                    }
+                });
+            }
+            "levels" => self.remote.clients.iter_mut().find(|c| c.id == id)?.levels = m["on"].as_bool()?,
+            // only pictures the mixer shows: the name may be a file on this computer
+            "icon" => {
+                let icon = &self.prefs.engine.groups.iter().find(|g| !g.icon.is_empty() && m["icon"] == g.icon)?.icon;
+                let png = icon_png(icon)?;
+                let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+                self.remote.clients.iter().find(|c| c.id == id)?.send(&json!({"t": "icon", "icon": icon, "png": hex}));
+            }
             "fill" => self.play_fill(usize::try_from(int("n")?).ok().filter(|&n| n < crate::rhythm::FILLS)?, now),
             "solo" => self.toggle_solo(now),
             // the playing song goes with this profile from now on
@@ -430,10 +487,34 @@ impl App {
             "groups": cfg.groups.iter().enumerate().map(|(i, g)| json!({
                 "name": g.name, "drum": g.drum, "gain": percent(g.strip.gain), "mute": g.strip.mute, "solo": g.strip.solo,
                 "sound": Some(crate::mixer_ui::patch_label(cfg, i)).filter(|p| p.1).map_or(String::new(), |p| p.0),
-                "member": g.members.first(),
+                "member": g.members.first(), "icon": g.icon,
             })).collect::<Vec<_>>(),
             "buses": cfg.buses.iter().map(|b| json!({"name": b.name, "gain": percent(b.gain)})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Per channel: what sounds now, and which of it was set in the mixer rather than by the song.
+    fn remote_strips(&self) -> Value {
+        let strips = self.with_player(|p| {
+            (0..16u8).map(|ch| {
+                let (s, song) = (p.strips[ch as usize], p.song_fx(ch));
+                let set: Vec<_> = [("program", s.program), ("vol", s.vol), ("pan", s.pan), ("reverb", s.reverb), ("chorus", s.chorus)].into_iter().filter_map(|(k, v)| v.map(|_| k)).collect();
+                json!({
+                    "program": p.program(ch), "vol": s.vol.unwrap_or(song[0]), "pan": s.pan.unwrap_or(song[1]),
+                    "reverb": s.reverb.unwrap_or(song[2]), "chorus": s.chorus.unwrap_or(song[3]),
+                    "set": set,
+                    "mute": s.mute, "solo": s.solo, "used": p.used & (1 << ch) != 0,
+                })
+            }).collect::<Vec<_>>()
+        });
+        json!({"t": "strips", "strips": strips.unwrap_or_default()})
+    }
+
+    /// Lit segments of each meter in the mixers.
+    fn remote_levels(&self) -> Value {
+        let lit = |l: &[f32]| l.iter().map(|&l| crate::mixer_ui::lit(l)).collect::<Vec<_>>();
+        let (ch, groups, buses) = self.with_player(|p| (lit(&p.levels), lit(&p.inst_levels), lit(&p.bus_peaks))).unwrap_or_default();
+        json!({"t": "levels", "channels": ch, "groups": groups, "buses": buses})
     }
 
     fn remote_rhythms(&self) -> Value {
@@ -501,5 +582,18 @@ mod tests {
         assert!(mix(&mut cfg, &json!({"cmd": "profile", "i": 0, "of": t(crate::engine::DEFAULT_PROFILE)})) && cfg.profile == 0);
         assert!(mix(&mut cfg, &json!({"cmd": "mixer_reset"})) && !cfg.groups[3].strip.mute && cfg.groups[3].strip.gain == 1.0);
         assert!(mix(&mut cfg, &json!({"cmd": "bus", "i": 0, "of": "Main", "gain": 50})) && cfg.buses[0].gain == 0.5);
+    }
+
+    #[test]
+    fn channel_commands() {
+        let mut s = [crate::player::Strip::default(); 16];
+        assert!(channel_strip(&mut s, &json!({"i": 9, "vol": 999, "pan": -5, "program": 25, "mute": true})));
+        assert!((s[9].vol, s[9].pan, s[9].program, s[9].reverb, s[9].mute) == (Some(127), Some(0), Some(25), None, true));
+        assert!(channel_strip(&mut s, &json!({"i": 9, "vol": null, "pan": "x"})));
+        assert!((s[9].vol, s[9].pan, s[9].program, s[9].mute) == (None, Some(0), Some(25), true), "only what was sent changes");
+        for i in [json!(16), json!(-1), json!(null)] {
+            assert!(!channel_strip(&mut s, &json!({"i": i, "vol": 1})));
+        }
+        assert!(channel_strip(&mut s, &json!({"i": 9, "reset": true})) && s[9] == Default::default());
     }
 }

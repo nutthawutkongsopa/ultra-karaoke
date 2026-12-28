@@ -38,6 +38,8 @@ pub struct Client {
     pub results: (i64, Vec<Song>),
     /// The song it last took out of the queue, and from where.
     pub removed: Option<(usize, Song)>,
+    /// It shows meters now.
+    pub levels: bool,
     /// What it was last sent, per kind of message.
     sent: std::collections::HashMap<String, String>,
     out: Sender<String>,
@@ -170,7 +172,7 @@ fn serve(sock: TcpStream, id: u64, pin: &Mutex<String>, tx: &Sender<Event>, wake
     let _ = out.send(json!({"t": "hello", "name": host_name(), "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL}).to_string());
     sock.set_read_timeout(Some(Duration::from_secs(20))).ok()?; // the phone pings every 5 s
     let name = hello["name"].as_str().unwrap_or("Android").chars().take(40).collect();
-    tx.send(Event::Joined(Client { id, name, results: Default::default(), removed: None, sent: Default::default(), out: out.clone(), sock })).ok()?;
+    tx.send(Event::Joined(Client { id, name, results: Default::default(), removed: None, levels: false, sent: Default::default(), out: out.clone(), sock })).ok()?;
     wake();
     while let Some(m) = read(&mut r) {
         if m["cmd"] == "ping" {

@@ -588,7 +588,6 @@ const EN: &[(&str, &str)] = &[
     ("การตั้งค่าที่แก้ไขไว้ยังไม่ได้บันทึก", "The settings you changed have not been saved"),
     ("ไม่บันทึก", "Don't save"),
     ("ปิดเสียงช่องนี้", "Mute this channel"),
-    ("เดี่ยว", "Solo"),
     ("ฟังเฉพาะช่องนี้", "Hear only this channel"),
     ("ซ้าย-ขวา", "Pan"),
     ("ก้อง", "Reverb"),

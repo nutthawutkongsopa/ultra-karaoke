@@ -16,10 +16,15 @@ pub fn meter_pos(level: f32) -> f32 {
     if level <= 0.0 { 0.0 } else { ((20.0 * level.log10() + 48.0) / 48.0).clamp(0.0, 1.0) }
 }
 
+/// How many of the `SEGMENTS` are lit.
+pub fn lit(level: f32) -> usize {
+    (meter_pos(level) * SEGMENTS as f32).round() as usize
+}
+
 /// LED bar (green → yellow → red) with an optional peak-hold marker; vertical fills upwards.
 pub fn led(painter: &egui::Painter, r: Rect, level: f32, hold: Option<f32>, vertical: bool) {
     let n = SEGMENTS;
-    let lit = (meter_pos(level) * n as f32).round() as usize;
+    let lit = lit(level);
     let held = hold.map(|h| ((meter_pos(h) * n as f32).round() as usize).clamp(1, n) - 1);
     let gap = 2.0;
     for i in 0..n {
@@ -182,6 +187,11 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                         ui.add(egui::Label::new(sound).truncate().show_tooltip_when_elided(false)).on_hover_text(format!("{} {}", progs[c], patch_name(ch, progs[c])));
                         patch_combo(ui, ("ch", ch), ch, &mut s.program, t("ตามเพลง"), strip_w(96.0));
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().button_padding.x = 6.0;
+                            theme::toggle(ui, &mut s.mute, "M").on_hover_text(t("ปิดเสียงช่องนี้"));
+                            theme::toggle(ui, &mut s.solo, "S").on_hover_text(t("ฟังเฉพาะช่องนี้"));
+                        });
+                        ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
                             led(ui.painter(), r, levels[c], None, true);
                             ui.spacing_mut().slider_width = 120.0;
@@ -195,11 +205,6 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
                         // gold = set here; plain = the song's own level
                         ui.label(RichText::new(format!("{v}")).color(if s.vol.is_some() { theme::GOLD } else { theme::TEXT }))
                             .on_hover_text(if s.vol.is_some() { t("ตั้งเองในมิกเซอร์ กด คืนค่า เพื่อกลับไปใช้ระดับเสียงของเพลง") } else { t("ระดับเสียงตามเพลง") });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().button_padding.x = 6.0;
-                            theme::toggle(ui, &mut s.mute, t("ปิด")).on_hover_text(t("ปิดเสียงช่องนี้"));
-                            theme::toggle(ui, &mut s.solo, t("เดี่ยว")).on_hover_text(t("ฟังเฉพาะช่องนี้"));
-                        });
                         let f = fx[c];
                         knob(ui, t("ซ้าย-ขวา"), &mut s.pan, f[1], "Pan");
                         knob(ui, t("ก้อง"), &mut s.reverb, f[2], "Reverb");
