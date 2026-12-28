@@ -28,7 +28,7 @@ vst3 = "0.3.0"
 eframe = { version = "0.38.1", features = ["glow"] } # for theme::run_native
 egui = { version = "0.38.1", features = ["monochrome_emoji_fonts"] } # Windows 7 has no font with ⏸ and ♩
 # editor windows for VST plugins
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com_Urlmon", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 x11rb = "0.13.2"
