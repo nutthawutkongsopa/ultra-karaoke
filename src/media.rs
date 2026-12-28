@@ -108,6 +108,11 @@ fn api() -> Result<&'static Api, String> {
     API.get_or_init(load_api).as_ref().map_err(Clone::clone)
 }
 
+/// Why no MP3 or video can play here: libmpv is not there, or not a usable one.
+pub fn missing() -> Option<String> {
+    api().err()
+}
+
 /// yt-dlp put next to the player (the way libmpv is on Windows); `None` = the one on PATH.
 pub fn bundled_ytdlp() -> Option<PathBuf> {
     let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
@@ -269,6 +274,16 @@ fn certificates() {
     });
 }
 
+/// libmpv trusts only the root certificates already in Windows' store. A new Windows lacks Google's until
+/// one of its own functions connects there, so make one do that.
+#[cfg(windows)]
+fn certificates() {
+    let url: Vec<u16> = "https://manifest.googlevideo.com/\0".encode_utf16().collect();
+    let mut file = [0u16; 260];
+    // SAFETY: a zero-ended string, and the length of the buffer. The page itself does not matter.
+    unsafe { windows_sys::Win32::System::Com::Urlmon::URLDownloadToCacheFileW(std::ptr::null_mut(), url.as_ptr(), file.as_mut_ptr(), file.len() as u32, 0, std::ptr::null_mut()) };
+}
+
 /// The mpv of the playing file.
 #[cfg(target_os = "android")]
 static OPEN: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
@@ -292,6 +307,8 @@ pub struct Media {
     /// What to pick once loaded: a side for a one-track file, a track number for the others.
     prefer: (Side, usize),
     failed: Option<String>,
+    /// Something was heard or seen.
+    started: bool,
     /// The streams of a YouTube song, while they are looked up.
     #[cfg(target_os = "android")]
     stream: Option<std::sync::mpsc::Receiver<Result<(String, Option<String>), String>>>,
@@ -306,7 +323,7 @@ impl Media {
         if mpv.is_null() {
             return Err("mpv_create failed".into());
         }
-        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, mix_from: 0.0, tracks: Vec::new(), track: 1, prefer: (Side::Both, 1), failed: None,
+        let mut m = Media { api, mpv, render: std::ptr::null_mut(), transpose: 0, speed: 1.0, side: Side::Both, vocal: None, mix_from: 0.0, tracks: Vec::new(), track: 1, prefer: (Side::Both, 1), failed: None, started: false,
             #[cfg(target_os = "android")]
             stream: None,
         };
@@ -342,6 +359,8 @@ impl Media {
             unsafe { (api.set_option)(mpv, k.as_ptr(), v.as_ptr()) };
         }
         if path.starts_with("https://") && !cfg!(target_os = "android") {
+            #[cfg(windows)]
+            std::thread::spawn(certificates); // done long before yt-dlp has found the streams
             // `ytdl` is off by default in libmpv. HLS first: YouTube refuses mpv the plain files (HTTP 403).
             // Frames are drawn by the CPU, so no 4K streams.
             let format = "bv[protocol^=m3u8][height<=?1080]+ba[protocol^=m3u8]/bv[height<=?1080]+ba/b";
@@ -597,7 +616,17 @@ impl Media {
     }
 
     pub fn done(&mut self) -> bool {
-        self.error().is_some() || self.get(c"eof-reached").as_deref() == Some("yes")
+        if self.error().is_some() {
+            return true;
+        }
+        let end = self.get(c"eof-reached").as_deref() == Some("yes");
+        if !end {
+            self.started |= self.elapsed() > 0.0;
+        } else if !self.started {
+            // mpv calls streams it could not open the end of the song
+            self.failed = Some("mpv: no stream could be opened".into());
+        }
+        end
     }
 
     /// Draw the newest video frame into `to`: its size, or `None` when nothing changed. Audio files never have one.
@@ -790,6 +819,11 @@ mod tests {
             wait("first track", || m.get(c"current-tracks/audio/id").as_deref() == Some("1"));
             std::fs::remove_file(mka).unwrap();
         }
+
+        // opened late, as the streams of YouTube are
+        let mut late = Media::open("edl://!new_stream;!no_clip;!delay_open,media_type=audio;/nonexistent.wav,length=5", None, 0.0).unwrap();
+        wait("late error", || late.done());
+        assert_eq!(late.error().as_deref(), Some("mpv: no stream could be opened"));
 
         let mut bad = Media::open("/nonexistent.mp3", None, 0.0).unwrap();
         wait("error", || bad.error().is_some());

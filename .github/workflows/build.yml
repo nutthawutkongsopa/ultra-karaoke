@@ -18,7 +18,8 @@ jobs:
           # 22.04: an older glibc, so the release binary also runs on older distros
           - os: ubuntu-22.04
             bin: ultra-karaoke
-          - os: windows-latest
+          # VS 2022: the runtime of later ones does not support Windows 7
+          - os: windows-2022
             bin: ultra-karaoke.exe
     runs-on: ${{ matrix.os }}
     steps:
@@ -26,6 +27,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-thai-tlwg libmpv1
+      # Windows 7: stands in for the functions it lacks. RUSTFLAGS, so all three programs and their crates get it
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/windows-7-flags.sh >> "$GITHUB_ENV"
       - run: cargo test
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
@@ -39,13 +44,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev fonts-thai-tlwg libmpv2 ffmpeg
+      # Windows 7: stands in for the functions it lacks. RUSTFLAGS, so all three programs and their crates get it
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/windows-7-flags.sh >> "$GITHUB_ENV"
       - run: cargo test -p ultra-karaoke-utils -p ultra-karaoke-video
       - run: cargo build --release -p ultra-karaoke-utils -p ultra-karaoke-video
       - if: runner.os == 'Windows'
@@ -61,6 +70,7 @@ jobs:
             target/release/ffmpeg*
             target/release/vulkan-LICENSE.txt
             target/release/yt-dlp.exe
+            target/release/win7
 
   # The Windows setup: the same files as the zip, for all users or only one.
   installer:
@@ -101,6 +111,7 @@ jobs:
           install -m755 artifacts/ultra-karaoke-Linux/* artifacts/ultra-karaoke-tools-Linux/* linux/ # artifacts lose the exec bit
           cp packaging/linux/* linux/
           tar -czf ultra-karaoke-linux-x86_64.tar.gz -C linux .
+          rm -r artifacts/ultra-karaoke-tools-Windows/win7 # only the setup can choose by system
           cp artifacts/ultra-karaoke-Windows/* artifacts/ultra-karaoke-tools-Windows/* packaging/windows/* windows/
           zip -j ultra-karaoke-windows-x86_64.zip windows/*
           mv artifacts/setup/ultra-karaoke-setup-x86_64.exe .

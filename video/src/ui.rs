@@ -601,7 +601,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| self.preview(ui));
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, #[cfg(windows)] _gl: Option<&eframe::glow::Context>) {
         if let Some(j) = &self.job {
             j.cancel.store(true, Ordering::Relaxed);
         }
@@ -610,19 +610,16 @@ impl eframe::App for App {
 }
 
 pub fn run() -> eframe::Result {
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Ultra Karaoke Video").with_app_id("ultra-karaoke-video").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-video.png")).unwrap_or_default()).with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 640.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
+    let viewport = egui::ViewportBuilder::default().with_title("Ultra Karaoke Video").with_app_id("ultra-karaoke-video").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/app-icon-video.png")).unwrap_or_default()).with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 640.0]);
+    crate::theme::run_native(
         "Ultra Karaoke Video",
-        opts,
-        Box::new(|cc| {
+        viewport,
+        |cc| {
             let data = library::data_dir();
             let _ = std::fs::create_dir_all(&data);
             let db = library::open(&data.join("library.db"))?;
             Ok(Box::new(App::new(cc, db)))
-        }),
+        },
     )
 }
 

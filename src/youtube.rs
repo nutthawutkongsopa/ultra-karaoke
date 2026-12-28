@@ -25,6 +25,12 @@ pub fn no_window(mut c: Command) -> Command {
     c
 }
 
+/// Whether yt-dlp is there to be started.
+pub fn installed() -> bool {
+    let run = command().arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    run.map(|mut c| stop(&mut c)).is_ok()
+}
+
 fn not_started(e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => t("ต้องติดตั้ง yt-dlp ก่อนจึงจะค้นใน YouTube ได้").to_string(),

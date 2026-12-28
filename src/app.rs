@@ -224,6 +224,8 @@ pub struct App {
     /// Delete-song dialog: (song, also delete its files).
     delete_confirm: Option<(Vec<Song>, bool)>,
     confirm_exit: bool,
+    /// A program or library that has to be installed first, told in a window.
+    missing: Option<String>,
     allow_close: bool,
     about_open: bool,
     /// The donation QR code, while its window is open.
@@ -417,8 +419,17 @@ fn output(prefs: &Prefs) -> Result<(cpal::Device, cpal::SupportedStreamConfig), 
         .and_then(|mut it| it.find(|d| !prefs.audio_device.is_empty() && d.to_string() == prefs.audio_device))
         .or_else(|| host.default_output_device())
         .ok_or("no audio output device")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    Ok((device, supported))
+    let supported = device.default_output_config();
+    // Windows 7 cannot open "whatever the default is", only the device that is it now
+    #[cfg(windows)]
+    if supported.is_err()
+        && let Ok(id) = device.id()
+        && let Some(d) = host.output_devices().ok().and_then(|mut it| it.find(|d| d.id().is_ok_and(|i| i == id)))
+    {
+        let supported = d.default_output_config().map_err(|e| e.to_string())?;
+        return Ok((d, supported));
+    }
+    Ok((device, supported.map_err(|e| e.to_string())?))
 }
 
 /// Play `player` on the device, at the rate the player was made for.
@@ -608,6 +619,7 @@ impl App {
             ports: Vec::new(),
             delete_confirm: None,
             confirm_exit: false,
+            missing: None,
             allow_close: false,
             about_open: false,
             donate: None,
@@ -666,7 +678,7 @@ impl App {
 
     /// A dialog that owns the keyboard is open.
     fn modal(&self) -> bool {
-        self.delete_confirm.is_some() || self.confirm_exit || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some()
+        self.delete_confirm.is_some() || self.confirm_exit || self.missing.is_some() || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some()
     }
 
     fn toast(&mut self, now: f64, msg: impl Into<String>) {
@@ -867,6 +879,10 @@ impl App {
                         self.now = Some(Now { lines: library::media_lines(&song), song, vocal_ch: 8, start: 0 });
                         self.detail_until = f64::INFINITY;
                         return;
+                    }
+                    Err(e) if media::missing().is_some() => {
+                        let how = t(if cfg!(windows) { "ไม่พบ libmpv-2.dll จึงเล่น MP3 วิดีโอ และ YouTube ไม่ได้\nกรุณาติดตั้ง Ultra Karaoke ใหม่" } else { "ไม่พบ libmpv จึงเล่น MP3 วิดีโอ และ YouTube ไม่ได้\nกรุณาติดตั้ง libmpv แล้วเปิดโปรแกรมใหม่" });
+                        self.missing = Some(format!("{how}\n\n{e}"));
                     }
                     Err(e) => self.toast(0.0, format!("{}: {e}", song.title)),
                 }
@@ -1213,7 +1229,16 @@ impl App {
             Ok(songs) if songs.is_empty() && self.yt_in.is_some() => self.yt_note = t("ไม่พบคาราโอเกะเพลงนี้ในช่องนี้ ลบคำค้นให้หมดแล้วกด Backspace เพื่อค้นทุกช่อง").into(),
             Ok(songs) if songs.is_empty() => self.yt_note = t("ไม่พบคาราโอเกะ official ของเพลงนี้ ลองใส่ชื่อศิลปินด้วย วางลิงก์คลิป หรือเพิ่มช่องที่ F12 › การค้นหา").into(),
             Ok(songs) => self.results = songs,
-            Err(e) => self.yt_note = e,
+            Err(e) => {
+                self.yt_note = e;
+                self.check_ytdlp();
+            }
+        }
+    }
+
+    fn check_ytdlp(&mut self) {
+        if !ANDROID && !crate::youtube::installed() {
+            self.missing = Some(t(if cfg!(windows) { "ไม่พบ yt-dlp.exe จึงค้นและเล่นจาก YouTube ไม่ได้\nกรุณาติดตั้ง Ultra Karaoke ใหม่" } else { "ไม่พบ yt-dlp จึงค้นและเล่นจาก YouTube ไม่ได้\nกรุณาติดตั้ง yt-dlp" }).into());
         }
     }
 
@@ -1775,6 +1800,15 @@ impl App {
                     }
                 });
             });
+        }
+        if let Some(text) = &self.missing {
+            let r = egui::Modal::new(egui::Id::unique("missing")).show(ctx, |ui| {
+                ui.label(text);
+                ui.button(t("ตกลง")).clicked() // not Enter: the press that picked the song would close it at once
+            });
+            if r.inner || r.should_close() {
+                self.missing = None;
+            }
         }
         if let Some(qr) = &self.donate {
             let r = egui::Modal::new(egui::Id::unique("donate")).show(ctx, |ui| {
@@ -2699,7 +2733,7 @@ fn byline(s: &Song, transpose: i32) -> String {
 }
 
 impl eframe::App for App {
-    fn on_exit(&mut self, #[cfg(target_os = "android")] _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, #[cfg(any(target_os = "android", windows))] _gl: Option<&eframe::glow::Context>) {
         self.stop_cache();
         if let Some(a) = self.adding.take_if(|a| a.online.is_some()) {
             a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
@@ -2808,6 +2842,9 @@ impl eframe::App for App {
                 if let Some(e) = m.error() {
                     let online = self.now.as_ref().is_some_and(|n| n.song.kind == "YOUTUBE");
                     self.toast(now, if online { format!("{} ({e})", t(if ANDROID { "เล่นจาก YouTube ไม่ได้" } else { "เล่นจาก YouTube ไม่ได้ ลองอัปเดต yt-dlp" })) } else { e });
+                    if online {
+                        self.check_ytdlp();
+                    }
                 }
                 done
             }

@@ -1053,6 +1053,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "egui_system_font_provider",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -4268,7 +4269,7 @@ dependencies = [
 
 [[package]]
 name = "ultra-karaoke"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "chrono",
  "cosmic-text",
