@@ -200,6 +200,9 @@ pub struct App {
     sf_path: String,
     dirs: String,
     on_top_applied: Option<bool>,
+    /// Told whether the window is the active one, and what it was told last.
+    #[cfg(not(target_os = "android"))]
+    awake: (std::sync::mpsc::Sender<bool>, bool),
     mixer_open: bool,
     synth_open: bool,
     /// Mixer tab: 0 channels, 1 instrument families, 2 patch locks.
@@ -603,6 +606,8 @@ impl App {
             sf_path,
             dirs,
             on_top_applied: None,
+            #[cfg(not(target_os = "android"))]
+            awake: (crate::awake::start(), false),
             mixer_open: false,
             synth_open: false,
             mixer_tab: 0,
@@ -2765,6 +2770,15 @@ impl eframe::App for App {
     #[cfg(target_os = "android")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.android_input(ctx, raw);
+    }
+
+    /// Unlike `ui`, also runs while the window is minimized.
+    #[cfg(not(target_os = "android"))]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let active = ctx.input(|i| i.viewport().focused == Some(true) && i.viewport().minimized != Some(true));
+        if std::mem::replace(&mut self.awake.1, active) != active {
+            let _ = self.awake.0.send(active);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
