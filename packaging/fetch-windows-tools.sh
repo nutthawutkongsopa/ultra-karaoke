@@ -65,8 +65,8 @@ cp "$tmp/yt-dlp_win7.exe" "$out/win7/yt-dlp.exe"
 # the C runtime, a part of Windows since 10
 ucrt="$(ls -d "/c/Program Files (x86)/Windows Kits/10/Redist"/10.*/ucrt/DLLs/x64 | sort -V | tail -1)"
 cp "$ucrt"/*.dll "$out/win7/"
-# dashes, not slashes: Git Bash would turn those into paths
-rustc --crate-type cdylib --target x86_64-pc-windows-msvc -Cpanic=abort -o "$out/win7/combase.dll" \
+# dashes, not slashes: Git Bash would turn those into paths. Rust's own lld: link.exe looks for the forwarded functions
+rustc --crate-type cdylib --target x86_64-pc-windows-msvc -Cpanic=abort -Clinker=rust-lld -Clinker-flavor=lld-link -o "$out/win7/combase.dll" \
     -Clink-args="-NOENTRY -NODEFAULTLIB -EXPORT:CoTaskMemAlloc=ole32.CoTaskMemAlloc -EXPORT:CoTaskMemFree=ole32.CoTaskMemFree -EXPORT:CoCreateFreeThreadedMarshaler=ole32.CoCreateFreeThreadedMarshaler" \
     "$(dirname "$0")/combase.rs"
 rm -f "$out/win7"/combase.{pdb,dll.lib,dll.exp,lib,exp}
