@@ -31,6 +31,7 @@ const KEYS: &[(&str, &str)] = &[
     ("update_on_start", "1/0: check for a new version when the app starts"),
     ("on_top", "1/0: main window always on top"),
     ("second_screen", "1/0: show lyrics on a second screen"),
+    ("share", "1/0: let browsers on the local network watch the stage (http://<this computer>:47811)"),
     ("show_clock", "1/0: show the clock"),
     ("show_vu", "1/0: show the VU meter"),
     ("show_progress", "1/0: show the progress bar at the bottom"),

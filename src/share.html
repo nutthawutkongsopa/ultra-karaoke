@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="google" content="notranslate">
+<title>Ultra Karaoke</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+img,video{position:fixed;left:0;top:0;width:100%;height:100%;object-fit:contain}
+p{position:fixed;left:0;right:0;bottom:8%;margin:0;text-align:center;color:#ffcd46;font:20px sans-serif}
+</style>
+<video id="v" muted autoplay playsinline></video><img id="i" alt="" hidden><p id="p" hidden>{lost}</p>
+<script>
+// old syntax on purpose: browsers of older TVs
+var img = document.getElementById('i'), video = document.getElementById('v'), lost = document.getElementById('p');
+// H.264 through the browser's player, or JPEG pictures where that does not work (or for an address ending in #jpeg)
+var Source = window.MediaSource || window.ManagedMediaSource, TYPE = 'video/mp4; codecs="avc1.42c01f"', film;
+try { film = Source && Source.isTypeSupported(TYPE) && location.hash !== '#jpeg'; } catch (e) { film = false; }
+
+// ----- film: `take` gets the pieces, `bad` is called when the player gives up, with true when it only has to start again -----
+function player(bad) {
+  var source = new Source(), buffer = null, waiting = [], trimmed = 0;
+  video.disableRemotePlayback = true; // iPhones ask for it
+  video.src = URL.createObjectURL(source);
+  video.onerror = function () { bad(); };
+  source.addEventListener('sourceopen', function () {
+    if (buffer) return;
+    URL.revokeObjectURL(video.src);
+    try { buffer = source.addSourceBuffer(TYPE); } catch (e) { return bad(); }
+    buffer.addEventListener('updateend', function () { live(); feed(); });
+    feed();
+  });
+  function feed() {
+    if (!buffer || buffer.updating || !waiting.length) return;
+    try {
+      // removing goes on to the next complete picture, which can be 10 s further, and must not reach what plays
+      if (!trimmed) trimmed = video.currentTime;
+      if (video.currentTime - trimmed > 30) {
+        trimmed = video.currentTime;
+        return buffer.remove(0, trimmed - 25);
+      }
+      buffer.appendBuffer(waiting.shift());
+    } catch (e) { bad(); }
+  }
+  // Stay close to the newest picture: the sound is in the room already. How close a device can stay it shows by
+  // running dry. Jumping ahead is slow, as everything since the last complete picture is decoded first; playing
+  // faster is not.
+  var lead = 0.07, calm = Date.now();
+  video.onwaiting = function () {
+    if (Date.now() - calm > 300) lead = Math.min(lead + 0.05, 0.6);
+    calm = Date.now();
+  };
+  function live() {
+    var b = video.buffered, n = b.length - 1;
+    if (n < 0 || video.seeking) return;
+    if (video.currentTime < b.start(n)) { video.currentTime = b.start(n); return; } // some were left out
+    var late = b.end(n) - video.currentTime - lead;
+    if (late > 3) return bad(true);
+    video.playbackRate = late > 0.4 ? 1.5 : late > 0.2 ? 1.15 : late > 0.08 ? 1.05 : 1;
+    if (Date.now() - calm > 20000 && lead > 0.1) { lead -= 0.03; calm = Date.now(); }
+    if (video.paused && !document.hidden) play();
+  }
+  return function (piece) { waiting.push(piece); feed(); };
+}
+function play() {
+  var p = video.play();
+  if (p) p.catch(function () {}); // not before a tap, on some
+}
+
+// ----- pictures: of those that arrive while one is being put on screen only the newest is kept -----
+var url, busy = false, newest = null;
+function show() {
+  if (busy || !newest) return;
+  busy = true;
+  var old = url;
+  url = URL.createObjectURL(newest);
+  newest = null;
+  img.onload = img.onerror = function () { if (old) URL.revokeObjectURL(old); busy = false; show(); };
+  img.src = url;
+}
+function picture(data) { newest = new Blob([data], { type: 'image/jpeg' }); show(); }
+
+var failed = 0;
+function connect() {
+  var w = new WebSocket('ws://' + location.host + (film ? '/film' : '/ws')), timer, closed = false;
+  function gone() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    w.onmessage = w.onclose = null;
+    w.close();
+    lost.hidden = false;
+    setTimeout(connect, 1000);
+  }
+  function bad(again) {
+    if (closed) return;
+    if (!again && ++failed > 2) pictures();
+    gone();
+  }
+  function wait() { clearTimeout(timer); timer = setTimeout(gone, 10000); }
+  var take = film ? player(bad) : picture;
+  w.binaryType = 'arraybuffer';
+  w.onclose = gone;
+  w.onmessage = function (e) {
+    wait();
+    lost.hidden = true;
+    w.send(e.data.byteLength ? 'p' : 'b');
+    if (e.data.byteLength) take(e.data);
+  };
+  wait();
+}
+
+// Browsers have a wake lock to keep the screen on, but not for pages without https. They also leave it on while a
+// video plays: the film is one, and with pictures an empty one plays under them.
+function awake() {
+  if (document.hidden) return;
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(function () {});
+  play();
+}
+function pictures() {
+  film = false;
+  img.hidden = false;
+  var canvas = document.createElement('canvas'), pen = canvas.getContext('2d'), n = 0;
+  if (!canvas.captureStream) return;
+  canvas.width = canvas.height = 16;
+  setInterval(function () { pen.fillStyle = n++ % 2 ? '#000' : '#010101'; pen.fillRect(0, 0, 16, 16); }, 500);
+  video.onerror = null;
+  video.removeAttribute('src');
+  video.playbackRate = 1;
+  video.srcObject = canvas.captureStream();
+}
+if (!film) pictures();
+connect();
+awake();
+document.addEventListener('visibilitychange', awake);
+document.onclick = function () {
+  awake();
+  var e = document.documentElement, full = e.requestFullscreen || e.webkitRequestFullscreen;
+  if (full && !(document.fullscreenElement || document.webkitFullscreenElement)) full.call(e);
+};
+</script>
+</html>
