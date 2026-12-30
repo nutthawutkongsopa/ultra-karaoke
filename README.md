@@ -175,7 +175,7 @@ MP3/วิดีโอจัดโฟลเดอร์แบบเดียว�
 
 ## รีโมตบนมือถือ Android
 
-แอป [Ultra Karaoke Remote](https://github.com/nutthawutkongsopa/ultra-karaoke-remote) (Android 8 ขึ้นไป) ใช้มือถือค้นหาเพลงในคลังและ YouTube (วางลิงก์คลิปได้), เพิ่มช่อง YouTube, จัดคิว (ลำดับ คีย์ โปรไฟล์มิกเซอร์ ช่วงเมดเลย์), คุมการเล่น (คีย์ เทมโป เสียงร้อง ระดับเสียง), ปรับซินธ์มิกเซอร์และโปรไฟล์, เมดเลย์ (ในหน้าคิว) และจังหวะ/ท่อนส่ง โหลด APK ได้ที่[หน้า release](https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest)
+แอป [Ultra Karaoke Remote](https://github.com/nutthawutkongsopa/ultra-karaoke-remote) (Android 8 ขึ้นไป) ใช้มือถือค้นหาเพลงในคลังและ YouTube (วางลิงก์คลิปได้), เพิ่มช่อง YouTube, จัดคิว (ลำดับ คีย์ โปรไฟล์มิกเซอร์ ช่วงเมดเลย์), คุมการเล่น (คีย์ เทมโป เสียงร้อง ระดับเสียง), ปรับซินธ์มิกเซอร์ โปรไฟล์ และเอฟเฟกต์, เมดเลย์ (ในหน้าคิว) และจังหวะ/ท่อนส่ง โหลด APK ได้ที่[หน้า release](https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest)
 
 1. ที่เครื่องคาราโอเกะ: F12 › รีโมต ติ๊กเปิดใช้ แล้วกดบันทึก (ปิดไว้เป็นค่าเริ่มต้น) ถ้า Windows ถามเรื่อง firewall ให้อนุญาตสำหรับเครือข่ายส่วนตัว
 2. ที่มือถือซึ่งอยู่ Wi-Fi เดียวกัน: เลือกเครื่องที่แอปหาเจอ แล้วใส่ PIN 6 หลัก ถ้าไม่เจอให้ใส่ที่อยู่ที่หน้ารีโมตแสดงไว้

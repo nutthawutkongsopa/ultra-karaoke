@@ -4,6 +4,8 @@
 use super::*;
 use crate::theme::{MUTED, NAVY_2, TEXT};
 use egui::RawInput;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 #[derive(Default, PartialEq)]
 enum Menu {
@@ -57,6 +59,11 @@ pub(super) struct Tv {
     panel: Option<Rect>,
     /// Events for the next frame.
     later: Vec<Event>,
+    /// The song and whether it plays, as Java last heard: (title, artist, "1" or "0"); empty = nothing on.
+    /// Last: whether there is something to see, on this screen or a second one.
+    told: [String; 4],
+    /// Of the small window above other apps: how much smaller the stage is drawn there.
+    shrink: f32,
 }
 
 /// What `pause_all` stops.
@@ -66,8 +73,121 @@ pub(super) fn playing(p: &Arc<Mutex<Player>>) {
     *PLAYER.lock().unwrap() = Arc::downgrade(p);
 }
 
-/// The screen went to another app: stop singing behind it.
-pub fn pause_all() {
+/// The song goes on behind another app: `MainActivity` keeps a service for it.
+static KEEP: AtomicBool = AtomicBool::new(false);
+/// The window is a small one above other apps.
+pub static PIP: AtomicBool = AtomicBool::new(false);
+/// What the buttons outside the window asked for (`command`).
+static ASKED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// The app itself, which has to be reached without eframe too: that rests while there is no window.
+#[derive(Clone, Default)]
+pub struct Hosted(Rc<RefCell<Option<(App, egui::Context)>>>);
+
+impl Hosted {
+    pub fn set(&self, app: App, ctx: egui::Context) {
+        *self.0.borrow_mut() = Some((app, ctx));
+    }
+
+    /// The window is about to go.
+    pub fn hide(&self) {
+        media::HIDDEN.store(true, Ordering::Relaxed);
+        if let Some((App { media: Some(m), .. }, _)) = &mut *self.0.borrow_mut() {
+            m.hide();
+        }
+    }
+
+    pub fn show(&self) {
+        media::HIDDEN.store(false, Ordering::Relaxed);
+        KEEP.store(false, Ordering::Relaxed);
+    }
+
+    /// One round without the window.
+    pub fn run_hidden(&self) {
+        if let Some((app, ctx)) = &mut *self.0.borrow_mut() {
+            app.run(ctx);
+        }
+    }
+
+    fn with(&self, f: impl FnOnce(&mut App)) {
+        if let Some((app, _)) = &mut *self.0.borrow_mut() {
+            f(app);
+        }
+    }
+}
+
+impl eframe::App for Hosted {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.with(|a| a.on_exit(gl));
+    }
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
+        self.with(|a| a.raw_input_hook(ctx, raw));
+    }
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.with(|a| a.logic(ctx, frame));
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.with(|a| a.ui(ui, frame));
+    }
+}
+
+/// The song goes on without the window.
+pub fn kept() -> bool {
+    KEEP.load(Ordering::Relaxed)
+}
+
+/// Another app came to the front, or the service behind it ended. Without `keep`, stop singing there.
+pub fn left(keep: bool) {
+    KEEP.store(keep, Ordering::Relaxed);
+    if !keep {
+        pause_all();
+    }
+}
+
+/// From the notification, a headset, or a TV remote: see `MainActivity`'s constants.
+pub fn command(what: i32) {
+    ASKED.lock().unwrap().push(what);
+}
+
+impl App {
+    /// All there is in the small window above other apps: the stage, without what needs a touch.
+    pub(super) fn draw_small(&mut self, ctx: &egui::Context) {
+        let k = if self.tv.shrink > 0.0 { self.tv.shrink } else { 1.0 };
+        let rect = Rect::from_min_size(Pos2::ZERO, ctx.content_rect().size() / k);
+        let layer = egui::LayerId::new(egui::Order::Background, egui::Id::unique("small-stage"));
+        ctx.set_transform_layer(layer, egui::emath::TSTransform::from_scaling(k));
+        let mut ui = egui::Ui::new(ctx.clone(), layer.id, egui::UiBuilder::new().layer_id(layer).max_rect(rect));
+        self.draw_stage(&mut ui, false);
+    }
+
+    /// The buttons outside the window, and what they show.
+    pub(super) fn outside(&mut self) {
+        let asked = std::mem::take(&mut *ASKED.lock().unwrap());
+        for what in asked {
+            match what {
+                0 => self.set_playing(false),
+                1 => self.set_playing(true),
+                2 => self.skip(),
+                _ => self.play_previous(),
+            }
+        }
+        let tell = match &self.now {
+            Some(n) => {
+                let playing = self.media.as_ref().map(Media::playing).or_else(|| self.with_player(|p| p.playing));
+                let seen = self.video.is_some() || self.share.watched();
+                let flag = |on| String::from(if on { "1" } else { "0" });
+                [n.song.title.clone(), n.song.artist.clone(), flag(playing == Some(true)), flag(seen)]
+            }
+            None => Default::default(),
+        };
+        if tell != self.tv.told {
+            rfd::activity("song", &[&tell[0], &tell[1], &tell[2], &tell[3]]);
+            self.tv.told = tell;
+        }
+    }
+}
+
+fn pause_all() {
     if let Some(p) = PLAYER.lock().unwrap().upgrade() {
         p.lock().unwrap().set_playing(false);
     }
@@ -376,7 +496,13 @@ impl App {
     pub(super) fn android_input(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
         if let Some(h) = raw.screen_rect.map(|r| r.height() * ctx.zoom_factor()).filter(|h| *h > 0.0) {
             let fit = if touch() { (h / PHONE_POINTS).min(1.0) } else { h / TV_POINTS };
-            let zoom = fit * self.prefs.ui_scale;
+            let mut zoom = fit * self.prefs.ui_scale;
+            if PIP.load(Ordering::Relaxed) {
+                // the second screens' text is made at this size too, so it stays; the stage is shrunk instead (`draw_small`)
+                let full = zoom.max(1.0 / ctx.native_pixels_per_point().unwrap_or(1.0));
+                self.tv.shrink = zoom / full;
+                zoom = full;
+            }
             if (ctx.zoom_factor() - zoom).abs() > 0.01 {
                 ctx.set_zoom_factor(zoom);
             }

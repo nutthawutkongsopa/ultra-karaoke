@@ -4,6 +4,8 @@ use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(target_os = "android")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Lyric clock of a media song: `.cur` ticks as for NCN at a fixed 120 BPM, i.e. 48 per second.
@@ -284,6 +286,10 @@ fn certificates() {
     unsafe { windows_sys::Win32::System::Com::Urlmon::URLDownloadToCacheFileW(std::ptr::null_mut(), url.as_ptr(), file.as_mut_ptr(), file.len() as u32, 0, std::ptr::null_mut()) };
 }
 
+/// The window is gone, and its GL context with it.
+#[cfg(target_os = "android")]
+pub static HIDDEN: AtomicBool = AtomicBool::new(false);
+
 /// The mpv of the playing file.
 #[cfg(target_os = "android")]
 static OPEN: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
@@ -378,21 +384,13 @@ impl Media {
             return Err("mpv_initialize failed".into());
         }
         #[cfg(target_os = "android")]
-        let mut gl_init: [*mut c_void; 2] = [gl_proc as *mut c_void, std::ptr::null_mut()]; // mpv_opengl_init_params
-        #[cfg(target_os = "android")]
-        let mut params = [
-            RenderParam { kind: RENDER_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
-            RenderParam { kind: RENDER_OPENGL_INIT_PARAMS, data: gl_init.as_mut_ptr().cast() },
-            RenderParam { kind: 0, data: std::ptr::null_mut() },
-        ];
-        #[cfg(not(target_os = "android"))]
-        let mut params = [
-            RenderParam { kind: RENDER_API_TYPE, data: c"sw".as_ptr() as *mut c_void },
-            RenderParam { kind: 0, data: std::ptr::null_mut() },
-        ];
-        if unsafe { (api.render_create)(&mut m.render, mpv, params.as_mut_ptr()) } < 0 {
-            return Err("mpv: video renderer failed".into());
+        if HIDDEN.load(Ordering::Relaxed) {
+            m.set(c"vid", "no"); // `draw` turns it on
+        } else {
+            m.renderer()?;
         }
+        #[cfg(not(target_os = "android"))]
+        m.renderer()?;
         m.set_volume(volume);
         #[cfg(target_os = "android")]
         {
@@ -421,6 +419,38 @@ impl Media {
         }
         m.load(path)?;
         Ok(m)
+    }
+
+    /// Make what mpv draws with. On Android the window's GL context must be current.
+    fn renderer(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        let mut gl_init: [*mut c_void; 2] = [gl_proc as *mut c_void, std::ptr::null_mut()]; // mpv_opengl_init_params
+        #[cfg(target_os = "android")]
+        let mut params = [
+            RenderParam { kind: RENDER_API_TYPE, data: c"opengl".as_ptr() as *mut c_void },
+            RenderParam { kind: RENDER_OPENGL_INIT_PARAMS, data: gl_init.as_mut_ptr().cast() },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        #[cfg(not(target_os = "android"))]
+        let mut params = [
+            RenderParam { kind: RENDER_API_TYPE, data: c"sw".as_ptr() as *mut c_void },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        if unsafe { (self.api.render_create)(&mut self.render, self.mpv, params.as_mut_ptr()) } < 0 {
+            return Err("mpv: video renderer failed".into());
+        }
+        Ok(())
+    }
+
+    /// The window is going away, and its GL context with it: only the sound goes on. `draw` brings the picture back.
+    #[cfg(target_os = "android")]
+    pub fn hide(&mut self) {
+        self.set(c"vid", "no");
+        if !self.render.is_null() {
+            // SAFETY: made by `renderer`, with the same GL context still current.
+            unsafe { (self.api.render_free)(self.render) };
+            self.render = std::ptr::null_mut();
+        }
     }
 
     fn load(&self, path: &str) -> Result<(), String> {
@@ -633,6 +663,13 @@ impl Media {
     #[cfg(target_os = "android")]
     pub fn draw(&mut self, to: &mut Picture) -> Option<[usize; 2]> {
         use eframe::glow::{self, HasContext};
+        if self.render.is_null() {
+            if let Err(e) = self.renderer() {
+                eprintln!("{e}");
+                return None;
+            }
+            self.set(c"vid", "auto");
+        }
         if unsafe { (self.api.render_update)(self.render) } & 1 == 0 {
             return None;
         }

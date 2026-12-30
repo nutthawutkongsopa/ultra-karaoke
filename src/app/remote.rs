@@ -1,12 +1,15 @@
 //! What the phone remote may do (`crate::remote` carries the messages), and Settings › Remote.
 
 use super::*;
+use crate::engine::{FX_KINDS, FxSlot};
 use crate::remote::{self, Event, Server};
 use crate::theme;
 use egui::RichText;
 use serde_json::{Value, json};
 
 const RESULTS: usize = 200;
+/// Effects a phone can put in one chain.
+const CHAIN: usize = 16;
 const SETTINGS_OPEN: &str = "ปิดหน้าตั้งค่า (F12) ที่เครื่องก่อน";
 
 /// The remote's part of the app.
@@ -68,6 +71,81 @@ fn mix(cfg: &mut EngineCfg, m: &Value) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The chain of effects a command means: of all the sound ("master"), a bus or a mixer group.
+fn chain<'a>(cfg: &'a mut EngineCfg, m: &Value) -> Option<&'a mut Vec<FxSlot>> {
+    match m["at"].as_str()? {
+        "master" => Some(&mut cfg.master),
+        "bus" => place(m, cfg.buses.len(), |i| cfg.buses[i].name.clone()).map(|i| &mut cfg.buses[i].fx),
+        "group" => place(m, cfg.groups.len(), |i| cfg.groups[i].name.clone()).map(|i| &mut cfg.groups[i].fx),
+        _ => None,
+    }
+}
+
+/// An effect command changes `cfg`. `None`: it does not fit. Else the command that takes it back, when it removed one.
+fn effect(cfg: &mut EngineCfg, m: &Value) -> Option<Value> {
+    // the effects of all the sound are always the same ones, as on the player (F3)
+    let fixed = m["at"] == "master";
+    let fx = chain(cfg, m)?;
+    let set = |s: &mut FxSlot, k: usize, v: &Value| {
+        if let (Some(p), Some((_, lo, hi, _)), Some(v)) = (s.params.get_mut(k), s.kind.params().get(k), v.as_f64()) {
+            *p = (v as f32).clamp(*lo, *hi);
+        }
+    };
+    let index = |v: &Value| usize::try_from(v.as_u64()?).ok();
+    if let Some(kind) = m.get("add") {
+        if fixed || fx.len() >= CHAIN {
+            return None;
+        }
+        let mut s = FxSlot::new(*FX_KINDS.get(index(kind)?)?);
+        s.on = m["on"].as_bool().unwrap_or(true);
+        for (k, v) in m["values"].as_array().into_iter().flatten().enumerate() {
+            set(&mut s, k, v);
+        }
+        fx.insert(index(&m["fx"]).unwrap_or(fx.len()).min(fx.len()), s);
+        return Some(Value::Null);
+    }
+    let i = index(&m["fx"]).filter(|&i| i < fx.len())?;
+    let kind = FX_KINDS.iter().position(|k| *k == fx[i].kind); // none: a plugin
+    if m["kind"] != json!(kind) {
+        return None; // the chain is another one meanwhile
+    }
+    if let Some(d) = m["move"].as_i64() {
+        let to = i.checked_add_signed(d.signum() as isize).filter(|&to| !fixed && to < fx.len())?;
+        fx.swap(i, to);
+    } else if m["remove"] == true {
+        // a plugin could not be put back from here: a phone may not name files to load
+        let kind = kind.filter(|_| !fixed)?;
+        let s = fx.remove(i);
+        return Some(json!({"cmd": "fx", "at": m["at"], "i": m["i"], "of": m["of"], "fx": i, "add": kind, "on": s.on, "values": s.params}));
+    } else {
+        let s = &mut fx[i];
+        s.on = m["on"].as_bool().unwrap_or(s.on);
+        if m["reset"] == true {
+            s.params = FxSlot::new(s.kind).params;
+        }
+        if let Some(k) = index(&m["param"]) {
+            set(s, k, &m["value"]);
+        }
+    }
+    Some(Value::Null)
+}
+
+fn chain_json(at: &str, i: usize, name: &str, fx: &[FxSlot]) -> Value {
+    let fx = fx.iter().map(|s| json!({
+        "kind": FX_KINDS.iter().position(|k| *k == s.kind), "name": crate::fx_ui::slot_name(s), "on": s.on, "values": s.params,
+    }));
+    json!({"at": at, "i": i, "name": name, "fx": fx.collect::<Vec<_>>()})
+}
+
+/// The built-in effects and what can be set in them: (name, lowest, highest, usual).
+fn remote_fx_kinds() -> Value {
+    let kinds = FX_KINDS.iter().map(|k| {
+        let params = k.params().into_iter().map(|(name, lo, hi, usual)| json!([t(name), lo, hi, usual]));
+        json!({"name": t(k.name()), "eq": k.is_eq(), "params": params.collect::<Vec<_>>()})
+    });
+    json!({"t": "fx_kinds", "kinds": kinds.collect::<Vec<_>>()})
 }
 
 /// The 16-channel mixer (F2): a value that is null goes back to the song's own. `false` = it does not fit.
@@ -175,9 +253,16 @@ impl App {
                     self.remote_added(id, &text, bad);
                 }
                 Event::Msg(id, m) => {
-                    let mixer = matches!(m["cmd"].as_str(), Some("strip" | "bus" | "profile" | "mixer_reset"));
+                    let mixer = matches!(m["cmd"].as_str(), Some("strip" | "bus" | "profile" | "mixer_reset" | "fx"));
                     if mixer && self.settings_saved.is_none() {
-                        mix(mixed.get_or_insert_with(|| self.prefs.engine.clone()), &m);
+                        let cfg = mixed.get_or_insert_with(|| self.prefs.engine.clone());
+                        if m["cmd"] != "fx" {
+                            mix(cfg, &m);
+                        } else if let Some(undo) = effect(cfg, &m).filter(|u| !u.is_null())
+                            && let Some(c) = self.remote.clients.iter().find(|c| c.id == id)
+                        {
+                            c.send(&json!({"t": "say", "text": t("เอาเอฟเฟกต์ออกแล้ว"), "undo": undo}));
+                        }
                         continue;
                     }
                     self.remote_mixed(mixed.take(), now);
@@ -210,7 +295,7 @@ impl App {
         }
         if !self.remote.clients.is_empty() && (busy || now >= self.remote.next) {
             self.remote.next = now + 0.25;
-            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels()), ("genres", remote_genres()), ("patches", remote_patches()), ("strips", self.remote_strips())] {
+            for (kind, v) in [("state", self.remote_state()), ("queue", self.remote_queue()), ("mixer", self.remote_mixer()), ("rhythms", self.remote_rhythms()), ("channels", self.remote_channels()), ("genres", remote_genres()), ("patches", remote_patches()), ("fx_kinds", remote_fx_kinds()), ("effects", self.remote_effects()), ("strips", self.remote_strips())] {
                 let text = v.to_string();
                 for c in &mut self.remote.clients {
                     c.update(kind, &text);
@@ -493,6 +578,14 @@ impl App {
         })
     }
 
+    fn remote_effects(&self) -> Value {
+        let cfg = &self.prefs.engine;
+        let mut chains = vec![chain_json("master", 0, t("เสียงรวม"), &cfg.master)];
+        chains.extend(cfg.buses.iter().enumerate().map(|(i, b)| chain_json("bus", i, &b.name, &b.fx)));
+        chains.extend(cfg.groups.iter().enumerate().map(|(i, g)| chain_json("group", i, &g.name, &g.fx)));
+        json!({"t": "effects", "chains": chains})
+    }
+
     /// Per channel: what sounds now, and which of it was set in the mixer rather than by the song.
     fn remote_strips(&self) -> Value {
         let strips = self.with_player(|p| {
@@ -530,7 +623,7 @@ impl App {
     /// Settings › Remote.
     pub(super) fn page_remote(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.prefs.remote, t("ควบคุมจากมือถือ Android ได้"));
-        theme::help(ui, t("ค้นหาเพลง จัดคิว ปรับซินธ์มิกเซอร์ และเมดเลย์จากแอป Ultra Karaoke Remote มือถือต้องอยู่ Wi-Fi เดียวกับเครื่องนี้"));
+        theme::help(ui, t("ค้นหาเพลง จัดคิว ปรับซินธ์มิกเซอร์ เอฟเฟกต์ และเมดเลย์จากแอป Ultra Karaoke Remote มือถือต้องอยู่ Wi-Fi เดียวกับเครื่องนี้"));
         theme::help(ui, t("ข้อมูลไม่ได้เข้ารหัส ใช้กับเครือข่ายในบ้านหรือที่ไว้ใจได้เท่านั้น"));
         ui.add_space(8.0);
         if !self.remote.error.is_empty() {
@@ -582,6 +675,39 @@ mod tests {
         assert!(mix(&mut cfg, &json!({"cmd": "profile", "i": 0, "of": t(crate::engine::DEFAULT_PROFILE)})) && cfg.profile == 0);
         assert!(mix(&mut cfg, &json!({"cmd": "mixer_reset"})) && !cfg.groups[3].strip.mute && cfg.groups[3].strip.gain == 1.0);
         assert!(mix(&mut cfg, &json!({"cmd": "bus", "i": 0, "of": "Main", "gain": 50})) && cfg.buses[0].gain == 0.5);
+    }
+
+    #[test]
+    fn effect_commands() {
+        let mut cfg = EngineCfg::default();
+        // all the sound: EQ 31, reverb, chorus, to turn on and set but not to add, move or remove
+        let master = |more: Value| {
+            let mut m = json!({"cmd": "fx", "at": "master", "fx": 1, "kind": 2});
+            m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            m
+        };
+        assert!(effect(&mut cfg, &master(json!({"on": true, "param": 0, "value": 9}))).is_some());
+        assert!(cfg.master[1].on && cfg.master[1].params[0] == 1.0, "kept in its range");
+        assert!(effect(&mut cfg, &master(json!({"reset": true}))).is_some() && cfg.master[1].params[0] == 0.6 && cfg.master[1].on);
+        for m in [master(json!({"remove": true})), master(json!({"move": 1})), master(json!({"add": 4})), master(json!({"kind": 3})), master(json!({"fx": 9})), json!({"at": "x"}), json!([])] {
+            assert!(effect(&mut cfg, &m).is_none(), "{m}");
+        }
+        effect(&mut cfg, &master(json!({"param": 99, "value": 1})));
+        effect(&mut cfg, &master(json!({"param": 0, "value": "x"})));
+        assert!(cfg.master[1].params[0] == 0.6 && cfg.master.len() == 3);
+
+        let group = cfg.groups[2].name.clone();
+        assert!(effect(&mut cfg, &json!({"at": "group", "i": 2, "of": "x", "add": 4})).is_none());
+        for k in [4, 2] {
+            assert!(effect(&mut cfg, &json!({"at": "group", "i": 2, "of": group, "add": k})).unwrap().is_null());
+        }
+        effect(&mut cfg, &json!({"at": "group", "i": 2, "of": group, "fx": 0, "kind": 4, "param": 0, "value": 500, "on": false}));
+        effect(&mut cfg, &json!({"at": "group", "i": 2, "of": group, "fx": 0, "kind": 4, "move": 1}));
+        let before = cfg.groups[2].fx.clone();
+        assert!(before[0].kind == FX_KINDS[2] && before[1].params[0] == 500.0 && !before[1].on);
+        let undo = effect(&mut cfg, &json!({"at": "group", "i": 2, "of": group, "fx": 1, "kind": 4, "remove": true})).unwrap();
+        assert!(cfg.groups[2].fx.len() == 1);
+        assert!(effect(&mut cfg, &undo).is_some() && cfg.groups[2].fx == before, "{undo}");
     }
 
     #[test]

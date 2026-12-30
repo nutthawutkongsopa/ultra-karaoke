@@ -4,7 +4,7 @@
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-pub use android::pause_all;
+pub use android::{Hosted, PIP, command, kept, left};
 mod cache;
 mod manage;
 mod remote;
@@ -218,6 +218,8 @@ pub struct App {
     settings_rev_checked: f64,
     /// when to write `prefs`: a fader changes them on every frame, the disk gets them once it rests
     save_at: Option<f64>,
+    /// egui's time at the last drawn frame, and when that was (see `App::now`).
+    clock: (std::time::Instant, f64),
     /// Song folders as of the last scan (to flag an out-of-date library).
     scanned_dirs: String,
     /// Master VU peak-hold: (level, time it was set).
@@ -620,6 +622,7 @@ impl App {
             settings_rev: String::new(),
             settings_rev_checked: 0.0,
             save_at: None,
+            clock: (std::time::Instant::now(), 0.0),
             scanned_dirs: String::new(),
             vu_hold: (0.0, 0.0),
             fx_open: false,
@@ -2751,70 +2754,22 @@ fn byline(s: &Song, transpose: i32) -> String {
     if s.kind == "YOUTUBE" && transpose == 0 { artist.into() } else { format!("{artist}   ·   {} {}", t("คีย์"), key_label(&s.key, transpose)) }
 }
 
-impl eframe::App for App {
-    fn on_exit(&mut self, #[cfg(any(target_os = "android", windows))] _gl: Option<&eframe::glow::Context>) {
-        self.stop_cache();
-        if let Some(a) = self.adding.take_if(|a| a.online.is_some()) {
-            a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
-            let _ = a.job.join();
-        }
-        if let Some(job) = self.tagging.take() {
-            let _ = job.join();
-        }
-        self.editors.clear();
-        if self.save_at.take().is_some() {
+impl App {
+    /// egui's time, which stands still while nothing is drawn.
+    fn now(&self) -> f64 {
+        self.clock.1 + self.clock.0.elapsed().as_secs_f64()
+    }
+
+    /// Save what was changed a moment ago. Once the settings window is open `prefs` is its unsaved draft.
+    fn save_due(&mut self, now: f64) {
+        if self.save_at.take_if(|t| now >= *t || self.show_settings).is_some() {
             self.prefs.save(&self.db);
         }
-        self.save_vst_states(true);
-        // plugins left open crash while the process ends
-        self.midi_in_conn = None;
-        self._stream = None;
-        self.player = None;
-        crate::vst::close_all();
-        self.share = Default::default(); // takes its Wi-Fi down
-        if let Some(exe) = self.relaunch.take()
-            && let Err(e) = std::process::Command::new(&exe).spawn()
-        {
-            eprintln!("{}: {e}", exe.display());
-        }
-        // eframe now waits for the window to be destroyed, which winit never reports on Android
-        #[cfg(target_os = "android")]
-        rfd::activity("close", &[]);
     }
 
-    #[cfg(target_os = "android")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.android_input(ctx, raw);
-    }
-
-    /// Unlike `ui`, also runs while the window is minimized.
-    #[cfg(not(target_os = "android"))]
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let active = ctx.input(|i| i.viewport().focused == Some(true) && i.viewport().minimized != Some(true));
-        if std::mem::replace(&mut self.awake.1, active) != active {
-            let _ = self.awake.0.send(active);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        #[cfg(not(target_os = "android"))]
-        {
-            static DRAWN: std::sync::Once = std::sync::Once::new();
-            DRAWN.call_once(|| log::info!("first picture"));
-        }
-        #[cfg(target_os = "android")]
-        if self.picture.is_none()
-            && let Some(p) = _frame.gl().cloned().and_then(|gl| crate::media::Picture::new(gl).ok())
-        {
-            self.picture = Some((_frame.register_native_glow_texture(p.tex), p));
-        }
-        let ctx = ui.ctx().clone();
-        let now = ctx.input(|i| i.time);
-        if self.on_top_applied != Some(self.prefs.on_top) {
-            let level = if self.prefs.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-            self.on_top_applied = Some(self.prefs.on_top);
-        }
+    /// All that goes on without the window: the queue, the phone remote, jobs that have ended.
+    fn run(&mut self, ctx: &egui::Context) {
+        let now = self.now();
         self.reopen_audio(now);
         if now - self.settings_rev_checked >= 1.0 {
             self.settings_rev_checked = now;
@@ -2826,8 +2781,8 @@ impl eframe::App for App {
                 self.toast(now, t("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง"));
             }
         }
-        self.vst_ui(&ctx, now);
-        ctx.request_repaint_after(std::time::Duration::from_secs(1)); // keeps the check running while idle
+        // keeps this running while idle, or while nothing is drawn
+        ctx.request_repaint_after(std::time::Duration::from_millis(if self.now.is_some() { 250 } else { 1000 }));
         self.poll_add(now);
         self.poll_tagging(now);
         self.poll_youtube(now);
@@ -2894,10 +2849,92 @@ impl eframe::App for App {
                 self.stop();
             }
         }
+        self.poll_remote(ctx, now);
+        #[cfg(target_os = "android")]
+        self.outside();
+        self.save_due(now);
+    }
+}
+
+impl eframe::App for App {
+    fn on_exit(&mut self, #[cfg(any(target_os = "android", windows))] _gl: Option<&eframe::glow::Context>) {
+        self.stop_cache();
+        if let Some(a) = self.adding.take_if(|a| a.online.is_some()) {
+            a.stop.store(true, Ordering::Relaxed); // yt-dlp would go on without us
+            let _ = a.job.join();
+        }
+        if let Some(job) = self.tagging.take() {
+            let _ = job.join();
+        }
+        self.editors.clear();
+        if self.save_at.take().is_some() {
+            self.prefs.save(&self.db);
+        }
+        self.save_vst_states(true);
+        // plugins left open crash while the process ends
+        self.midi_in_conn = None;
+        self._stream = None;
+        self.player = None;
+        crate::vst::close_all();
+        self.share = Default::default(); // takes its Wi-Fi down
+        if let Some(exe) = self.relaunch.take()
+            && let Err(e) = std::process::Command::new(&exe).spawn()
+        {
+            eprintln!("{}: {e}", exe.display());
+        }
+        // eframe now waits for the window to be destroyed, which winit never reports on Android
+        #[cfg(target_os = "android")]
+        rfd::activity("close", &[]);
+    }
+
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.android_input(ctx, raw);
+    }
+
+    /// Unlike `ui`, also runs while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let active = ctx.input(|i| i.viewport().focused == Some(true) && i.viewport().minimized != Some(true));
+            if std::mem::replace(&mut self.awake.1, active) != active {
+                let _ = self.awake.0.send(active);
+            }
+        }
+        self.run(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_os = "android"))]
+        {
+            static DRAWN: std::sync::Once = std::sync::Once::new();
+            DRAWN.call_once(|| log::info!("first picture"));
+        }
+        #[cfg(target_os = "android")]
+        if self.picture.is_none()
+            && let Some(p) = _frame.gl().cloned().and_then(|gl| crate::media::Picture::new(gl).ok())
+        {
+            self.picture = Some((_frame.register_native_glow_texture(p.tex), p));
+        }
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.clock = (std::time::Instant::now(), now);
+        if self.on_top_applied != Some(self.prefs.on_top) {
+            let level = if self.prefs.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            self.on_top_applied = Some(self.prefs.on_top);
+        }
+        #[cfg(target_os = "android")]
+        if PIP.load(Ordering::Relaxed) {
+            self.draw_small(&ctx);
+            self.share_stage(&ctx, now);
+            ctx.request_repaint(); // in the full window again
+            return;
+        }
+        self.vst_ui(&ctx, now);
         if let Some(n) = ctx.input_mut(|i| rhythms::take_fill_key(&mut i.events)) {
             self.play_fill(n, now);
         }
-        self.poll_remote(&ctx, now);
         #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         let mut modal = self.modal();
         #[cfg(target_os = "android")]
@@ -2977,9 +3014,7 @@ impl eframe::App for App {
             }
         }
         // before the settings window: once it is open `prefs` is its unsaved draft
-        if self.save_at.take_if(|t| now >= *t || self.show_settings).is_some() {
-            self.prefs.save(&self.db);
-        }
+        self.save_due(now);
         self.screens_ui(&ctx);
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);

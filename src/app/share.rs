@@ -74,6 +74,14 @@ fn draw_on_chip(ctx: &egui::Context, shapes: Vec<egui::ClippedPrimitive>, origin
     ctx.layer_painter(egui::LayerId::background()).add(egui::PaintCallback { rect, callback: Arc::new(paint) });
 }
 
+#[cfg(target_os = "android")]
+impl Share {
+    /// Another screen shows the stage right now.
+    pub(super) fn watched(&self) -> bool {
+        self.server.as_ref().is_some_and(|s| s.viewers() > 0)
+    }
+}
+
 impl App {
     /// Every frame: start or stop as the saved settings say, and draw the stage for whoever watches.
     pub(super) fn share_stage(&mut self, ctx: &egui::Context, now: f64) {
