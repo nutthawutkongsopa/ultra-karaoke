@@ -1031,10 +1031,6 @@ impl App {
         }
 
         theme::section(ui, t("หน้าจอ"));
-        if !ANDROID {
-            ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ"));
-            theme::help(ui, t("เปิดหน้าต่างเนื้อร้องเพิ่มอีกหนึ่งหน้าต่าง ลากไปยังจอที่สองหรือโปรเจกเตอร์ แล้วดับเบิลคลิกเพื่อแสดงเต็มจอ"));
-        }
         ui.checkbox(&mut self.prefs.show_clock, t("แสดงนาฬิกาบนจอ"));
         ui.checkbox(&mut self.prefs.show_welcome, t("แสดงข้อความบนหน้าจอรอเพลง"));
         ui.checkbox(&mut self.prefs.show_info, t("แสดงข้อมูลเพลงมุมซ้ายบนตอนเริ่มเพลง"));

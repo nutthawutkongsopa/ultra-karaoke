@@ -5,9 +5,12 @@
 #![allow(dead_code)]
 
 mod app;
+mod codec;
 mod dbf;
+mod direct;
 mod emk;
 mod engine;
+mod film;
 mod fx;
 mod fx_ui;
 mod genre;
@@ -23,6 +26,8 @@ mod player;
 mod prefs;
 mod remote;
 mod rhythm;
+mod share;
+mod stage_gl;
 mod tags;
 mod theme;
 mod update;

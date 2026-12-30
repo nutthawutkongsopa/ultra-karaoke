@@ -157,7 +157,7 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
 }
 
 /// Settings that only make sense on this machine's current state, never exported.
-const LOCAL_KEYS: [&str; 5] = ["genre_rev", "last_update_check", "remote_pin", "scanned_dirs", "settings_rev"];
+const LOCAL_KEYS: [&str; 6] = ["genre_rev", "last_update_check", "remote_pin", "scanned_dirs", "settings_rev", "share_password"];
 
 /// The parts of a settings file that can be left out, as shown to the user.
 pub const PARTS: [&str; 10] = ["โปรไฟล์มิกเซอร์", "ซาวด์ฟ้อนท์", "เสียง อุปกรณ์ และปลั๊กอิน", "คลังเพลง", "เนื้อร้อง", "หน้าจอ", "จังหวะ", "การค้นหา", "โปรไฟล์และช่วงเมดเลย์ของแต่ละเพลง", "การเล่นและอื่นๆ"];
@@ -171,7 +171,7 @@ fn part_of(key: &str) -> usize {
         "soundfont" | "engine.extra_soundfonts" => 1,
         "audio_device" | "midi_in" | "latency_ms" | "vst_plugins" => 2,
         "song_dirs" | "code_template" => 3,
-        "bg_path" | "bg_secs" | "on_top" | "second_screen" | "info_secs" | "vu_hold" | "lang_en" | "synth_separate" | "synth_on_top" | "ui_scale" => 5,
+        "bg_path" | "bg_secs" | "on_top" | "second_screen" | "share" | "info_secs" | "vu_hold" | "lang_en" | "synth_separate" | "synth_on_top" | "ui_scale" => 5,
         "search_order" => 7,
         "song_profiles" | "song_cuts" => 8,
         _ if key.starts_with("engine.") || key.starts_with("lock_") => 2,

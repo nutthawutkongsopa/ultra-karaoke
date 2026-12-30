@@ -80,6 +80,9 @@ pub struct Prefs {
     pub audio_device: String,
     /// Mirror the stage in a second window (for a second monitor / projector).
     pub second_screen: bool,
+    /// Let browsers on the local network watch the stage (`crate::share`).
+    pub share: bool,
+    pub share_password: String,
     pub show_clock: bool,
     /// Song info over MP3 / video, for this many seconds from the start.
     /// Title and key hints on the stage while nothing plays.
@@ -144,6 +147,8 @@ impl Default for Prefs {
             engine: EngineCfg::default(),
             audio_device: String::new(),
             second_screen: false,
+            share: false,
+            share_password: String::new(),
             show_clock: true,
             show_welcome: true,
             show_info: true,
@@ -228,6 +233,8 @@ impl Prefs {
             engine: serde_json::from_str::<EngineCfg>(&g("engine")).map(EngineCfg::sanitize).unwrap_or_default(),
             audio_device: g("audio_device"),
             second_screen: windows && flag("second_screen", d.second_screen),
+            share: flag("share", d.share),
+            share_password: g("share_password"),
             show_clock: flag("show_clock", d.show_clock),
             show_welcome: flag("show_welcome", d.show_welcome),
             show_info: flag("show_info", d.show_info),
@@ -283,6 +290,8 @@ impl Prefs {
             ("engine", serde_json::to_string(&self.engine).unwrap_or_default()),
             ("audio_device", self.audio_device.clone()),
             ("second_screen", b(self.second_screen).to_string()),
+            ("share", b(self.share).to_string()),
+            ("share_password", self.share_password.clone()),
             ("show_clock", b(self.show_clock).to_string()),
             ("show_welcome", b(self.show_welcome).to_string()),
             ("show_info", b(self.show_info).to_string()),
@@ -357,6 +366,8 @@ mod tests {
         p.yt_cache = true;
         p.yt_cache_gb = 40;
         p.remote = true;
+        p.share = true;
+        p.share_password = "012345678901".into();
         p.remote_pin = "012345".into();
         p.engine.master[1].on = true;
         p.engine.extra_soundfonts.push("/sf/b.sf2".into());

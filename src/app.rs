@@ -8,6 +8,7 @@ pub use android::pause_all;
 mod cache;
 mod manage;
 mod remote;
+mod share;
 mod rhythms;
 mod settings;
 
@@ -231,6 +232,8 @@ pub struct App {
     missing: Option<String>,
     allow_close: bool,
     about_open: bool,
+    /// The window "จอ 2".
+    screens_open: bool,
     /// The donation QR code, while its window is open.
     donate: Option<TextureHandle>,
     update_rx: Option<std::sync::mpsc::Receiver<Result<Option<crate::update::Release>, String>>>,
@@ -264,6 +267,7 @@ pub struct App {
     rows: settings::Rows,
     editors: Vec<crate::vst::Editor>,
     remote: remote::Remote,
+    share: share::Share,
     #[cfg(target_os = "android")]
     tv: android::Tv,
 }
@@ -504,10 +508,9 @@ fn qr_texture(ctx: &egui::Context) -> Option<TextureHandle> {
     Some(ctx.load_texture("donate", ci, TextureOptions::LINEAR))
 }
 
-fn load_image(ctx: &egui::Context, p: &Path) -> Option<TextureHandle> {
+fn load_image(p: &Path) -> Option<egui::ColorImage> {
     let img = image::open(p).ok()?.thumbnail(1920, 1920).to_rgba8();
-    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-    Some(ctx.load_texture("bg", ci, TextureOptions::LINEAR))
+    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
 impl App {
@@ -627,6 +630,7 @@ impl App {
             missing: None,
             allow_close: false,
             about_open: false,
+            screens_open: false,
             donate: None,
             update_rx: None,
             update_offer: None,
@@ -648,6 +652,7 @@ impl App {
             rows: Default::default(),
             editors: Vec::new(),
             remote: Default::default(),
+            share: Default::default(),
             #[cfg(target_os = "android")]
             tv: Default::default(),
         };
@@ -1719,12 +1724,15 @@ impl App {
             self.save_playlist(now);
         }
         ui.separator();
-        let mut changed = ui.checkbox(&mut self.prefs.second_screen, t("ระบบ 2 หน้าจอ")).changed();
+        if ui.button(t("จอ 2…")).clicked() {
+            self.screens_open = true;
+            ui.close();
+        }
         if ui.button(format!("{}  F11", t("เต็มหน้าจอ (ย่อ/ขยาย)"))).clicked() {
             Self::toggle_fullscreen(&ctx);
             ui.close();
         }
-        changed |= ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา")).changed();
+        let mut changed = ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา")).changed();
         ui.menu_button(t("ภาษา"), |ui| {
             changed |= ui.radio_value(&mut self.prefs.english, false, "ไทย").changed();
             changed |= ui.radio_value(&mut self.prefs.english, true, "English").changed();
@@ -2082,9 +2090,10 @@ impl App {
         self.tex.entry(key).or_insert_with(|| {
             let r = self.renderer.render(text, px * ppp, max_w * ppp, &self.prefs.style);
             let img = |d: &[u8]| egui::ColorImage::from_rgba_unmultiplied([r.w, r.h], d);
+            let mut load = |name, img| self.share.texture(ctx, name, img);
             Tex {
-                unsung: ctx.load_texture(format!("{id}u"), img(&r.unsung), TextureOptions::LINEAR),
-                sung: ctx.load_texture(format!("{id}s"), img(&r.sung), TextureOptions::LINEAR),
+                unsung: load(format!("{id}u"), img(&r.unsung)),
+                sung: load(format!("{id}s"), img(&r.sung)),
                 char_x: r.char_x,
                 size: Vec2::new(r.w as f32, r.h as f32),
             }
@@ -2110,7 +2119,8 @@ impl App {
         }
         let want = &self.bg.files[(now / self.prefs.bg_secs) as usize % self.bg.files.len()];
         if self.bg.shown.as_ref().is_none_or(|s| &s.0 != want) {
-            self.bg.shown = load_image(ctx, want).map(|t| (want.clone(), t));
+            let mut load = |img| self.share.texture(ctx, "bg".into(), img);
+            self.bg.shown = load_image(want).map(|img| (want.clone(), load(img)));
         }
         let Some((_, tex)) = &self.bg.shown else { return false };
         let s = tex.resolution_vec2();
@@ -2137,10 +2147,14 @@ impl App {
         #[cfg(not(target_os = "android"))]
         let (id, [w, h]) = {
             if let Some((size, rgba)) = self.media.as_mut().and_then(Media::frame) {
-                let img = egui::ColorImage::from_rgba_premultiplied(size, &rgba);
+                let img = Arc::new(egui::ColorImage::from_rgba_premultiplied(size, &rgba));
+                let data = egui::ImageData::Color(img.clone());
                 match &mut self.video {
-                    Some(tex) => tex.set(img, TextureOptions::LINEAR),
-                    None => self.video = Some(ctx.load_texture("video", img, TextureOptions::LINEAR)),
+                    Some(tex) => tex.set(data, TextureOptions::LINEAR),
+                    None => self.video = Some(ctx.load_texture("video", data, TextureOptions::LINEAR)),
+                }
+                if let Some(tex) = &self.video {
+                    self.share.keep(tex, img);
                 }
             }
             let Some(tex) = &self.video else { return false };
@@ -2757,6 +2771,7 @@ impl eframe::App for App {
         self._stream = None;
         self.player = None;
         crate::vst::close_all();
+        self.share = Default::default(); // takes its Wi-Fi down
         if let Some(exe) = self.relaunch.take()
             && let Err(e) = std::process::Command::new(&exe).spawn()
         {
@@ -2912,11 +2927,13 @@ impl eframe::App for App {
                 self.close_rhythms();
             }
         } else if self.overlay == Overlay::None
-            && (self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
+            && (self.screens_open || self.fx_open || self.mixer_open || (self.synth_open && !self.prefs.synth_separate))
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
             // Esc closes the floating windows before it reaches the stage
-            if self.fx_open {
+            if self.screens_open {
+                self.screens_open = false;
+            } else if self.fx_open {
                 self.fx_open = false;
             } else if self.synth_open && !self.prefs.synth_separate {
                 self.synth_open = self.strip_fx.take().is_some(); // a strip's effects first
@@ -2928,6 +2945,7 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.draw_stage(ui, true));
+        self.share_stage(&ctx, now);
         self.dialogs(&ctx, now);
         if self.prefs.second_screen {
             let mut close = false;
@@ -2962,6 +2980,7 @@ impl eframe::App for App {
         if self.save_at.take_if(|t| now >= *t || self.show_settings).is_some() {
             self.prefs.save(&self.db);
         }
+        self.screens_ui(&ctx);
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);
         self.youtube_dialogs(&ctx);

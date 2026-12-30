@@ -2,6 +2,7 @@
 //! on function keys, Android's own text box, and the back and media keys.
 
 use super::*;
+use crate::theme::{MUTED, NAVY_2, TEXT};
 use egui::RawInput;
 
 #[derive(Default, PartialEq)]
@@ -22,6 +23,7 @@ enum Do {
     Genre,
     Manage,
     Rhythms,
+    Screens,
     /// Steps of 10 %.
     Zoom(f32),
     Donate,
@@ -334,7 +336,7 @@ impl App {
 
     /// Nothing over the stage that takes keys.
     fn on_stage(&self) -> bool {
-        !(self.tv_menu_open() || self.show_settings || self.manage.is_some() || self.rhythm_win.is_some() || self.fx_open || self.mixer_open || self.synth_open || self.modal())
+        !(self.tv_menu_open() || self.show_settings || self.manage.is_some() || self.rhythm_win.is_some() || self.screens_open || self.fx_open || self.mixer_open || self.synth_open || self.modal())
     }
 
     fn ask(&mut self, search: bool, old: String) {
@@ -535,7 +537,6 @@ impl App {
             return;
         }
         let (ctrl, none) = (Modifiers::COMMAND, Modifiers::NONE);
-        let on = |label: &str, on: bool| format!("{label}: {}", if on { t("เปิด") } else { t("ปิด") });
         let queued = self.sel_queue().and_then(|i| self.queue.get(i));
         // (label, what it does, the menu stays open)
         let items: Vec<(String, Do, bool)> = if self.tv.menu == Menu::Song {
@@ -554,68 +555,38 @@ impl App {
             }
             v
         } else {
-            let playing = self.media.as_ref().map(Media::playing).or_else(|| self.with_player(|p| p.playing)).unwrap_or(false) && self.now.is_some();
-            let now = self.now.is_some();
-            let key = self.media.as_ref().map(|m| m.transpose).or_else(|| self.with_player(|p| p.transpose)).unwrap_or(0);
-            let mut v = vec![(t("ค้นหาเพลง").to_string(), Do::Search(false), false)];
-            if self.prefs.yt_enabled {
-                v.push((t("ค้นหาใน YouTube").into(), Do::Search(true), false));
-            }
-            v.extend([
-                (t("คิวเพลง").into(), Do::Key(Key::ArrowDown, none), false),
-                (t("จัดการรายการเพลง").into(), Do::Manage, false),
-                (if playing { t("พักเพลง") } else { t("เล่นเพลง") }.into(), Do::Key(if now { Key::F6 } else { Key::F5 }, none), false),
-                (t("เพลงถัดไป").into(), Do::Key(Key::F9, none), false),
-                (t("เริ่มเพลงใหม่").into(), Do::Key(Key::Home, none), false),
-                (t("เปิด/ปิดเสียงร้อง").into(), Do::Key(Key::F1, none), true),
-                (format!("{} −1 ({key:+})", t("คีย์")), Do::Key(Key::Delete, none), true),
-                (format!("{} +1 ({key:+})", t("คีย์")), Do::Key(Key::Insert, none), true),
-                (format!("{} −", t("เทมโป")), Do::Key(Key::ArrowLeft, ctrl), true),
-                (format!("{} +", t("เทมโป")), Do::Key(Key::ArrowRight, ctrl), true),
-                (on(t("เมดเลย์"), self.medley), Do::Key(Key::F4, none), true),
-                (on(t("จังหวะ"), self.prefs.rhythm_on), Do::Key(Key::R, ctrl), true),
-                (t("ซินธ์มิกเซอร์").into(), Do::Key(Key::F10, none), false),
-                (t("มิกเซอร์").into(), Do::Key(Key::F2, none), false),
-                (t("เอฟเฟกต์").into(), Do::Key(Key::F3, none), false),
-                (t("จัดการจังหวะ").into(), Do::Rhythms, false),
-                (format!("{} −", t("ย่อหน้าจอ")), Do::Zoom(-1.0), true),
-                (format!("{} +", t("ขยายหน้าจอ")), Do::Zoom(1.0), true),
-                (t("เปิดหน้าตั้งค่า").into(), Do::Key(Key::F12, none), false),
-                (format!("{}: {}", t("แนวเพลง"), if self.genre.is_empty() { t("ทั้งหมด") } else { t(crate::genre::label(self.genre)) }), Do::Genre, true),
-                (t("สนับสนุนโปรเจกต์").into(), Do::Donate, false),
-                (t("ออกจากโปรแกรม").into(), Do::Exit, false),
-            ]);
-            v
+            Vec::new()
         };
+        let fresh = std::mem::take(&mut self.tv.fresh) && !touch();
         let mut picked = None;
-        let fresh = std::mem::take(&mut self.tv.fresh);
-        // the song's menu goes in pairs (up and down, −1 and +1), the main one by kind of thing
-        let cols = if self.tv.menu == Menu::Song { 2 } else { 4 };
-        let search = if self.tv.menu == Menu::Main { items.iter().take_while(|i| !matches!(i.1, Do::Manage)).count() + 1 } else { cols };
-        let w = ((ctx.content_rect().width() - 80.0) / cols as f32 - 8.0).min(220.0);
+        // the song's menu goes in pairs (up and down, −1 and +1)
+        let w = ((ctx.content_rect().width() - 80.0) / 2.0 - 8.0).min(220.0);
+        let main = if items.is_empty() { self.main_menu() } else { Vec::new() };
         let shown = egui::Modal::new(egui::Id::unique("tv-menu")).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            let mut at = 0;
-            while at < items.len() {
-                let row = if at == 0 { search } else { cols }.min(items.len() - at);
+            if !main.is_empty() {
+                picked = egui::Frame::new().inner_margin(6.0).show(ui, |ui| draw_main(ui, main, fresh)).inner;
+                return;
+            }
+            let mut left = items.into_iter().enumerate().peekable();
+            while left.peek().is_some() {
                 ui.horizontal(|ui| {
-                    for i in at..at + row {
-                        let b = ui.add_sized([w, 52.0], egui::Button::new(egui::RichText::new(&items[i].0).size(18.0)));
-                        if fresh && i == 0 && !touch() {
+                    for (i, (text, what, keep)) in left.by_ref().take(2) {
+                        let b = ui.add_sized([w, 52.0], egui::Button::new(egui::RichText::new(text).size(18.0)));
+                        if fresh && i == 0 {
                             b.request_focus();
                         }
                         if b.clicked() {
-                            picked = Some(i);
+                            picked = Some((what, keep));
                         }
                     }
                 });
-                at += row;
             }
         });
         if shown.should_close() {
             self.tv.menu = Menu::None;
         }
-        let Some((_, what, keep)) = picked.and_then(|i| items.into_iter().nth(i)) else { return };
+        let Some((what, keep)) = picked else { return };
         if !keep {
             self.tv.menu = Menu::None;
         }
@@ -633,6 +604,7 @@ impl App {
                 self.refresh_search();
             }
             Do::Manage => self.open_manage(),
+            Do::Screens => self.screens_open = true,
             Do::Rhythms => self.rhythm_win = Some(Default::default()),
             Do::Zoom(by) => {
                 self.prefs.ui_scale = ((self.prefs.ui_scale * 10.0 + by).round() / 10.0).clamp(0.6, 1.0);
@@ -643,5 +615,284 @@ impl App {
             Do::Exit => self.confirm_exit = true,
         }
         self.overlay_until = now + self.overlay_secs();
+    }
+
+    /// The main menu: a column for each kind of thing, five rows at most so that a phone shows it all.
+    fn main_menu(&self) -> Vec<(&'static str, Vec<Row>)> {
+        let (ctrl, none) = (Modifiers::COMMAND, Modifiers::NONE);
+        let state = |on: bool| if on { t("เปิด") } else { t("ปิด") }.to_string();
+        let playing = self.media.as_ref().map(Media::playing).or_else(|| self.with_player(|p| p.playing)).unwrap_or(false) && self.now.is_some();
+        let key = self.media.as_ref().map(|m| m.transpose).or_else(|| self.with_player(|p| p.transpose)).unwrap_or(0);
+        // shorter than on the stage: it goes between two buttons
+        let tempo = match &self.media {
+            Some(m) => format!("{:.0}%", m.speed * 100.0),
+            None if self.now.is_none() => "-".into(),
+            None => self.with_player(|p| p.bpm()).map_or("-".into(), |bpm| format!("{bpm:.0}")),
+        };
+        let vocal = match &self.media {
+            Some(Media { vocal: Some(level), .. }) => format!("{level}%"),
+            Some(m) if m.tracks.len() > 1 => format!("{}/{}", m.track, m.tracks.len()),
+            _ => state(!self.vocal_off),
+        };
+        let go = |icon, text: &'static str, what| Row::One(Cell { icon, text: text.into(), value: String::new(), on: false }, what, false);
+        let set = |icon, text: &'static str, value: String, on, what| Row::One(Cell { icon, text: text.into(), value, on }, what, true);
+
+        let mut songs = vec![go("search", t("ค้นหาเพลง"), Do::Search(false))];
+        if self.prefs.yt_enabled {
+            songs.push(go("youtube", t("ค้นหาใน YouTube"), Do::Search(true)));
+        }
+        let genre = if self.genre.is_empty() { t("ทั้งหมด") } else { t(crate::genre::label(self.genre)) };
+        let waiting = if self.queue.is_empty() { String::new() } else { self.queue.len().to_string() };
+        songs.extend([
+            Row::One(Cell { icon: "queue", text: t("คิวเพลง").into(), value: waiting, on: false }, Do::Key(Key::ArrowDown, none), false),
+            set("filter", t("แนวเพลง"), genre.into(), !self.genre.is_empty(), Do::Genre),
+            go("folder", t("จัดการรายการเพลง"), Do::Manage),
+        ]);
+        vec![
+            (t("เลือกเพลง"), songs),
+            (
+                t("เพลงที่เล่น"),
+                vec![
+                    go(if playing { "pause" } else { "play" }, if playing { t("พักเพลง") } else { t("เล่นเพลง") }, Do::Key(if self.now.is_some() { Key::F6 } else { Key::F5 }, none)),
+                    Row::Pair((t("เริ่มใหม่"), Do::Key(Key::Home, none)), (t("ถัดไป"), Do::Key(Key::F9, none))),
+                    set("mic", t("เสียงร้อง"), vocal, false, Do::Key(Key::F1, none)),
+                    Row::Step(format!("{} {key:+}", t("คีย์")), Do::Key(Key::Delete, none), Do::Key(Key::Insert, none)),
+                    Row::Step(format!("{} {tempo}", t("เทมโป")), Do::Key(Key::ArrowLeft, ctrl), Do::Key(Key::ArrowRight, ctrl)),
+                ],
+            ),
+            (
+                t("เสียงและจังหวะ"),
+                vec![
+                    go("keys", t("ซินธ์มิกเซอร์"), Do::Key(Key::F10, none)),
+                    go("faders", t("มิกเซอร์"), Do::Key(Key::F2, none)),
+                    go("sparkle", t("เอฟเฟกต์"), Do::Key(Key::F3, none)),
+                    Row::More(Cell { icon: "note", text: t("จังหวะ").into(), value: state(self.prefs.rhythm_on), on: self.prefs.rhythm_on }, Do::Key(Key::R, ctrl), Do::Rhythms),
+                    set("loop", t("เมดเลย์"), state(self.medley), self.medley, Do::Key(Key::F4, none)),
+                ],
+            ),
+            (
+                t("เครื่องนี้"),
+                vec![
+                    go("screen", t("จอ 2"), Do::Screens),
+                    go("gear", t("ตั้งค่า"), Do::Key(Key::F12, none)),
+                    Row::Step(format!("{} {:.0}%", t("ขนาด"), self.prefs.ui_scale * 100.0), Do::Zoom(-1.0), Do::Zoom(1.0)),
+                    go("heart", t("สนับสนุนโปรเจกต์"), Do::Donate),
+                    go("exit", t("ออกจากโปรแกรม"), Do::Exit),
+                ],
+            ),
+        ]
+    }
+}
+
+struct Cell {
+    icon: &'static str,
+    text: String,
+    /// What it is set to, at the right.
+    value: String,
+    on: bool,
+}
+
+/// One row of the main menu. The flag: the menu stays open.
+enum Row {
+    One(Cell, Do, bool),
+    Pair((&'static str, Do), (&'static str, Do)),
+    /// Less and more, around what is set.
+    Step(String, Do, Do),
+    /// A switch, and the window that has more of it.
+    More(Cell, Do, Do),
+}
+
+fn draw_main(ui: &mut egui::Ui, columns: Vec<(&'static str, Vec<Row>)>, fresh: bool) -> Option<(Do, bool)> {
+    const GAP: f32 = 8.0;
+    let screen = ui.ctx().content_rect();
+    let w = ((screen.width() - 64.0 - 3.0 * 14.0) / 4.0).min(230.0);
+    let h = ((screen.height() - 64.0 - 5.0 * GAP) / 5.0).clamp(40.0, 52.0);
+    let mut picked = None;
+    let mut first = fresh;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (title, rows) in columns {
+            ui.vertical(|ui| {
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+                ui.label(egui::RichText::new(title).size(14.0).strong().color(GOLD));
+                for row in rows {
+                    ui.horizontal(|ui| match row {
+                        Row::One(cell, what, keep) => {
+                            let b = draw_cell(ui, Vec2::new(w, h), &cell);
+                            if std::mem::take(&mut first) {
+                                b.request_focus();
+                            }
+                            if b.clicked() {
+                                picked = Some((what, keep));
+                            }
+                        }
+                        Row::Pair(a, b) => {
+                            for (text, what) in [a, b] {
+                                if ui.add_sized([(w - GAP) / 2.0, h], egui::Button::new(text)).clicked() {
+                                    picked = Some((what, false));
+                                }
+                            }
+                        }
+                        Row::Step(text, less, more) => {
+                            let all = Rect::from_min_size(ui.cursor().min, Vec2::new(w, h));
+                            ui.painter().rect_filled(all, CornerRadius::same(6), NAVY_2);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if ui.add_sized([h, h], egui::Button::new(egui::RichText::new("−").size(22.0))).clicked() {
+                                picked = Some((less, true));
+                            }
+                            ui.add_sized([w - 2.0 * h, h], egui::Label::new(egui::RichText::new(text).size(15.0)).truncate());
+                            if ui.add_sized([h, h], egui::Button::new(egui::RichText::new("+").size(22.0))).clicked() {
+                                picked = Some((more, true));
+                            }
+                        }
+                        Row::More(cell, what, more) => {
+                            if draw_cell(ui, Vec2::new(w - h - GAP, h), &cell).clicked() {
+                                picked = Some((what, true));
+                            }
+                            if ui.add_sized([h, h], egui::Button::new(egui::RichText::new("…").size(22.0))).clicked() {
+                                picked = Some((more, false));
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    });
+    picked
+}
+
+/// A button with its icon in a column of its own and what it is set to at the right.
+fn draw_cell(ui: &mut egui::Ui, size: Vec2, cell: &Cell) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", cell.text, cell.value)));
+    let look = *ui.style().interact(&resp);
+    let p = ui.painter();
+    // what most people open the menu for
+    let fill = if cell.icon == "search" { ACCENT.gamma_multiply(0.75) } else { look.weak_bg_fill };
+    p.rect(rect, look.corner_radius, fill, if cell.on { Stroke::new(1.5, ACCENT) } else { look.bg_stroke }, egui::StrokeKind::Inside);
+    draw_sign(p, Pos2::new(rect.left() + 21.0, rect.center().y), cell.icon, if cell.icon == "search" { Color32::WHITE } else { MUTED });
+    let line = |text: &str, color: Color32, max: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(16.0), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+        p.layout_job(job)
+    };
+    let text = line(&cell.text, TEXT, rect.width() - 48.0);
+    let (left, width) = (rect.left() + 40.0, text.size().x);
+    p.galley(Pos2::new(left, rect.center().y - text.size().y / 2.0), text, TEXT);
+    if !cell.value.is_empty() {
+        let value = line(&cell.value, if cell.on { ACCENT } else { MUTED }, (rect.right() - 10.0 - left - width - 8.0).max(0.0));
+        p.galley(Pos2::new(rect.right() - 10.0 - value.size().x, rect.center().y - value.size().y / 2.0), value, MUTED);
+    }
+    resp
+}
+
+/// The menu's icons, drawn: the fonts on Android have none. In units of about a dp around `c`.
+fn draw_sign(p: &egui::Painter, c: Pos2, name: &str, color: Color32) {
+    let pen = Stroke::new(1.6, color);
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let line = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect(), pen));
+    };
+    let closed = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::closed_line(points.iter().map(|&(x, y)| at(x, y)).collect(), pen));
+    };
+    let solid = |points: &[(f32, f32)]| {
+        p.add(egui::Shape::convex_polygon(points.iter().map(|&(x, y)| at(x, y)).collect(), color, Stroke::NONE));
+    };
+    let frame = |x: f32, y: f32, x2: f32, y2: f32, round: u8| {
+        p.rect_stroke(Rect::from_min_max(at(x, y), at(x2, y2)), CornerRadius::same(round), pen, egui::StrokeKind::Middle);
+    };
+    let turn = |n: usize, r: f32, i: usize| {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        (r * a.cos(), r * a.sin())
+    };
+    match name {
+        "search" => {
+            p.circle_stroke(at(-1.5, -1.5), 5.5, pen);
+            line(&[(2.5, 2.5), (7.5, 7.5)]);
+        }
+        "youtube" => {
+            frame(-8.0, -6.0, 8.0, 6.0, 3);
+            solid(&[(-2.0, -3.0), (3.5, 0.0), (-2.0, 3.0)]);
+        }
+        "queue" => {
+            for y in [-5.0, 0.0, 5.0] {
+                p.circle_filled(at(-7.0, y), 1.2, color);
+                line(&[(-3.5, y), (8.0, y)]);
+            }
+        }
+        "filter" => closed(&[(-7.5, -6.5), (7.5, -6.5), (2.0, 0.5), (2.0, 7.0), (-2.0, 4.5), (-2.0, 0.5)]),
+        "folder" => closed(&[(-8.0, -6.0), (-2.5, -6.0), (-0.5, -3.5), (8.0, -3.5), (8.0, 6.0), (-8.0, 6.0)]),
+        "play" => solid(&[(-5.0, -7.0), (7.0, 0.0), (-5.0, 7.0)]),
+        "pause" => {
+            solid(&[(-5.5, -6.5), (-1.5, -6.5), (-1.5, 6.5), (-5.5, 6.5)]);
+            solid(&[(1.5, -6.5), (5.5, -6.5), (5.5, 6.5), (1.5, 6.5)]);
+        }
+        "mic" => {
+            frame(-3.0, -8.0, 3.0, 2.0, 3);
+            line(&(0..=8).map(|i| turn(16, 6.0, i)).collect::<Vec<_>>());
+            line(&[(0.0, 6.0), (0.0, 8.5)]);
+            line(&[(-3.5, 8.5), (3.5, 8.5)]);
+        }
+        "keys" => {
+            frame(-8.0, -6.0, 8.0, 6.0, 1);
+            for x in [-2.7, 2.7] {
+                line(&[(x, 1.0), (x, 6.0)]);
+                solid(&[(x - 1.6, -6.0), (x + 1.6, -6.0), (x + 1.6, 1.5), (x - 1.6, 1.5)]);
+            }
+        }
+        "faders" => {
+            for (x, y) in [(-6.0, 2.5), (0.0, -3.5), (6.0, 0.5)] {
+                line(&[(x, -7.5), (x, 7.5)]);
+                solid(&[(x - 2.6, y - 1.7), (x + 2.6, y - 1.7), (x + 2.6, y + 1.7), (x - 2.6, y + 1.7)]);
+            }
+        }
+        "sparkle" => {
+            let star = |x: f32, y: f32, r: f32| {
+                let (s, n) = (r * 0.28, [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]);
+                closed(&(0..4).flat_map(|i| [(x + n[i].0 * r, y + n[i].1 * r), (x + (n[i].0 + n[(i + 1) % 4].0) * s, y + (n[i].1 + n[(i + 1) % 4].1) * s)]).collect::<Vec<_>>());
+            };
+            star(-1.5, 1.5, 7.0);
+            star(6.0, -5.5, 3.0);
+        }
+        "note" => {
+            p.circle_filled(at(-5.0, 5.0), 2.6, color);
+            p.circle_filled(at(4.5, 3.5), 2.6, color);
+            line(&[(-2.9, 5.0), (-2.9, -6.0), (6.6, -7.5), (6.6, 3.5)]);
+        }
+        "loop" => {
+            line(&[(-7.5, -0.5), (-7.5, -4.5), (7.0, -4.5)]);
+            line(&[(4.0, -7.5), (7.5, -4.5), (4.0, -1.5)]);
+            line(&[(7.5, 0.5), (7.5, 4.5), (-7.0, 4.5)]);
+            line(&[(-4.0, 1.5), (-7.5, 4.5), (-4.0, 7.5)]);
+        }
+        "screen" => {
+            frame(-8.0, -7.0, 8.0, 4.0, 2);
+            line(&[(-4.0, 7.5), (4.0, 7.5)]);
+        }
+        "gear" => {
+            p.circle_stroke(c, 2.6, pen);
+            p.circle_stroke(c, 5.8, pen);
+            for i in 0..8 {
+                let (from, to) = (turn(8, 6.0, i), turn(8, 8.4, i));
+                p.line_segment([at(from.0, from.1), at(to.0, to.1)], Stroke::new(2.6, color));
+            }
+        }
+        "heart" => {
+            // each half on its own: joined, the lines would stick out at both tips
+            for side in [-1.0, 1.0] {
+                let half = (0..=14).map(|i| {
+                    let a = i as f32 / 14.0 * std::f32::consts::PI;
+                    (side * 8.0 * a.sin().powi(3), -(6.5 * a.cos() - 2.5 * (2.0 * a).cos() - (3.0 * a).cos() - 0.5 * (4.0 * a).cos()))
+                });
+                line(&half.collect::<Vec<_>>());
+            }
+        }
+        _ => {
+            line(&[(1.0, -7.5), (-7.0, -7.5), (-7.0, 7.5), (1.0, 7.5)]);
+            line(&[(-2.0, 0.0), (8.0, 0.0)]);
+            line(&[(4.5, -3.5), (8.0, 0.0), (4.5, 3.5)]);
+        }
     }
 }
