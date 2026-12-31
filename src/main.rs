@@ -7,6 +7,7 @@ mod debug;
 mod direct;
 mod i18n;
 mod icons;
+mod level;
 mod emk;
 mod engine;
 mod fx;

@@ -187,6 +187,8 @@ pub struct App {
     tex: HashMap<String, Tex>,
     bg: Bg,
     scan: Option<Scan>,
+    /// Profiles being brought to the same loudness (Settings › mixer profiles).
+    matching: Option<crate::level::Matching>,
     genres_checked: bool,
     genre_job: Option<std::thread::JoinHandle<Result<(), String>>>,
     /// Genres were chosen while they were being worked out: do it once more.
@@ -602,6 +604,7 @@ impl App {
             tex: HashMap::new(),
             bg: Bg::default(),
             scan: None,
+            matching: None,
             genres_checked: false,
             genre_job: None,
             genres_again: false,
@@ -1102,6 +1105,37 @@ impl App {
             library::scan(&mut db, &dirs, &pr).map_err(|e| e.to_string())
         });
         self.scan = Some(Scan { progress, job });
+    }
+
+    /// Bring all profiles to the same loudness in the background; `poll_matching` takes the result.
+    fn start_matching(&mut self, cfg: EngineCfg, live: bool) {
+        let (main, c) = (self.sf_path.clone(), cfg.clone());
+        self.matching = Some(crate::level::start(move || load_soundfonts(&main, &c).map(|(sfs, _)| sfs), cfg, self.db_path.clone(), live));
+    }
+
+    fn poll_matching(&mut self, now: f64) {
+        let Some((live, r)) = self.matching.as_mut().and_then(|m| Some((m.live, m.result()?))) else { return };
+        self.matching = None;
+        let levels = match r {
+            Ok(levels) if levels.is_empty() => return self.toast(now, t("วัดไม่ได้ ต้องมีเพลง MIDI ในคลังเพลงก่อน")),
+            Ok(levels) => levels,
+            Err(e) => return self.toast(now, e),
+        };
+        let mut cfg = self.prefs.engine.clone();
+        for p in &mut cfg.profiles {
+            if let Some((_, gain)) = levels.iter().find(|(name, _)| *name == p.name) {
+                p.gain = *gain;
+            }
+        }
+        let left = (0..cfg.profiles.len()).filter(|&i| crate::level::has_plugins(&cfg, i)).map(|i| crate::mixer_ui::profile_name(&cfg, i)).collect::<Vec<_>>();
+        if live {
+            let dev = self.prefs.audio_device.clone();
+            self.apply_sound(crate::fx_ui::Action::Tweak, cfg, dev, now);
+        } else {
+            self.prefs.engine = cfg; // the settings' draft
+        }
+        let done = if live { t("ปรับทุกโปรไฟล์ให้ดังใกล้เคียงกันแล้ว") } else { t("ปรับทุกโปรไฟล์ให้ดังใกล้เคียงกันแล้ว กด บันทึก เพื่อใช้") };
+        self.toast(now, if left.is_empty() { done.into() } else { format!("{done} ({}: {})", t("ต้องปรับเอง เพราะใช้ปลั๊กอิน"), left.join(", ")) });
     }
 
     /// Work out the songs' genres again in the background; `poll` lists the results anew.
@@ -2787,6 +2821,7 @@ impl App {
         self.poll_tagging(now);
         self.poll_youtube(now);
         self.poll_cache(now);
+        self.poll_matching(now);
         // a library made or last filled in by an older version has no genres, or old ones
         if self.genre_job.is_none() && self.scan.is_none() && !std::mem::replace(&mut self.genres_checked, true) && library::get_setting(&self.db, "genre_rev") != crate::genre::revision() {
             self.start_genres();
@@ -3035,7 +3070,7 @@ impl eframe::App for App {
         {
             let mut cfg = self.prefs.engine.clone();
             let mut close = false;
-            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep, fx: self.strip_fx, main_sf: self.sf_path.clone() };
+            let mut win = crate::mixer_ui::SynthWin { separate: self.prefs.synth_separate, on_top: self.prefs.synth_on_top, keep: self.prefs.synth_keep, fx: self.strip_fx, main_sf: self.sf_path.clone(), matching: self.matching.as_ref().map(|m| m.progress()), match_now: None };
             let vst = &mut self.vst;
             let icons = &mut self.icons;
             let mut song = self.now.as_ref().filter(|n| !library::is_media(&n.song)).map(|n| library::song_profile(&self.db, &n.song.path));
@@ -3084,6 +3119,11 @@ impl eframe::App for App {
             }
             if close {
                 self.synth_open = false;
+            }
+            match win.match_now {
+                Some(true) => self.start_matching(cfg.clone(), true),
+                Some(false) => self.matching = None,
+                None => {}
             }
             if cfg != self.prefs.engine {
                 let dev = self.prefs.audio_device.clone();

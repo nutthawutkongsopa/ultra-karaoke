@@ -1211,9 +1211,11 @@ impl Player {
             *p = p.max(b);
         }
         run_fx(&mut self.master_fx, &self.cfg.master, &mut ml, &mut mr);
+        // the profile's level comes last, so that it does not change what the effects do
+        let gain = self.volume * self.cfg.profile_gain();
         for i in 0..BLOCK {
-            self.left[i] = ml[i] * self.volume;
-            self.right[i] = mr[i] * self.volume;
+            self.left[i] = ml[i] * gain;
+            self.right[i] = mr[i] * gain;
         }
     }
 
@@ -1727,6 +1729,29 @@ mod tests {
         cfg.groups[g].vsti = None;
         p.tweak(cfg).unwrap();
         assert!(p.slots.iter().all(|s| s.vsti.is_none()));
+    }
+
+    /// A profile's level scales all that comes out, also right after switching to it (needs a system SoundFont).
+    #[test]
+    fn profile_level() {
+        let Ok(mut f) = std::fs::File::open("/usr/share/sounds/sf2/default-GM.sf2") else { return };
+        let mut cfg = EngineCfg::default();
+        cfg.add_profile("b".into());
+        cfg.profiles[1].gain = 0.5;
+        cfg.set_profile(0);
+        let sf = Arc::new(SoundFont::new(&mut f).unwrap());
+        let peak = |profile: usize| {
+            let mut p = Player::new(vec![sf.clone()], 44100, cfg.clone()).unwrap();
+            let mut to = cfg.clone();
+            to.set_profile(profile);
+            p.tweak(to).unwrap(); // the way the mixer switches
+            p.load(parse_midi(&smf()).unwrap());
+            let mut buf = vec![0f32; 22050];
+            p.fill(&mut buf, 2);
+            buf.iter().fold(0f32, |a, b| a.max(b.abs()))
+        };
+        let (full, half) = (peak(0), peak(1));
+        assert!(full > 0.01 && (half / full - 0.5).abs() < 0.001, "{full} {half}");
     }
 
     #[test]

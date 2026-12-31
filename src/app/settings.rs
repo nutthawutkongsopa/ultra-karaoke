@@ -841,9 +841,28 @@ impl App {
             self.prefs.genre_profiles.retain(|_, p| *p != from || !to.is_empty());
             self.prefs.genre_profiles.values_mut().filter(|p| **p == from).for_each(|p| *p = to.clone());
         }
+        self.profile_level(ui, &mut cfg);
         ui.separator();
         self.groups_editor(ui, &mut cfg);
         (cfg != before).then_some(cfg)
+    }
+
+    /// The profile's level, and the button that brings all profiles to the same loudness.
+    fn profile_level(&mut self, ui: &mut egui::Ui, cfg: &mut EngineCfg) {
+        ui.horizontal(|ui| {
+            ui.label(t("ระดับเสียงของโปรไฟล์"));
+            let gain = &mut cfg.profiles[cfg.profile].gain;
+            let mut percent = (*gain * 100.0).round();
+            if ui.add(egui::Slider::new(&mut percent, 0.0..=crate::level::MAX_GAIN * 100.0).suffix("%")).changed() {
+                *gain = percent / 100.0;
+            }
+            let stop = self.matching.as_ref().is_some_and(|m| crate::mixer_ui::matching(ui, m.progress()));
+            if stop {
+                self.matching = None;
+            } else if self.matching.is_none() && crate::mixer_ui::match_button(ui, cfg.profiles.len() > 1 && !self.sf_path.is_empty()) {
+                self.start_matching(cfg.clone(), false);
+            }
+        });
     }
 
     /// The profile that songs of each genre play with.
@@ -1172,6 +1191,7 @@ impl App {
         } else {
             self.show_settings = false;
             self.settings_saved = None;
+            self.matching.take_if(|m| !m.live);
         }
     }
 
@@ -1380,6 +1400,7 @@ impl App {
                 if c < 2 {
                     self.show_settings = false;
                     self.settings_saved = None;
+                    self.matching.take_if(|m| !m.live);
                 }
             }
         }

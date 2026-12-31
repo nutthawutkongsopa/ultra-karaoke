@@ -225,11 +225,11 @@ fn channels(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>) {
 
 /// Synth mixer (F10, HandyKaraoke's "Handy Synth Mixer"): one strip per instrument group with
 /// mute/solo, VU, fader and bus routing, bus strips last. `song_profile`: profile name tied to the playing song ("" = none),
-/// None when nothing plays. Profiles are edited in Settings; here they are only switched.
+/// None when nothing plays. Profiles are edited in Settings; here they are switched and their level set.
 pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut EngineCfg, icons: &mut Icons, song_profile: Option<&mut String>, win: &mut SynthWin, vst: &mut VstUi) {
-    let (levels, bus_peaks) = {
+    let (levels, bus_peaks, peak) = {
         let p = player.lock().unwrap();
-        (p.inst_levels.clone(), p.bus_peaks.clone())
+        (p.inst_levels.clone(), p.bus_peaks.clone(), p.peak)
     };
     let profile = cfg.profile;
     profile_switch(ui, cfg, song_profile, win, vst);
@@ -311,8 +311,9 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
     // instrument strips scroll; bus strips stay pinned at the right edge
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        let bus_w = cfg.buses.len() as f32 * (strip_w(74.0) + 14.0 + 5.0) + 12.0;
-        let (groups, buses) = (&mut cfg.groups, &mut cfg.buses);
+        let bus_w = (cfg.buses.len() + 1) as f32 * (strip_w(74.0) + 14.0 + 5.0) + 12.0;
+        let (active, active_name) = (cfg.profile, profile_name(cfg, cfg.profile));
+        let (groups, buses, profiles) = (&mut cfg.groups, &mut cfg.buses, &mut cfg.profiles);
         egui::ScrollArea::horizontal().max_width((ui.available_width() - bus_w).max(100.0)).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -324,9 +325,10 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
         });
         ui.add_space(7.0); // a separator here would stretch to the full available height
         {
-            for (bi, bus) in buses.iter_mut().enumerate() {
-                // same rows as an instrument strip so the faders line up and match in length
-                let frame = egui::Frame::new()
+            // same rows as an instrument strip so the faders line up and match in length.
+            // `kind`: what it is, `foot`: the row of the bus picker
+            let pinned = |ui: &mut egui::Ui, name: &str, kind: &str, level: f32, gain: &mut f32, foot: &str, fx: &mut dyn FnMut(&mut egui::Ui)| {
+                egui::Frame::new()
                     .fill(theme::NAVY_2) // NAVY_3 would hide the fader rail
                     .stroke(egui::Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.45)))
                     .corner_radius(8)
@@ -334,32 +336,43 @@ pub fn synth_tab(ui: &mut egui::Ui, player: &Arc<Mutex<Player>>, cfg: &mut Engin
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(strip_w(74.0));
-                            let name = RichText::new(&bus.name).strong().size(13.5).color(theme::ACCENT);
+                            let title = RichText::new(name).strong().size(13.5).color(theme::ACCENT);
                             if crate::app::touch() {
-                                strip_head(ui, None, name);
+                                strip_head(ui, None, title);
                             } else {
-                                ui.add(egui::Label::new(name).truncate());
+                                ui.add(egui::Label::new(title).truncate());
                             }
                             if any_icon {
                                 ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                             }
                             // buttons that do nothing, as tall as the strips' sound button and M/S row
                             let flat = |text: RichText| egui::Button::new(text.color(theme::MUTED)).fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT)).sense(Sense::hover());
-                            ui.add(flat(RichText::new(t("บัส")).size(12.0)));
+                            ui.add(flat(RichText::new(kind).size(12.0)));
                             ui.add_visible(false, flat(RichText::new("M")));
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 120.0), Sense::hover());
-                                led(ui.painter(), r, bus_peaks.get(bi).copied().unwrap_or(0.0), None, true);
+                                led(ui.painter(), r, level, None, true);
                                 ui.spacing_mut().slider_width = 120.0;
-                                ui.add(egui::Slider::new(&mut bus.gain, 0.0..=2.0).vertical().show_value(false))
-                                    .on_hover_text(format!("{:.0}%", bus.gain * 100.0));
+                                ui.add(egui::Slider::new(gain, 0.0..=2.0).vertical().show_value(false)).on_hover_text(format!("{:.0}%", *gain * 100.0));
                             });
-                            ui.label(format!("{:.0}%", bus.gain * 100.0));
+                            ui.label(format!("{:.0}%", *gain * 100.0));
                             ui.spacing_mut().button_padding.x = 6.0;
-                            ui.add(flat(RichText::new(crate::fx_ui::speaker_label(bus.speaker)).size(12.5))); // bus-picker row
-                            fx_list(ui, &mut bus.fx, fx_rows, (true, bi), &mut fx_open, vst);
+                            ui.add(flat(RichText::new(foot).size(12.5)));
+                            fx(ui);
                         });
-                    });
+                    })
+            };
+            // everything the profile plays: evens out profiles that are louder than others
+            pinned(ui, &active_name, t("โปรไฟล์"), peak, &mut profiles[active].gain, "", &mut |ui| {
+                // no effects of its own, but as tall as the others
+                ui.scope(|ui| {
+                    ui.set_invisible();
+                    fx_list(ui, &mut Vec::new(), fx_rows, (true, usize::MAX), &mut None, vst);
+                });
+            }).response.on_hover_text(t("ระดับเสียงของโปรไฟล์"));
+            for (bi, bus) in buses.iter_mut().enumerate() {
+                let level = bus_peaks.get(bi).copied().unwrap_or(0.0);
+                let frame = pinned(ui, &bus.name, t("บัส"), level, &mut bus.gain, crate::fx_ui::speaker_label(bus.speaker), &mut |ui| fx_list(ui, &mut bus.fx, fx_rows, (true, bi), &mut fx_open, vst));
                 if fx_open == Some((true, bi)) {
                     bus_anchor = Some(frame.response.rect);
                 }
@@ -481,6 +494,24 @@ pub struct SynthWin {
     pub fx: Option<(bool, usize)>,
     /// The default SoundFont's file.
     pub main_sf: String,
+    /// Progress (0..1) of bringing the profiles to the same loudness, while it runs.
+    pub matching: Option<f32>,
+    /// Asked for here: true = start it, false = stop it.
+    pub match_now: Option<bool>,
+}
+
+/// The button that brings all profiles to the same loudness. Returns true when pressed.
+pub fn match_button(ui: &mut egui::Ui, on: bool) -> bool {
+    ui.add_enabled(on, egui::Button::new(t("ปรับทุกโปรไฟล์ให้ดังเท่ากัน")))
+        .on_hover_text(t("ลองเล่นเพลงในคลังชุดเดียวกันด้วยทุกโปรไฟล์แบบไม่ออกเสียง แล้วตั้งระดับเสียงให้ดังใกล้เคียงกับโปรไฟล์ทั่วไป"))
+        .clicked()
+}
+
+/// Shown while that runs. Returns true when it is to stop.
+pub fn matching(ui: &mut egui::Ui, progress: f32) -> bool {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    ui.add(egui::ProgressBar::new(progress).desired_width(120.0).show_percentage()).on_hover_text(t("กำลังปรับทุกโปรไฟล์ให้ดังเท่ากัน"));
+    ui.button(t("หยุด")).clicked()
 }
 
 /// Mixer: switch profile (options menu on the right), tie the playing song to one.
@@ -503,7 +534,18 @@ fn profile_switch(ui: &mut egui::Ui, cfg: &mut EngineCfg, song_profile: Option<&
                     cfg.reset_strips();
                     ui.close();
                 }
+                if match_button(ui, win.matching.is_none() && cfg.profiles.len() > 1 && !win.main_sf.is_empty()) {
+                    win.match_now = Some(true);
+                    ui.close();
+                }
             });
+            if let Some(p) = win.matching {
+                // the row is laid out from the right
+                let stop = ui.allocate_ui_with_layout(Vec2::new(190.0, ui.available_height()), egui::Layout::left_to_right(egui::Align::Center), |ui| matching(ui, p));
+                if stop.inner {
+                    win.match_now = Some(false);
+                }
+            }
             // tie the playing song to a profile (songs not tied go by their genre)
             let (on, mut tied) = (song_profile.is_some(), song_profile.as_ref().map(|s| s.to_string()).unwrap_or_default());
             let shown = if tied.is_empty() { t("อัตโนมัติ").into() } else if tied == DEFAULT_PROFILE { profile_name(cfg, 0) } else { tied.clone() };

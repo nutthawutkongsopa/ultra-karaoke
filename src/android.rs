@@ -17,6 +17,7 @@ mod genre;
 mod gm;
 mod i18n;
 mod icons;
+mod level;
 mod library;
 mod lyrics;
 mod media;

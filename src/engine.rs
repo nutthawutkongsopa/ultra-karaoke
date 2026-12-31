@@ -202,6 +202,8 @@ pub struct Profile {
     pub groups: Vec<InstGroup>,
     /// Name of the SoundFont file the profile's groups play from unless a group picks its own ("" = the default).
     pub sf: String,
+    /// Level of all its sound, on top of the groups' and buses' faders; `level::measure` can set it.
+    pub gain: f32,
 }
 
 /// The first profiles version stored only names.
@@ -215,14 +217,20 @@ enum ProfileIn {
         groups: Vec<InstGroup>,
         #[serde(default)]
         sf: String,
+        #[serde(default = "full")]
+        gain: f32,
     },
+}
+
+fn full() -> f32 {
+    1.0
 }
 
 impl From<ProfileIn> for Profile {
     fn from(p: ProfileIn) -> Self {
         match p {
-            ProfileIn::Name(name) => Profile { name, groups: Vec::new(), sf: String::new() },
-            ProfileIn::Full { name, groups, sf } => Profile { name, groups, sf },
+            ProfileIn::Name(name) => Profile { name, groups: Vec::new(), sf: String::new(), gain: 1.0 },
+            ProfileIn::Full { name, groups, sf, gain } => Profile { name, groups, sf, gain },
         }
     }
 }
@@ -292,7 +300,7 @@ impl Default for EngineCfg {
             buses: vec![BusCfg { name: "Main".into(), channels: 0xFFFF, gain: 1.0, speaker: Speaker::Stereo, fx: Vec::new() }],
             master,
             extra_soundfonts: Vec::new(),
-            profiles: vec![Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new() }],
+            profiles: vec![Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new(), gain: 1.0 }],
             profile: 0,
             groups: default_groups(),
             inst: Vec::new(),
@@ -405,6 +413,11 @@ impl EngineCfg {
         if s.mute || (solo && !s.solo) { 0.0 } else { s.gain }
     }
 
+    /// Level of the active profile.
+    pub fn profile_gain(&self) -> f32 {
+        self.profiles.get(self.profile).map_or(1.0, |p| p.gain)
+    }
+
     /// Every strip back to 100%, not muted or soloed; bus routing stays.
     pub fn reset_strips(&mut self) {
         for g in &mut self.groups {
@@ -429,8 +442,8 @@ impl EngineCfg {
 
     /// New profile starting as a copy of the active one, and switch to it.
     pub fn add_profile(&mut self, name: String) {
-        let sf = self.profiles[self.profile].sf.clone();
-        self.profiles.push(Profile { name, groups: self.groups.clone(), sf });
+        let from = &self.profiles[self.profile];
+        self.profiles.push(Profile { name, groups: self.groups.clone(), sf: from.sf.clone(), gain: from.gain });
         self.set_profile(self.profiles.len() - 1);
         self.unique_vst_ids();
     }
@@ -574,7 +587,7 @@ impl EngineCfg {
             self.buses = EngineCfg::default().buses;
         }
         if self.profiles.is_empty() {
-            self.profiles.push(Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new() });
+            self.profiles.push(Profile { name: DEFAULT_PROFILE.into(), groups: Vec::new(), sf: String::new(), gain: 1.0 });
         }
         self.profiles[0].name = DEFAULT_PROFILE.into();
         self.profile = self.profile.min(self.profiles.len() - 1);
@@ -612,7 +625,10 @@ impl EngineCfg {
         self.migrate_profiles();
         // up to 0.21 the SoundFonts were kept as paths
         let name = |sf: &mut String| *sf = sf_name(sf).to_string();
-        self.profiles.iter_mut().for_each(|p| name(&mut p.sf));
+        self.profiles.iter_mut().for_each(|p| {
+            name(&mut p.sf);
+            p.gain = p.gain.clamp(0.0, 2.0);
+        });
         for g in self.all_groups() {
             g.patch.iter_mut().for_each(|p| name(&mut p.sf));
             g.members.retain(|&m| m < 128);
@@ -778,6 +794,9 @@ mod tests {
         c.set_profile(0);
         assert_eq!((c.groups.len(), c.groups[5].strip.gain, c.sf_for(Some(5), 3)), (42, 1.0, 1));
         assert_eq!(c.profiles[1].groups.len(), 41);
+        // the level belongs to the profile; files from before it was there mean 100%
+        c.profiles[1].gain = 0.5;
+        assert_eq!((c.profile_gain(), serde_json::from_str::<Profile>(r#"{"name":"a","groups":[],"sf":""}"#).unwrap().gain), (1.0, 1.0));
         let json = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<EngineCfg>(&json).unwrap().sanitize(), c);
         c.add_profile("สากล".into());

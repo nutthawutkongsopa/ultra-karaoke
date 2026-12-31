@@ -296,6 +296,19 @@ pub fn count(db: &Connection) -> usize {
     db.query_row("SELECT COUNT(*) FROM songs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
 }
 
+/// `n` MIDI songs spread over the whole library, the same ones every time.
+pub fn sample_midi(db: &Connection, n: usize) -> Vec<Song> {
+    let ids = "SELECT id FROM songs WHERE kind NOT IN ('VIDEO', 'MP3') ORDER BY id";
+    let Ok(ids) = db.prepare(ids).and_then(|mut st| st.query_map([], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()) else { return Vec::new() };
+    let n = n.min(ids.len());
+    (0..n)
+        .filter_map(|i| {
+            let id = ids[(i * 2 + 1) * ids.len() / (n * 2)];
+            db.query_row("SELECT kind, path, at FROM songs WHERE id = ?", [id], |r| Ok(Song { kind: r.get(0)?, path: r.get(1)?, at: r.get(2)?, ..Default::default() })).ok()
+        })
+        .collect()
+}
+
 /// Song types that can be ranked in search results. "MIDI" is every kind that is not a media file.
 pub const TYPES: [&str; 3] = ["VIDEO", "MP3", "MIDI"];
 
