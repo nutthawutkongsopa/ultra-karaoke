@@ -1,5 +1,7 @@
 //! Song library: scan folders into SQLite, search, and load a song for playback.
 
+use crate::codes::Codes;
+pub use crate::codes::valid_code;
 use crate::engine::EngineCfg;
 use crate::{dbf, emk, genre, media, ncn, player, zipfile};
 use rusqlite::{Connection, params};
@@ -782,11 +784,6 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
     Ok(n)
 }
 
-/// A song code becomes a file name: no separators or characters Windows refuses.
-pub fn valid_code(code: &str) -> bool {
-    !code.is_empty() && !code.starts_with('.') && code.trim() == code && !code.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
-}
-
 #[derive(Debug, PartialEq)]
 pub enum CodeProblem {
     Invalid,
@@ -822,42 +819,12 @@ pub fn code_problem(db: &Connection, song: &Song, place: &Place) -> Option<CodeP
     dest.filter(|dest| taken(song, dest)).map(|_| CodeProblem::FileExists)
 }
 
-/// A code template such as `YT######`: the text before the number, its digits, the text after.
-/// `None` unless it has exactly one run of up to 9 `#` and gives usable codes.
-fn code_template(template: &str) -> Option<(&str, usize, &str)> {
-    let template = template.trim();
-    let (a, b) = (template.find('#')?, template.rfind('#')? + 1);
-    let one_run = template[a..b].bytes().all(|c| c == b'#') && b - a <= 9;
-    (one_run && valid_code(&template.replace('#', "0"))).then_some((&template[..a], b - a, &template[b..]))
-}
-
 /// Give `songs` the first free codes of a template, counting from 1. `avoid`: codes (in lower case) taken by songs not in the library yet.
 /// False if the template cannot be used: the songs are left as they were.
 pub fn fill_codes<'a>(db: &Connection, template: &str, songs: impl Iterator<Item = &'a mut Song>, place: &Place, avoid: &std::collections::HashSet<String>) -> bool {
-    let Some((pre, digits, post)) = code_template(template) else { return false };
-    let (low_pre, low_post) = (pre.to_lowercase(), post.to_lowercase());
-    let number = |code: &str| -> Option<u64> {
-        let code = code.to_lowercase();
-        let n = code.strip_prefix(&low_pre)?.strip_suffix(&low_post)?;
-        n.parse().ok().filter(|_| n.len() == digits && n.bytes().all(|c| c.is_ascii_digit()))
-    };
-    let like = format!("{pre}{}{post}", "_".repeat(digits));
-    let used: std::collections::HashSet<u64> = db
-        .prepare_cached("SELECT code FROM songs WHERE code LIKE ?")
-        .and_then(|mut st| st.query_map([like], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
-        .unwrap_or_default()
-        .iter().chain(avoid).filter_map(|c| number(c)).collect();
-    let mut n = 1;
+    let Some(mut codes) = Codes::new(db, template, avoid) else { return false };
     for song in songs {
-        loop {
-            // past the last number the code grows a digit
-            song.code = format!("{pre}{n:0digits$}{post}");
-            let free = !used.contains(&n) && !avoid.contains(&song.code.to_lowercase()) && code_problem(db, song, place).is_none();
-            n += 1;
-            if free {
-                break;
-            }
-        }
+        song.code = codes.next(|code| code_problem(db, &Song { code: code.into(), ..song.clone() }, place).is_none());
     }
     true
 }

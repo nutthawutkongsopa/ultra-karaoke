@@ -6,6 +6,8 @@
 
 #[path = "../../utils/src/audio.rs"]
 mod audio;
+#[path = "../../src/codes.rs"]
+mod codes;
 #[path = "../../src/dbf.rs"]
 mod dbf;
 #[path = "../../src/emk.rs"]

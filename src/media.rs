@@ -650,9 +650,9 @@ impl Media {
             return true;
         }
         let end = self.get(c"eof-reached").as_deref() == Some("yes");
-        if !end {
-            self.started |= self.elapsed() > 0.0;
-        } else if !self.started {
+        // at the end too: a paused song moved there has not failed, though nobody asked before
+        self.started |= self.elapsed() > 0.0;
+        if end && !self.started {
             // mpv calls streams it could not open the end of the song
             self.failed = Some("mpv: no stream could be opened".into());
         }
@@ -698,6 +698,11 @@ impl Media {
         if unsafe { (self.api.render_update)(self.render) } & 1 == 0 {
             return None;
         }
+        self.draw()
+    }
+
+    /// The frame that is up now, new or not: mpv stops announcing one that was not fetched within 200 ms.
+    pub fn draw(&mut self) -> Option<([usize; 2], Vec<u8>)> {
         let (w, h) = (self.num(c"dwidth"), self.num(c"dheight"));
         if w < 1.0 || h < 1.0 {
             return None;
@@ -864,5 +869,36 @@ mod tests {
 
         let mut bad = Media::open("/nonexistent.mp3", None, 0.0).unwrap();
         wait("error", || bad.error().is_some());
+    }
+
+    /// Paused, moved to its end and played again, a song is no failure.
+    #[test]
+    fn plays_again_from_the_end() {
+        let file = std::env::temp_dir().join(format!("uk-end-{}.mp3", std::process::id()));
+        let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=20"]).arg(&file).status().is_ok_and(|s| s.success());
+        if !made || missing().is_some() {
+            return;
+        }
+        let mut m = Media::open(&file.to_string_lossy(), None, 1.0).unwrap();
+        m.set_playing(false);
+        let wait = |m: &mut Media, what: &str, ok: &dyn Fn(&mut Media) -> bool| {
+            let t0 = Instant::now();
+            while !ok(m) {
+                assert!(t0.elapsed() < Duration::from_secs(8), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut m, "opens", &|m| m.duration() > 0.0);
+        std::thread::sleep(Duration::from_millis(300));
+        // nothing asks `done` until the song is at its end
+        m.seek_secs(30.0);
+        wait(&mut m, "gets to the end", &|m| m.get(c"eof-reached").as_deref() == Some("yes"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(m.done());
+        m.seek_secs(0.0);
+        m.set_playing(true);
+        wait(&mut m, "plays again", &|m| !m.done() && m.playing() && m.elapsed() > 0.2);
+        assert_eq!(m.error(), None);
+        let _ = std::fs::remove_file(file);
     }
 }

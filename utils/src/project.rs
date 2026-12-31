@@ -1,5 +1,6 @@
 //! Timed words of a song, and the karaoke files made from them (`.lyr` + `.cur`, NCN style).
 
+pub use crate::codes::valid_code;
 use crate::ncn;
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use std::path::{Path, PathBuf};
@@ -84,6 +85,15 @@ pub fn carry_times(old: &[Word], new: &mut [Word]) {
     }
 }
 
+/// Move the words of a song to where they are after cuts left only `kept`. Those cut away are untimed again.
+pub fn follow_cuts(words: &mut [Word], kept: &[crate::cut::Span]) {
+    for w in words.iter_mut().filter(|w| w.start >= 0.0) {
+        let (start, end) = (crate::cut::moved(kept, w.start), crate::cut::moved(kept, w.end));
+        let gone = end - start < 0.02 && w.end - w.start >= 0.02;
+        (w.start, w.end) = if gone { (-1.0, -1.0) } else { (start, end) };
+    }
+}
+
 /// Move a word's start (tapping, dragging, nudging), keeping the order of its neighbours.
 pub fn set_start(words: &mut [Word], i: usize, secs: f64) {
     let low = if i > 0 { words[i - 1].start.max(0.0) } else { 0.0 };
@@ -165,11 +175,6 @@ pub fn companion(song: &Path, folder: &str, exts: &[&str]) -> Option<PathBuf> {
     dir.extend(&parts[i + 1..parts.len() - 1]);
     let stem = song.file_stem()?.to_string_lossy();
     exts.iter().flat_map(|e| [e.to_string(), e.to_uppercase()]).map(|e| dir.join(format!("{stem}.{e}"))).find(|p| p.is_file())
-}
-
-/// A song code becomes a file name: no separators or characters Windows refuses.
-pub fn valid_code(code: &str) -> bool {
-    !code.is_empty() && !code.starts_with('.') && code.trim() == code && !code.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
 }
 
 /// Seconds of every char of every line plus its line end, in `.cur` order.
@@ -480,5 +485,16 @@ mod tests {
         m.align_to_melody(0, &mut words).unwrap();
         assert_eq!((words[0].start, words[1].start), (0.0, 1.0));
         assert!(m.align_to_melody(5, &mut words).is_err());
+    }
+
+    #[test]
+    fn words_follow_cuts() {
+        let word = |start, end| Word { text: "ก".into(), line: 0, start, end };
+        let mut w = [word(5.0, 6.0), word(9.5, 10.5), word(12.0, 12.0), word(-1.0, -1.0), word(21.0, 22.0)];
+        follow_cuts(&mut w, &[(2.0, 10.0), (20.0, 30.0)]);
+        assert_eq!(w.map(|w| (w.start, w.end)), [(3.0, 4.0), (7.5, 8.0), (8.0, 8.0), (-1.0, -1.0), (9.0, 10.0)]);
+        let mut w = [word(12.0, 13.0)];
+        follow_cuts(&mut w, &[(2.0, 10.0), (20.0, 30.0)]);
+        assert_eq!(w[0].start, -1.0);
     }
 }

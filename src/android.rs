@@ -6,6 +6,7 @@
 
 mod app;
 mod codec;
+mod codes;
 mod dbf;
 mod direct;
 mod emk;
@@ -38,6 +39,7 @@ mod vst2;
 mod vst3_host;
 mod youtube;
 mod ytcache;
+mod ytdlp;
 mod zipfile;
 
 use std::sync::atomic::{AtomicBool, Ordering};

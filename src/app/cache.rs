@@ -163,7 +163,7 @@ impl App {
     /// Ask under which code and names to keep a YouTube video in the library.
     fn ask_save(&mut self, video: &Song) {
         let Some(id) = ytcache::video_id(video) else { return };
-        let (title, artist) = ytcache::names(&video.title);
+        let (title, artist) = crate::ytdlp::names(&video.title);
         let root = self.roots().into_iter().next().unwrap_or_default();
         let (path, url) = match ytcache::find(&self.db, &ytcache::dir(), id) {
             Some(f) => (f.to_string_lossy().into_owned(), None),

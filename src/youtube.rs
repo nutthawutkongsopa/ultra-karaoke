@@ -3,39 +3,19 @@
 use crate::i18n::t;
 use crate::library::Song;
 use crate::prefs::Channel;
+use crate::ytdlp::{command, known, last_line, link as link_to, not_started};
+pub use crate::ytdlp::stop;
 use serde_json::Value;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 /// Longer videos are whole albums or non-stop mixes.
 const MAX_SECS: f64 = 15.0 * 60.0;
-
-fn command() -> Command {
-    let c = Command::new(crate::media::bundled_ytdlp().unwrap_or_else(|| "yt-dlp".into()));
-    no_window(c)
-}
-
-#[cfg_attr(not(windows), allow(unused_mut))]
-pub fn no_window(mut c: Command) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    c
-}
 
 /// Whether yt-dlp is there to be started.
 pub fn installed() -> bool {
     let run = command().arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     run.map(|mut c| stop(&mut c)).is_ok()
-}
-
-fn not_started(e: std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => t("ต้องติดตั้ง yt-dlp ก่อนจึงจะค้นใน YouTube ได้").to_string(),
-        _ => format!("yt-dlp: {e}"),
-    }
 }
 
 /// Start saving a video as `<dir>/<id>.mkv`; its picture and sound are joined by ffmpeg.
@@ -55,33 +35,6 @@ pub fn error_of(child: &mut Child) -> String {
         let _ = std::io::Read::read_to_string(e, &mut err);
     }
     known(&err).map_or_else(|| last_line(&err).to_string(), str::to_string)
-}
-
-/// The usual errors of yt-dlp in words that help; the others are shown as they are.
-fn known(err: &str) -> Option<&'static str> {
-    let err = err.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| err.contains(w));
-    if has(&["video unavailable", "video is unavailable", "private video", "contentnotavailable", "privatecontent", "geographicrestriction", "video has been removed", "not available in your country"]) {
-        Some(t("คลิปนี้เปิดไม่ได้ อาจถูกลบ เป็นส่วนตัว หรือไม่เปิดให้ดูในประเทศนี้"))
-    } else if has(&["failed to resolve", "unable to resolve host", "sockettimeout", "getaddrinfo", "name resolution", "name or service not known", "network is unreachable", "connection refused", "timed out"]) {
-        Some(t("ต่อ YouTube ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่"))
-    } else {
-        None
-    }
-}
-
-fn last_line(err: &str) -> &str {
-    err.lines().last().unwrap_or("yt-dlp").trim_start_matches("ERROR: ")
-}
-
-/// End a download. The yt-dlp binary runs itself as a second process, which `Child::kill` would leave behind.
-pub fn stop(child: &mut Child) {
-    let id = child.id().to_string();
-    let r = if cfg!(windows) { no_window(Command::new("taskkill")).args(["/F", "/T", "/PID", &id]).status() } else { Command::new("kill").arg(&id).status() };
-    if !r.is_ok_and(|s| s.success()) {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
 }
 
 /// The same from `MainActivity.youtube`, which stands in for yt-dlp on Android.
@@ -219,9 +172,7 @@ fn channel_url(link: &str) -> Option<String> {
     if s.starts_with('@') {
         return Some(format!("https://www.youtube.com/{s}"));
     }
-    let s = s.trim_start_matches("https://").trim_start_matches("http://");
-    let s = s.trim_start_matches("www.").trim_start_matches("m.").trim_start_matches("music.");
-    (s.starts_with("youtube.com/") || s.starts_with("youtu.be/")).then(|| format!("https://{s}"))
+    link_to(s)
 }
 
 /// A karaoke video from a listed channel, or from a verified one that calls itself or the video official.
@@ -320,14 +271,6 @@ mod tests {
             println!("  in the channel: {} in {:?}, first: {}", one.len(), t0.elapsed(), one[0].title);
             assert!(one[0].title.contains(q));
         }
-    }
-
-    #[test]
-    fn known_errors() {
-        assert!(known("ERROR: [youtube] 00000000000: This video is unavailable").is_some());
-        assert!(known("ERROR: Unable to download API page: Failed to resolve 'www.youtube.com'").is_some());
-        let other = "WARNING: x\nERROR: Requested format is not available";
-        assert_eq!((known(other), last_line(other)), (None, "Requested format is not available"));
     }
 
     #[test]

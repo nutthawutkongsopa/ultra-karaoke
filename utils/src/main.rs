@@ -1,16 +1,23 @@
 //! Ultra Karaoke Utils: make karaoke songs (vocal removal, Thai word splitting, lyric timing).
-//! With no arguments it opens the window; `split`, `separate` and `align` run one step headless.
+//! With no arguments it opens the window; `split`, `separate`, `align`, `youtube` and `cut` run one step headless.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod align;
 mod audio;
+#[path = "../../src/codes.rs"]
+mod codes;
+mod cut;
 #[path = "../../src/emk.rs"]
 #[allow(dead_code)]
 mod emk;
+#[path = "../../src/i18n.rs"]
+#[allow(dead_code)]
+mod i18n;
 #[path = "../../src/lyrics.rs"]
 #[allow(dead_code)]
 mod lyrics;
 mod library;
+mod lrclib;
 mod models;
 #[path = "../../src/media.rs"]
 #[allow(dead_code)]
@@ -18,6 +25,7 @@ mod media;
 #[path = "../../src/ncn.rs"]
 #[allow(dead_code)]
 mod ncn;
+mod prepare;
 mod project;
 mod separate;
 #[path = "../../src/theme.rs"]
@@ -28,6 +36,10 @@ mod ui;
 mod video;
 mod words;
 mod workfile;
+mod youtube;
+#[path = "../../src/ytdlp.rs"]
+#[allow(dead_code)]
+mod ytdlp;
 
 use std::path::{Path, PathBuf};
 
@@ -66,7 +78,25 @@ fn cli(args: &[String]) -> Result<(), String> {
                 println!("{a:7.2} {b:7.2}  {}", w.text);
             }
         }
-        _ => return Err("usage: ultra-karaoke-utils [split <text> | separate <audio> <out dir> [--best] [--keep-chorus] | align <vocals> <lyrics.txt>]".into()),
+        ["youtube", link, dir, ref flags @ ..] if flags.iter().all(|f| *f == "--video") => {
+            let url = youtube::clip_link(link).ok_or("ลิงก์นี้ไม่ใช่คลิปของ YouTube")?;
+            println!("{}", youtube::download(&url, !flags.is_empty(), Path::new(dir), &show)?.path.display());
+        }
+        ["cut", input, out, ref parts @ ..] if !parts.is_empty() => {
+            let (input, out) = (Path::new(input), Path::new(out));
+            let ext = if project::Kind::of(input) == Some(project::Kind::Video) { "mp4" } else { "mp3" };
+            if out.extension().is_none_or(|e| e != ext) || out.exists() {
+                return Err(format!("ไฟล์ที่ได้ต้องเป็น .{ext} และยังไม่มีอยู่: {}", out.display()));
+            }
+            let total = cut::peaks(input)?.len() as f64 / 100.0;
+            let mut cuts = Vec::new();
+            for p in parts {
+                let ends = p.split_once('-').and_then(|(a, b)| Some((prepare::seconds(a)?, if b.is_empty() { total } else { prepare::seconds(b)? })));
+                cut::add(&mut cuts, ends.ok_or(format!("ไม่เข้าใจช่วง {p} (เช่น 0-0:12.5 หรือ 3:40-)"))?, total);
+            }
+            cut::write(input, &cut::kept(&cuts, total), total, out, &show)?;
+        }
+        _ => return Err("usage: ultra-karaoke-utils [youtube <link> <dir> [--video] | cut <song> <out> <from-to>... | split <text> | separate <audio> <out dir> [--best] [--keep-chorus] | align <vocals> <lyrics.txt>]".into()),
     }
     eprintln!();
     Ok(())

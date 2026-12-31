@@ -213,7 +213,7 @@ impl Drop for Running {
 fn start(_: &str) -> Result<(Wifi, Running), String> {
     use base64::Engine;
     let script: Vec<u8> = SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut c = crate::youtube::no_window(Command::new("powershell"));
+    let mut c = crate::ytdlp::no_window(Command::new("powershell"));
     c.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64::prelude::BASE64_STANDARD.encode(script)]);
     let mut on = Running(c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("powershell: {e}"))?);
     let mut lines = BufReader::new(on.0.stdout.take().unwrap()).lines().map_while(Result::ok);

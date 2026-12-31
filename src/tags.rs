@@ -25,7 +25,7 @@ fn format(ext: &str) -> Option<&'static str> {
 /// Copy the song to `part` with the new tags.
 #[cfg(not(target_os = "android"))]
 fn copy_tagged(path: &Path, part: &Path, format: &str, title: &str, artist: &str) -> Result<(), String> {
-    let mut c = crate::youtube::no_window(Command::new("ffmpeg"));
+    let mut c = crate::ytdlp::no_window(Command::new("ffmpeg"));
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"]).arg(path);
     c.args(["-map", "0", "-dn", "-c", "copy", "-id3v2_version", "3"]);
     // Ogg keeps them with the sound; elsewhere that would rename the audio track

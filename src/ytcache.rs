@@ -100,36 +100,6 @@ pub fn clean_up(db: &Connection, dir: &Path) {
     }
 }
 
-/// A guess at (title, artist) from a video title such as "คาราโอเกะ เพลง (Song) - ศิลปิน [ Original Karaoke ]".
-/// Some channels write the artist first: the user can swap them.
-pub fn names(video: &str) -> (String, String) {
-    let mut s = video.split('|').next().unwrap_or_default().to_string();
-    for (open, close) in [('[', ']'), ('【', '】'), ('「', '」'), ('(', ')')] {
-        let mut from = 0;
-        while let Some(a) = s[from..].find(open).map(|i| i + from)
-            && let Some(b) = s[a..].find(close).map(|i| i + a + close.len_utf8())
-        {
-            // round brackets often hold a part of the title
-            let part = s[a..b].to_lowercase();
-            if open == '(' && !part.contains("karaoke") && !part.contains("คาราโอเกะ") {
-                from = b;
-            } else {
-                s.replace_range(a..b, " ");
-                from = a;
-            }
-        }
-    }
-    for w in ["คาราโอเกะ", "Karaoke", "KARAOKE", "karaoke"] {
-        s = s.replace(w, " ");
-    }
-    let tidy = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c| c == '-' || c == ':' || c == ' ').to_string();
-    let s = tidy(&s);
-    match s.split_once(" - ").or_else(|| s.split_once(" : ")) {
-        Some((a, b)) => (tidy(a), tidy(b)),
-        None => (s, String::new()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,17 +111,6 @@ mod tests {
         for (p, k) in [("https://www.youtube.com/watch?v=../../etc/x", "YOUTUBE"), ("https://www.youtube.com/watch?v=IAL4GxuFHG0", "VIDEO"), ("/a.mp4", "YOUTUBE")] {
             assert_eq!(video_id(&s(p, k)), None);
         }
-    }
-
-    #[test]
-    fn titles() {
-        let n = |s: &str| names(s);
-        assert_eq!(n("คาราโอเกะ ทางของฝุ่น (Dust) - Atom ชนกันต์ [ Original Karaoke ]"), ("ทางของฝุ่น (Dust)".into(), "Atom ชนกันต์".into()));
-        assert_eq!(n("คิดถึง - พงษ์สิทธิ์ คำภีร์【 OFFICIAL KARAOKE 】"), ("คิดถึง".into(), "พงษ์สิทธิ์ คำภีร์".into()));
-        assert_eq!(n("Ed Sheeran - Shape Of You (Karaoke Version)"), ("Ed Sheeran".into(), "Shape Of You".into()));
-        assert_eq!(n("PiXXiE - DEJAYOU | OFFICIAL KARAOKE"), ("PiXXiE".into(), "DEJAYOU".into()));
-        assert_eq!(n("เจ้าที่แรง : บลูเบอร์รี่ [Official Karaoke"), ("เจ้าที่แรง".into(), "บลูเบอร์รี่ [Official".into())); // unclosed: no panic
-        assert_eq!(n(""), Default::default());
     }
 
     #[test]

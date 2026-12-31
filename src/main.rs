@@ -2,6 +2,7 @@
 mod app;
 mod awake;
 mod cli;
+mod codes;
 mod dbf;
 mod debug;
 mod direct;
@@ -34,6 +35,7 @@ mod vst2;
 mod vst3_host;
 mod youtube;
 mod ytcache;
+mod ytdlp;
 mod zipfile;
 
 fn main() -> eframe::Result {
