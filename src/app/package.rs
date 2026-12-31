@@ -290,7 +290,9 @@ impl App {
         let (mut close, mut go, mut home) = (false, false, false);
         let modal = manage::add_modal("package").show(ctx, |ui| {
             ui.set_width((room.x - 80.0).min(560.0));
-            let body = (room.y - 250.0).clamp(80.0, 560.0);
+            // on a phone every line counts: room for the warning only when it is there
+            let warned = matches!(&pack, Pack::Open(_, o) if o.profiles == Same::Replace);
+            let body = (room.y - if warned { 240.0 } else { 208.0 }).clamp(80.0, 560.0);
             let scroll = || egui::ScrollArea::vertical().max_height(body).auto_shrink([false, true]);
             match &mut pack {
                 Pack::Make(make) => {
