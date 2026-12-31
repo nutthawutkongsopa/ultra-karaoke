@@ -698,11 +698,11 @@ impl Media {
         if unsafe { (self.api.render_update)(self.render) } & 1 == 0 {
             return None;
         }
-        self.draw()
+        self.redraw()
     }
 
     /// The frame that is up now, new or not: mpv stops announcing one that was not fetched within 200 ms.
-    pub fn draw(&mut self) -> Option<([usize; 2], Vec<u8>)> {
+    pub fn redraw(&mut self) -> Option<([usize; 2], Vec<u8>)> {
         let (w, h) = (self.num(c"dwidth"), self.num(c"dheight"));
         if w < 1.0 || h < 1.0 {
             return None;

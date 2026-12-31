@@ -243,7 +243,7 @@ impl Prepare {
             ui.add_space(4.0);
             // the page may be too slow for the one new frame of a paused video: look at it anyway for a while
             let settling = self.moved.elapsed() < Duration::from_secs(5) && !self.playing();
-            if let Some(([w, h], px)) = if settling { self.player.draw() } else { self.player.frame() } {
+            if let Some(([w, h], px)) = if settling { self.player.redraw() } else { self.player.frame() } {
                 let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
                 match &mut self.picture {
                     Some(t) => t.set(image, TextureOptions::LINEAR),
