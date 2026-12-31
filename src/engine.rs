@@ -206,6 +206,13 @@ pub struct Profile {
     pub gain: f32,
 }
 
+impl Profile {
+    /// The plugins of its groups.
+    pub fn vst_mut(&mut self) -> impl Iterator<Item = &mut VstSlot> {
+        self.groups.iter_mut().flat_map(|g| g.fx.iter_mut().filter_map(|f| f.vst.as_mut()).chain(g.vsti.as_mut()))
+    }
+}
+
 /// The first profiles version stored only names.
 #[derive(Deserialize)]
 #[serde(untagged)]

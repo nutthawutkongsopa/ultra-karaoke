@@ -224,33 +224,56 @@ impl App {
         self.dirs.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
     }
 
-    fn set_dirs(&mut self, v: Vec<String>) {
-        self.dirs = v.join("\n");
+    /// Set the song folders; the one in the main folder is always among them.
+    pub(super) fn set_dirs(&mut self, mut v: Vec<String>) {
+        let home = library::home_songs(&library::home(&self.db));
+        if !library::covers(&v, &home) {
+            v.push(home.to_string_lossy().into_owned());
+        }
+        let v = v.join("\n");
+        if v == self.dirs {
+            return;
+        }
+        // one more that is empty needs no scan
+        let more: Vec<&str> = v.lines().filter(|d| !self.dirs.lines().any(|x| x.trim() == *d)).collect();
+        let fewer = self.dirs_vec().iter().any(|d| !v.lines().any(|x| x == d) && library::has_songs_in(&self.db, Path::new(d)));
+        if !fewer && !self.scanned_dirs.is_empty() && self.dirs.trim() == self.scanned_dirs.trim() && more.iter().all(|d| Path::new(d).is_dir() && !library::has_files(Path::new(d))) {
+            self.scanned_dirs.clone_from(&v);
+            library::set_setting(&self.db, "scanned_dirs", &v);
+        }
+        self.dirs = v;
         library::set_setting(&self.db, "song_dirs", &self.dirs);
+    }
+
+    /// Tell that the song folders have changed since the last scan.
+    fn scan_notice(&mut self, ui: &mut egui::Ui) {
+        if self.scan.is_some() || self.dirs.trim() == self.scanned_dirs.trim() {
+            return;
+        }
+        egui::Frame::new()
+            .fill(theme::GOLD.gamma_multiply(0.12))
+            .stroke(egui::Stroke::new(1.0, theme::GOLD.gamma_multiply(0.6)))
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let why = if self.scanned_dirs.is_empty() { t("ยังไม่ได้สแกนเพลงในโฟลเดอร์เพลง") } else { t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต") };
+                    ui.label(RichText::new(why).color(theme::GOLD));
+                    if ui.add_enabled(self.adding.is_none(), egui::Button::new(t("สแกนเพลงตอนนี้"))).clicked() {
+                        self.start_scan();
+                    }
+                });
+            });
     }
 
     fn page_library(&mut self, ui: &mut egui::Ui) {
         let count = library::count(&self.db);
         ui.label(RichText::new(format!("{} {} {}", t("ในคลังมี"), thousands(count), t("เพลง"))).size(18.0));
-        if self.scan.is_none() && self.dirs.trim() != self.scanned_dirs.trim() {
-            egui::Frame::new()
-                .fill(theme::GOLD.gamma_multiply(0.12))
-                .stroke(egui::Stroke::new(1.0, theme::GOLD.gamma_multiply(0.6)))
-                .corner_radius(8)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let why = if self.scanned_dirs.is_empty() { t("ยังไม่ได้สแกนเพลงในโฟลเดอร์ด้านล่าง") } else { t("เปลี่ยนโฟลเดอร์แล้ว รายชื่อเพลงยังไม่อัปเดต") };
-                        ui.label(RichText::new(why).color(theme::GOLD));
-                        if ui.add_enabled(self.adding.is_none(), egui::Button::new(t("สแกนเพลงตอนนี้"))).clicked() {
-                            self.start_scan();
-                        }
-                    });
-                });
-        }
+        self.scan_notice(ui);
 
         theme::section(ui, t("โฟลเดอร์เพลง"));
+        let home = library::home_songs(&library::home(&self.db));
         let dirs = self.dirs_vec();
         let mut remove = None;
         for (i, d) in dirs.iter().enumerate() {
@@ -259,6 +282,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(theme::file_name(d)).strong());
+                    if p == home {
+                        theme::badge(ui, t("โฟลเดอร์หลัก"), theme::GOLD);
+                    }
                     if !p.is_dir() {
                         theme::badge(ui, t("ไม่พบโฟลเดอร์"), theme::DANGER);
                     } else if library::has_dbf(p) {
@@ -267,7 +293,8 @@ impl App {
                         theme::badge(ui, t("สแกนทีละไฟล์"), theme::ACCENT);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(t("เอาออก")).clicked() {
+                        let button = ui.add_enabled(p != home, egui::Button::new(t("เอาออก"))).on_disabled_hover_text(t("โฟลเดอร์หลักอยู่ในคลังเพลงเสมอ เปลี่ยนได้ที่หน้าทั่วไป"));
+                        if button.clicked() {
                             remove = Some(i);
                         }
                     });
@@ -612,6 +639,7 @@ impl App {
 
     fn add_files(&mut self, what: Pick) {
         let d = rfd::FileDialog::new();
+        let fonts = library::home(&self.db).join("SoundFont");
         match what {
             Pick::Channels | Pick::Cache => {} // no file dialog for these
             Pick::Vst => {
@@ -625,6 +653,7 @@ impl App {
             }
             // into the settings draft, like everything else on the page
             Pick::SoundFonts => {
+                let d = if fonts.is_dir() { d.set_directory(fonts) } else { d };
                 for f in d.add_filter("SoundFont", &["sf2", "SF2"]).pick_files().unwrap_or_default() {
                     let f = f.to_string_lossy().into_owned();
                     // profiles know a file by its name: another file of that name takes its place
@@ -985,6 +1014,25 @@ impl App {
             ui.radio_value(&mut self.prefs.english, true, "English");
         });
 
+        let now = ui.input(|i| i.time);
+        theme::section(ui, t("โฟลเดอร์หลัก"));
+        let home = library::home(&self.db);
+        ui.horizontal(|ui| {
+            if ui.button(t("เปลี่ยน…")).clicked() {
+                self.pick_home(now);
+            }
+            if library::chosen_home(&self.db).is_some() && ui.button(t("กลับเป็นค่าเริ่มต้น")).clicked() {
+                self.set_home(None, now);
+            }
+            if !home.is_dir() {
+                theme::badge(ui, t("ไม่พบโฟลเดอร์"), theme::DANGER);
+            }
+            theme::path(ui, &home.to_string_lossy());
+        });
+        theme::help(ui, t("ใช้ติดตั้งแพ็กเกจ และเก็บเพลง ซาวด์ฟ้อนท์ กับรายการเล่น เพลงในโฟลเดอร์ Songs ข้างในจะอยู่ในคลังเพลง"));
+        theme::help(ui, t("เมื่อเปลี่ยนโฟลเดอร์ ไฟล์ในโฟลเดอร์เดิมจะไม่ถูกย้าย"));
+        self.scan_notice(ui);
+
         if !ANDROID {
             theme::section(ui, t("หน้าต่าง"));
             ui.checkbox(&mut self.prefs.on_top, t("อยู่บนสุดตลอดเวลา"));
@@ -1092,6 +1140,10 @@ impl App {
 
     fn page_backup(&mut self, ui: &mut egui::Ui) {
         let now = 0.0; // the file dialogs take longer than a toast stays: its clock starts at the next frame
+        let dirty = self.settings_dirty();
+        self.packages_section(ui, dirty);
+        ui.add_space(8.0);
+        theme::section(ui, t("ไฟล์ตั้งค่า"));
         theme::help(ui, t("บันทึกการตั้งค่าเป็นไฟล์เพื่อสำรองไว้หรือย้ายไปเครื่องอื่น เลือกเฉพาะส่วนที่ต้องการได้"));
         theme::help(ui, t("ตำแหน่งไฟล์ (โฟลเดอร์เพลง ซาวด์ฟ้อนท์ รูปพื้นหลัง) ใช้ตามเดิม ถ้าเครื่องใหม่เก็บไว้ที่อื่นต้องเลือกใหม่"));
         ui.add_space(8.0);
@@ -1169,6 +1221,7 @@ impl App {
                 *field = v;
             }
         }
+        self.set_dirs(self.dirs_vec());
         self.settings_saved = Some((self.prefs.clone(), self.sf_path.clone(), self.vst.plugins.clone()));
         self.settings_rev = library::get_setting(&self.db, "settings_rev");
         self.restart_audio();

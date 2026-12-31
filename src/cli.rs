@@ -9,6 +9,7 @@ use std::io::Read;
 
 /// Every key `set` accepts, with its format.
 const KEYS: &[(&str, &str)] = &[
+    ("home_dir", "main folder: packages are installed there, and its Songs folder is in the library (\"\" = the app's own; restart the app after changing)"),
     ("song_dirs", "song folders, one path per line (rescan in the app after changing)"),
     ("soundfont", "path of the default SoundFont (.sf2)"),
     ("engine", "JSON: synth mixer, instrument groups, mixer profiles, extra SoundFonts, MIDI out (read it with `get engine` first, edit, then set it back)"),

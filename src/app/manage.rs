@@ -711,7 +711,7 @@ impl App {
 
     /// The picked songs: a free code for each, and where to keep the files.
     fn add_ask_ui(&mut self, ctx: &egui::Context) {
-        let roots: Vec<String> = self.dirs_vec().into_iter().filter(|d| Path::new(d).is_dir()).collect();
+        let roots = self.roots();
         let Some(ask) = self.manage.as_mut().and_then(|m| m.add.as_mut()) else { return };
         let (mut go, mut cancel, mut drop, mut moved, mut typed, mut remove, mut fill) = (false, false, false, false, None, None, None);
         let wrong = ask.songs.iter().filter(|r| r.problem().is_some()).count();
@@ -959,10 +959,11 @@ impl App {
                 ui.label(RichText::new(a.label()).color(theme::MUTED));
             });
         }
+        let can_pack = self.can_pack();
         let Some(m) = &mut self.manage else { return };
         let mut act = None;
         let (mut open, mut refresh, mut delete, mut save, mut add, mut online) = (true, false, false, false, false, false);
-        let (mut artists, mut artist, mut back) = (false, None, false);
+        let (mut artists, mut artist, mut back, mut pack) = (false, None, false, false);
         let (scanning, yt) = (self.scan.is_some(), self.prefs.yt_enabled);
         let adding = self.adding.as_ref();
         let room = ctx.content_rect();
@@ -1008,6 +1009,7 @@ impl App {
                             m.selected = if all { m.rows.iter().map(|s| s.path.clone()).collect() } else { HashSet::new() };
                         }
                         delete = !m.selected.is_empty() && ui.button(RichText::new(format!("{} ({})", t("ลบเพลงที่เลือก"), m.selected.len())).color(theme::DANGER)).clicked();
+                        pack = !m.selected.is_empty() && ui.add_enabled(can_pack, egui::Button::new(t("ส่งออกแพ็กเกจ…"))).clicked();
                     }
                     if let Some(a) = adding {
                         ui.spinner();
@@ -1122,13 +1124,16 @@ impl App {
                         body(ui);
                     }
                 } else {
-                    theme::help(ui, t("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์ หรือติ๊กหลายเพลงเพื่อลบพร้อมกัน"));
+                    theme::help(ui, t("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์ หรือติ๊กหลายเพลงเพื่อลบหรือส่งออกพร้อมกัน"));
                 }
                 if !crate::app::ANDROID {
                     ui.add_space(4.0);
                     let n = m.selected.len();
                     let button = egui::Button::new(RichText::new(format!("{} ({n})", t("ลบเพลงที่เลือก"))).color(theme::DANGER));
-                    delete = ui.add_enabled(n > 0, button).clicked();
+                    ui.horizontal(|ui| {
+                        delete = ui.add_enabled(n > 0, button).clicked();
+                        pack = ui.add_enabled(n > 0 && can_pack, egui::Button::new(format!("{} ({n})", t("ส่งออกแพ็กเกจ…")))).on_hover_text(t("รวมเพลงที่เลือก กับโปรไฟล์มิกเซอร์ถ้าต้องการ เป็นไฟล์เดียวไว้ติดตั้งในเครื่องอื่น")).on_disabled_hover_text(if can_pack { t("ติ๊กเพลงที่ต้องการก่อน") } else { t("กำลังเพิ่มเพลง รอให้เสร็จก่อน") }).clicked();
+                    });
                 }
             });
 
@@ -1174,6 +1179,10 @@ impl App {
         self.add_ask_ui(ctx);
         self.add_report_ui(ctx);
         let Some(m) = &self.manage else { return };
+        if pack {
+            let songs = m.rows.iter().filter(|s| m.selected.contains(&s.path)).cloned().collect();
+            return self.ask_package(songs);
+        }
         if delete {
             let songs = m.rows.iter().filter(|s| m.selected.contains(&s.path)).cloned().collect();
             self.delete_confirm = Some((songs, false));

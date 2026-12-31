@@ -7,6 +7,7 @@ mod android;
 pub use android::{Hosted, PIP, command, kept, left};
 mod cache;
 mod manage;
+mod package;
 mod remote;
 mod share;
 mod rhythms;
@@ -200,6 +201,8 @@ pub struct App {
     show_settings: bool,
     /// The song list window, while open.
     manage: Option<manage::Manage>,
+    /// The dialog of a package being made or installed.
+    pack: Option<package::Pack>,
     sf_path: String,
     dirs: String,
     on_top_applied: Option<bool>,
@@ -529,12 +532,15 @@ impl App {
         lyrics::ui_font(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx);
         // the app's own data dir doubles as an eXtreme-style root (Data/, Songs/MIDI/..., SoundFont/)
-        // On Android it is a folder that other apps and a computer can put songs in.
-        let dir = if ANDROID { std::path::PathBuf::from(HOME_ROOT) } else { dir };
-        library::make_layout(&dir);
+        // unless another main folder is chosen; on Android it is one that other apps and a computer can put songs in
+        let dir = library::home(&db);
+        // a chosen one that is missing is on a drive that is not there now
+        if library::chosen_home(&db).is_none() || dir.is_dir() {
+            library::make_layout(&dir);
+        }
         let mut dirs = library::get_setting(&db, "song_dirs");
         if dirs.is_empty() {
-            dirs = dir.to_string_lossy().into_owned();
+            dirs = library::home_songs(&dir).to_string_lossy().into_owned();
         }
         let mut sf_path = library::get_setting(&db, "soundfont");
         if sf_path.is_empty() {
@@ -552,6 +558,7 @@ impl App {
         let mut app = App {
             show_settings: library::count(&db) == 0,
             manage: None,
+            pack: None,
             db,
             db_path,
             prefs,
@@ -670,6 +677,7 @@ impl App {
         if app.scanned_dirs.is_empty() && library::count(&app.db) > 0 {
             app.scanned_dirs = app.dirs.clone(); // libraries scanned before this setting existed
         }
+        app.set_dirs(app.dirs_vec());
         app.restart_audio();
         crate::update::clean_up();
         crate::ytcache::clean_up(&app.db, &crate::ytcache::dir());
@@ -694,7 +702,7 @@ impl App {
 
     /// A dialog that owns the keyboard is open.
     fn modal(&self) -> bool {
-        self.delete_confirm.is_some() || self.confirm_exit || self.missing.is_some() || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some()
+        self.delete_confirm.is_some() || self.confirm_exit || self.pack.is_some() || self.missing.is_some() || self.donate.is_some() || self.about_open || self.update_offer.is_some() || self.restart_ask.is_some()
     }
 
     fn toast(&mut self, now: f64, msg: impl Into<String>) {
@@ -764,7 +772,7 @@ impl App {
     }
 
     fn root(&self) -> PathBuf {
-        self.dirs.lines().map(str::trim).find(|d| !d.is_empty()).map_or_else(library::data_dir, PathBuf::from)
+        self.roots().first().map_or_else(|| library::home(&self.db), PathBuf::from)
     }
 
     /// Move the current song to the history.
@@ -2807,7 +2815,7 @@ impl App {
         self.reopen_audio(now);
         if now - self.settings_rev_checked >= 1.0 {
             self.settings_rev_checked = now;
-            if ANDROID && self.dirs.trim() == HOME_ROOT && !Path::new(HOME_ROOT).exists() {
+            if ANDROID && library::chosen_home(&self.db).is_none() && !Path::new(HOME_ROOT).exists() {
                 library::make_layout(Path::new(HOME_ROOT)); // the user has just allowed it
             }
             if library::get_setting(&self.db, "settings_rev") != self.settings_rev {
@@ -2819,6 +2827,7 @@ impl App {
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.now.is_some() { 250 } else { 1000 }));
         self.poll_add(now);
         self.poll_tagging(now);
+        self.poll_package(now);
         self.poll_youtube(now);
         self.poll_cache(now);
         self.poll_matching(now);
@@ -2900,6 +2909,14 @@ impl eframe::App for App {
         }
         if let Some(job) = self.tagging.take() {
             let _ = job.join();
+        }
+        if let Some(package::Pack::Work(job, work)) = self.pack.take() {
+            job.stop.store(true, Ordering::Relaxed); // leaves no half-written file
+            match work {
+                package::Work::Export(_, j) => _ = j.join(),
+                package::Work::Install(j) => _ = j.join(),
+                package::Work::Read(j, _) => _ = j.join(),
+            }
         }
         self.editors.clear();
         if self.save_at.take().is_some() {
@@ -3054,6 +3071,7 @@ impl eframe::App for App {
         self.settings_ui(&ctx);
         self.manage_ui(&ctx);
         self.youtube_dialogs(&ctx);
+        self.package_ui(&ctx, now);
         self.rhythms_ui(&ctx);
         if self.mixer_open
             && let Some(p) = self.player.clone()
@@ -3145,7 +3163,7 @@ impl eframe::App for App {
             self.android_menu(&ctx, now);
             self.android_text(&ctx);
         }
-        if self.now.is_some() || self.scan.is_some() || self.adding.is_some() || self.preview.is_some() {
+        if self.now.is_some() || self.scan.is_some() || self.adding.is_some() || self.pack.is_some() || self.preview.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(250)); // overlay/toast/slideshow timers

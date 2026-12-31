@@ -164,7 +164,7 @@ impl App {
     fn ask_save(&mut self, video: &Song) {
         let Some(id) = ytcache::video_id(video) else { return };
         let (title, artist) = ytcache::names(&video.title);
-        let root = self.dirs_vec().into_iter().find(|d| Path::new(d).is_dir()).unwrap_or_default();
+        let root = self.roots().into_iter().next().unwrap_or_default();
         let (path, url) = match ytcache::find(&self.db, &ytcache::dir(), id) {
             Some(f) => (f.to_string_lossy().into_owned(), None),
             None => ("youtube.mkv".into(), Some((video.path.clone(), id.to_string()))), // only its extension counts
@@ -273,7 +273,7 @@ impl App {
 
     /// A video becomes a song of the library: its code, names, and a file in a song folder.
     fn cache_save_dialog(&mut self, ctx: &egui::Context) {
-        let roots: Vec<String> = self.dirs_vec().into_iter().filter(|d| Path::new(d).is_dir()).collect();
+        let roots = self.roots();
         let Some(Save { song, next, root, clip, url }) = &mut self.cache_save else { return };
         let back = self.finder.is_some();
         let (mut go, mut cancel) = (false, false);

@@ -183,6 +183,22 @@ pub fn file_name(p: &str) -> String {
     std::path::Path::new(p).file_name().map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// A path on one line. When it is too long its first folders are left out: the last part tells which it is.
+pub fn path(ui: &mut egui::Ui, full: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let fits = |s: &str| ui.painter().layout_no_wrap(s.into(), font.clone(), Color32::WHITE).size().x <= ui.available_width();
+    let mut shown = full.to_string();
+    if !fits(full) {
+        for (at, _) in full.char_indices().skip(1).filter(|(_, c)| std::path::is_separator(*c)) {
+            shown = format!("…{}", &full[at..]);
+            if fits(&shown) {
+                break;
+            }
+        }
+    }
+    ui.add(egui::Label::new(shown).truncate()).on_hover_text(full)
+}
+
 /// Text layout for every editable field. egui's cursor counts one glyph per char, but its shaper may
 /// add zero-width ones: it splits SARA AM (ำ) in two, and puts a dotted circle under a lone Thai mark.
 /// Each Thai syllable gets a section of its own, so that its extra glyphs can be counted and dropped.

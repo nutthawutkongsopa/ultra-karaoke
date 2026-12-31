@@ -8,6 +8,10 @@ pub fn set_english(on: bool) {
     ENGLISH.store(on, Ordering::Relaxed);
 }
 
+pub fn english() -> bool {
+    ENGLISH.load(Ordering::Relaxed)
+}
+
 /// Translate a Thai UI string; unknown strings pass through unchanged.
 pub fn t(th: &'static str) -> &'static str {
     let text = pick(th);
@@ -75,7 +79,7 @@ const EN: &[(&str, &str)] = &[
     ("แตะที่นี่เพื่อค้นคาราโอเกะ official ใน YouTube", "Tap here to search YouTube for official karaoke"),
     ("เพลงทั้งหมด", "All songs"),
     ("กลับไปรายการเพลง", "Back to the song list"),
-    ("ยังไม่ได้สแกนเพลงในโฟลเดอร์ด้านล่าง", "The folders below have not been scanned yet"),
+    ("ยังไม่ได้สแกนเพลงในโฟลเดอร์เพลง", "The song folders have not been scanned yet"),
     ("แตะที่เพลง: คำสั่งของเพลงนี้", "Tap a song for its menu"),
     ("ปุ่มลูกศรขึ้น/ลง: คิวเพลง   ·   ปุ่มย้อนกลับหรือแตะจอ: เมนู", "Up/Down: queue   ·   Back or a tap: menu"),
     ("ขึ้น/ลง: เลือกเพลง   ·   OK: เพิ่มเข้าคิว   ·   ย้อนกลับ: ปิด", "Up/Down: choose   ·   OK: add to the queue   ·   Back: close"),
@@ -515,7 +519,7 @@ const EN: &[(&str, &str)] = &[
     ("ไม่ใช่เพลงคาราโอเกะที่รองรับ (MIDI ต้องมีเนื้อร้อง)", "not a supported karaoke song (a MIDI needs lyrics)"),
     ("เลือกทั้งหมดในรายการ", "Select everything listed"),
     ("ชนิด", "Type"),
-    ("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์ หรือติ๊กหลายเพลงเพื่อลบพร้อมกัน", "Click a song to edit its title, artist, key and medley section, or tick several to delete them together"),
+    ("คลิกที่เพลงเพื่อแก้ชื่อเพลง ศิลปิน คีย์ และช่วงเมดเลย์ หรือติ๊กหลายเพลงเพื่อลบหรือส่งออกพร้อมกัน", "Click a song to edit its title, artist, key and medley section, or tick several to delete or export them together"),
     ("ลบเพลงที่เลือก", "Delete selected"),
     ("ลบเพลงที่เลือกออกจากคลังหรือไม่", "Remove the selected songs from the library?"),
     ("บันทึกแล้ว", "Saved"),
@@ -617,6 +621,74 @@ const EN: &[(&str, &str)] = &[
     ("นำเข้าการตั้งค่าแล้ว", "Settings imported"),
     ("ไม่พบซาวด์ฟ้อนท์", "SoundFonts not found"),
     ("นำเข้าไม่สำเร็จ", "Import failed"),
+    ("ไม่ใช่แพ็กเกจของ Ultra Karaoke", "Not an Ultra Karaoke package"),
+    ("แพ็กเกจนี้สร้างจากรุ่นที่ใหม่กว่า กรุณาอัปเดตโปรแกรมก่อน", "This package is from a newer version. Update the program first"),
+    ("รหัสซ้ำ เปลี่ยนเป็น", "code taken, now"),
+    ("ข้าม รหัสซ้ำกับเพลงอื่น", "skipped, another song has this code"),
+    ("ชื่อซ้ำ เปลี่ยนเป็น", "name taken, now"),
+    ("ข้อมูลเพลงในแพ็กเกจไม่ถูกต้อง", "The song's data in the package is not valid"),
+    ("เปิดแพ็กเกจไม่ได้", "Could not open the package"),
+    ("เขียนลงโฟลเดอร์นี้ไม่ได้", "Cannot write to this folder"),
+    ("สร้างแพ็กเกจแล้ว", "Package created"),
+    ("สร้างแพ็กเกจไม่สำเร็จ", "Could not create the package"),
+    ("มีอยู่แล้ว", "Already here:"),
+    ("ติดตั้งโปรไฟล์แล้ว", "Profiles installed:"),
+    ("เพิ่มซาวด์ฟ้อนท์แล้ว", "SoundFonts added:"),
+    ("เพิ่มเพลงแล้ว", "Songs added:"),
+    ("ใส่เพลงแล้ว", "Songs:"),
+    ("ยังไม่ได้ติดตั้ง", "Not installed:"),
+    ("หยุดก่อนติดตั้งครบ", "Stopped before everything was installed"),
+    ("ติดตั้งแพ็กเกจแล้ว แต่บางเพลงไม่สำเร็จ", "Package installed, but some songs failed"),
+    ("สร้างแพ็กเกจแล้ว แต่ใส่บางเพลงไม่ได้", "Package created, but some songs could not be included"),
+    ("รายการเพลง", "Songs"),
+    ("เพลงใหม่", "New songs:"),
+    ("รหัสซ้ำกับเพลงอื่น", "Code used by another song:"),
+    ("เพิ่มโดยใช้รหัสใหม่", "Add under a new code"),
+    ("ไม่เพิ่ม", "Leave out"),
+    ("มีแล้ว เหมือนกัน", "Already here"),
+    ("ชื่อซ้ำ ค่าต่างกัน", "Same name, different settings"),
+    ("โปรไฟล์ที่ชื่อซ้ำแต่ค่าต่างกัน", "Profiles with the same name but different settings"),
+    ("เพิ่มเป็นชื่อใหม่ เช่น", "Add under a new name, such as"),
+    ("แทนที่ของเดิม", "Replace the one here"),
+    ("ค่าที่ปรับไว้ในโปรไฟล์เดิมจะหายไป เรียกคืนไม่ได้", "The settings of the profile here are lost and cannot be restored"),
+    ("ใช้ของเดิม", "Keep the one here"),
+    ("ไม่มีอะไรต้องเพิ่ม", "Nothing to add"),
+    ("จะติดตั้ง", "To install:"),
+    ("เปิดโฟลเดอร์", "Open folder"),
+    ("กำลังเทียบแพ็กเกจกับของที่มีอยู่", "Comparing the package with what is here"),
+    ("หาไฟล์ซาวด์ฟ้อนท์ไม่พบ เอาโปรไฟล์ที่ใช้ไฟล์นั้นออก หรือเพิ่มไฟล์ที่หน้าซาวด์ฟ้อนท์", "A SoundFont file is missing. Untick the profile that uses it, or add the file on the SoundFonts page"),
+    ("เลือกเพลงหรือโปรไฟล์อย่างน้อยหนึ่งรายการ", "Choose at least one song or profile"),
+    ("ติ๊กเพลงที่ต้องการก่อน", "Tick some songs first"),
+    ("โฟลเดอร์หลักอยู่ในคลังเพลงเสมอ เปลี่ยนได้ที่หน้าทั่วไป", "The main folder is always in the library. Change it on the General page"),
+    ("เมื่อเปลี่ยนโฟลเดอร์ ไฟล์ในโฟลเดอร์เดิมจะไม่ถูกย้าย", "When you change it, files in the old folder are not moved"),
+    ("มีทุกอย่างในแพ็กเกจนี้อยู่แล้ว", "Everything in this package is here already"),
+    ("ติดตั้งแพ็กเกจแล้ว", "Package installed"),
+    ("ติดตั้งแพ็กเกจไม่สำเร็จ", "Could not install the package"),
+    ("สร้างแพ็กเกจ", "Create package"),
+    ("สร้างแพ็กเกจ…", "Create package…"),
+    ("ส่งออกแพ็กเกจ…", "Export package…"),
+    ("รวมเพลงที่เลือก กับโปรไฟล์มิกเซอร์ถ้าต้องการ เป็นไฟล์เดียวไว้ติดตั้งในเครื่องอื่น", "Put the ticked songs, and mixer profiles if you like, in one file to install on another computer"),
+    ("เพลงในคิว", "Songs in the queue"),
+    ("เลือกเพลงเองได้ที่ จัดการรายการเพลง ติ๊กเพลงแล้วกด ส่งออกแพ็กเกจ", "To pick songs yourself, tick them in Manage songs and press Export package"),
+    ("ที่เลือกไว้", "Ticked:"),
+    ("ซาวด์ฟ้อนท์ที่ติดไปด้วย", "SoundFonts that go with them"),
+    ("รวมรูปของกลุ่มเครื่องดนตรีด้วย ไม่รวมบัส เอฟเฟกต์หลัก และไฟล์ปลั๊กอิน VST", "Instrument pictures are included. Buses, master effects and VST plugin files are not"),
+    ("บันทึกเป็นไฟล์…", "Save as file…"),
+    ("ติดตั้งแพ็กเกจ", "Install package"),
+    ("ติดตั้งแพ็กเกจ…", "Install package…"),
+    ("ติดตั้งลงโฟลเดอร์หลัก", "Install into the main folder"),
+    ("เปลี่ยน…", "Change…"),
+    ("รวมกับของเดิม ไม่เขียนทับไฟล์ที่มีอยู่ ไฟล์ที่เหมือนกันไม่คัดลอกซ้ำ", "Merged with what is there. No file is overwritten, and identical files are not copied again"),
+    ("ติดตั้ง", "Install"),
+    ("กำลังสร้างแพ็กเกจ", "Creating package"),
+    ("กำลังติดตั้งแพ็กเกจ", "Installing package"),
+    ("แพ็กเกจ", "Packages"),
+    ("รวมเพลงและโปรไฟล์มิกเซอร์ พร้อมซาวด์ฟ้อนท์ที่โปรไฟล์ใช้ เป็นไฟล์เดียว แล้วนำไปติดตั้งรวมกับของเดิมในเครื่องอื่น", "Put songs and mixer profiles, with the SoundFonts those use, in one file. Installing it on another computer merges it with what is there"),
+    ("บันทึกหรือยกเลิกการตั้งค่าที่แก้ไว้ก่อน", "Save or cancel the changed settings first"),
+    ("โฟลเดอร์หลัก", "Main folder"),
+    ("กลับเป็นค่าเริ่มต้น", "Back to default"),
+    ("ใช้ติดตั้งแพ็กเกจ และเก็บเพลง ซาวด์ฟ้อนท์ กับรายการเล่น เพลงในโฟลเดอร์ Songs ข้างในจะอยู่ในคลังเพลง", "Packages are installed here, and songs, SoundFonts and playlists are kept here. Songs in its Songs folder are in the library"),
+    ("ไฟล์ตั้งค่า", "Settings file"),
     ("โหลดการตั้งค่าใหม่ที่เปลี่ยนจากคำสั่ง", "Reloaded settings changed from the command line"),
     ("บันทึก", "Save"),
     ("กลับไปใช้ค่าที่บันทึกไว้ล่าสุด", "Go back to the last saved settings"),
@@ -852,7 +924,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/android.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/remote.rs"), include_str!("app/share.rs"), include_str!("share.rs"), include_str!("direct.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/android.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/package.rs"), include_str!("package.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/remote.rs"), include_str!("app/share.rs"), include_str!("share.rs"), include_str!("direct.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

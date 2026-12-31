@@ -23,6 +23,7 @@ mod lyrics;
 mod media;
 mod mixer_ui;
 mod ncn;
+mod package;
 mod player;
 mod prefs;
 mod remote;

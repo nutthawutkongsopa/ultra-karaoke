@@ -74,6 +74,30 @@ pub fn data_dir() -> PathBuf {
     base.join("ultra-karaoke")
 }
 
+/// The main folder chosen in the settings: what is installed or saved goes there.
+pub fn chosen_home(db: &Connection) -> Option<PathBuf> {
+    Some(get_setting(db, "home_dir")).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// The main folder: the chosen one, else the app's own.
+pub fn home(db: &Connection) -> PathBuf {
+    chosen_home(db).unwrap_or_else(|| if cfg!(target_os = "android") { HOME_ROOT.into() } else { data_dir() })
+}
+
+/// The song folder of a main folder. One with a `SONG.DBF` is read from that, as a whole.
+pub fn home_songs(home: &Path) -> PathBuf {
+    if has_dbf(home) { home.to_path_buf() } else { home.join("Songs") }
+}
+
+/// Whether a scan of `dirs` finds the songs in `dir`.
+pub fn covers(dirs: &[String], dir: &Path) -> bool {
+    dirs.iter().map(Path::new).any(|d| dir == d || dir.starts_with(d) && !has_dbf(d))
+}
+
+pub fn has_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| { let p = e.path(); !p.is_dir() || has_files(&p) }))
+}
+
 /// Create the eXtreme-style folder tree under `root` (idempotent).
 pub fn make_layout(root: &Path) {
     for d in EXTREME_DIRS {
@@ -81,12 +105,13 @@ pub fn make_layout(root: &Path) {
     }
 }
 
-/// First SoundFont in `<root>/SoundFont`, as eXtreme keeps it.
+/// First SoundFont in `<root>/SoundFont`, as eXtreme keeps it. `root` may also be the `Songs` folder in it.
 pub fn root_soundfont(root: &Path) -> Option<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(root.join("SoundFont")).ok()?.flatten().map(|e| e.path())
-        .filter(|p| ext(p) == "sf2").collect();
-    v.sort();
-    v.into_iter().next()
+    let first = |root: &Path| {
+        let files = std::fs::read_dir(root.join("SoundFont")).ok()?;
+        files.flatten().map(|e| e.path()).filter(|p| ext(p) == "sf2").min()
+    };
+    first(root).or_else(|| first(root.parent().filter(|_| root.ends_with("Songs"))?))
 }
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -157,7 +182,7 @@ pub fn rename_song_profile(db: &Connection, from: &str, to: &str) {
 }
 
 /// Settings that only make sense on this machine's current state, never exported.
-const LOCAL_KEYS: [&str; 6] = ["genre_rev", "last_update_check", "remote_pin", "scanned_dirs", "settings_rev", "share_password"];
+const LOCAL_KEYS: [&str; 7] = ["genre_rev", "home_dir", "last_update_check", "remote_pin", "scanned_dirs", "settings_rev", "share_password"];
 
 /// The parts of a settings file that can be left out, as shown to the user.
 pub const PARTS: [&str; 10] = ["โปรไฟล์มิกเซอร์", "ซาวด์ฟ้อนท์", "เสียง อุปกรณ์ และปลั๊กอิน", "คลังเพลง", "เนื้อร้อง", "หน้าจอ", "จังหวะ", "การค้นหา", "โปรไฟล์และช่วงเมดเลย์ของแต่ละเพลง", "การเล่นและอื่นๆ"];
@@ -257,8 +282,7 @@ pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result
     let engine = |db: &Connection| serde_json::from_str::<EngineCfg>(&get_setting(db, "engine")).map(EngineCfg::sanitize).unwrap_or_default();
     let had: Vec<String> = std::iter::once(get_setting(db, "soundfont")).chain(engine(db).extra_soundfonts).collect();
     let dirs = get_setting(db, "song_dirs");
-    let home = if cfg!(target_os = "android") { HOME_ROOT.into() } else { data_dir() };
-    let dirs: Vec<PathBuf> = std::iter::once(home).chain(dirs.lines().map(|d| d.trim().into())).map(|d| d.join("SoundFont")).collect();
+    let dirs: Vec<PathBuf> = std::iter::once(home(db)).chain(dirs.lines().map(|d| d.trim().into())).map(|d| d.join("SoundFont")).collect();
     let tx = db.transaction().map_err(|e| e.to_string())?;
     for (k, val) in map("settings") {
         let s = match val {
@@ -290,6 +314,12 @@ pub fn import_settings(db: &mut Connection, json: &str, parts: &Parts) -> Result
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(missing)
+}
+
+/// The library has a song in this folder.
+pub fn has_songs_in(db: &Connection, dir: &Path) -> bool {
+    let dir = dir.join("").to_string_lossy().into_owned(); // ends with a separator
+    db.query_row("SELECT EXISTS (SELECT 1 FROM songs WHERE substr(path, 1, length(?1)) = ?1)", [dir], |r| r.get(0)).unwrap_or(false)
 }
 
 pub fn count(db: &Connection) -> usize {
@@ -371,7 +401,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn ext(p: &Path) -> String {
+pub fn ext(p: &Path) -> String {
     p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
@@ -753,7 +783,7 @@ pub fn scan(db: &mut Connection, dirs: &[PathBuf], progress: &AtomicUsize) -> ru
 }
 
 /// A song code becomes a file name: no separators or characters Windows refuses.
-fn valid_code(code: &str) -> bool {
+pub fn valid_code(code: &str) -> bool {
     !code.is_empty() && !code.starts_with('.') && code.trim() == code && !code.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
 }
 
@@ -839,24 +869,29 @@ fn layout_path(song: &Song, root: &Path, folder: &str, e: &str) -> Option<PathBu
     {
         return None;
     }
+    Some(layout_in(song, folder, e).iter().fold(root.to_path_buf(), |dir, part| dir.join(part)))
+}
+
+/// The folders and the name a file of the song has in the eXtreme layout. A path of them is joined one by
+/// one: on Windows a scan finds the file with `\\` only, and paths are compared as text.
+pub fn layout_in(song: &Song, folder: &str, e: &str) -> Vec<String> {
     let parts: &[&str] = match song.kind.as_str() {
         "MP3" => &["Songs", "AUDIO", "MP3", folder],
         "VIDEO" => &["Songs", "VIDEO", folder],
         "EMK" => &["Songs", "MIDI", "EMK"],
         _ => &["Songs", "MIDI", "NCN", folder],
     };
-    // joined one by one: on Windows a scan finds the file with `\\` only, and paths are compared as text
-    let dir = parts.iter().fold(root.to_path_buf(), |dir, part| dir.join(part));
-    Some(dir.join(song.code.chars().take(1).collect::<String>()).join(format!("{}.{e}", song.code)))
+    let first = song.code.chars().take(1).collect::<String>();
+    parts.iter().map(|p| p.to_string()).chain([first, format!("{}.{e}", song.code)]).collect()
 }
 
 /// True if there is a song at `dest`, or lyrics or vocals of its name, which would attach themselves to a new one.
-fn taken(song: &Song, dest: &Path) -> bool {
+pub fn taken(song: &Song, dest: &Path) -> bool {
     dest.exists() || lyr_path(dest).is_some() || cur_path(dest).is_some() || (is_media(song) && vocal_track(&dest.to_string_lossy()).is_some())
 }
 
 /// The lyrics, cursor and vocal files of a song, each with its folder in the layout.
-fn companions(song: &Song) -> Vec<(&'static str, PathBuf)> {
+pub fn companions(song: &Song) -> Vec<(&'static str, PathBuf)> {
     let p = Path::new(&song.path);
     let (lyr, cur, vocal) = match song.kind.as_str() {
         "NCN" => (lyr_path(p), cur_path(p), None),
@@ -1041,7 +1076,7 @@ pub fn load_playlist(path: &Path) -> Result<Vec<Song>, String> {
 }
 
 /// The files a MIDI song is made of: the song, and for NCN its `.lyr` and `.cur`.
-fn song_files(song: &Song) -> Result<Vec<Vec<u8>>, String> {
+pub fn song_files(song: &Song) -> Result<Vec<Vec<u8>>, String> {
     if let Some((zip, name)) = in_zip(&song.path) {
         return read_zip(song, zip, name);
     }
