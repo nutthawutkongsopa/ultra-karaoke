@@ -85,7 +85,7 @@ img { display: block; max-width: 100%; height: auto; }
 /* the first screen is the stage */
 .stage { min-height: 100svh; display: flex; flex-direction: column; background: linear-gradient(var(--navy), var(--plum)); }
 .bar { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; align-items: center; padding-block: 1.25rem; }
-.bar b { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; font-size: 1.125rem; }
+.bar .home { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; font-weight: 700; font-size: 1.125rem; text-decoration: none; }
 .bar a { color: var(--text); padding-block: .4rem; }
 .lyrics { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-block: 2rem; }
 .count { display: flex; gap: .6rem; margin-bottom: .75rem; }
@@ -167,14 +167,14 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 @media (max-width: 40rem) {
   .keys > div { grid-template-columns: 1fr; gap: .75rem; }
   th { width: auto; padding-inline-end: 1.25rem; }
-  .bar b { width: 100%; }
+  .bar .home { width: 100%; }
 }
 </style>
 </head>
 <body>
 <header class="stage">
   <nav class="wrap bar" aria-label="เมนูหลัก">
-    <b><img src="img/icon.png" width="36" height="36" alt="">Ultra Karaoke</b>
+    <a class="home" href="./"><img src="img/icon.png" width="36" height="36" alt="">Ultra Karaoke</a>
     <a href="#files">ไฟล์ที่รองรับ</a>
     <a href="#keys">ปุ่มลัด</a>
     <a href="#install">ติดตั้ง</a>
