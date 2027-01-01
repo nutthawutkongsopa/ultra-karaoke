@@ -1,261 +1,36 @@
 //! HTML animations as pictures: Chrome or Edge, without a window, draws the page frame by frame.
 
+use crate::browser::Page;
+pub use crate::browser::close_all;
 use crate::spectrum::{self, Levels};
 use crate::ytdlp::no_window;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::io::Write;
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
-use tungstenite::{Message, WebSocket};
+use std::time::Duration;
 
 /// Seconds recorded of each page.
 const CLIP: usize = 20;
 /// Seconds one page takes to turn into the next.
 const FADE: usize = 1;
 
-fn browser() -> Option<PathBuf> {
-    let (dirs, names): (Vec<PathBuf>, &[&str]) = if cfg!(windows) {
-        let roots = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
-        (roots, &["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe", "BraveSoftware/Brave-Browser/Application/brave.exe"])
-    } else {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        (std::env::split_paths(&path).collect(), &["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave-browser"])
-    };
-    names.iter().find_map(|n| dirs.iter().map(|d| d.join(n)).find(|p| p.is_file()))
+/// A page whose clock stands at 0 until `step` moves it.
+fn open(file: &Path, work: &Path) -> Result<Page, String> {
+    let mut page = Page::open(file, work, &[include_str!("page.js")], false)?;
+    page.run("__step(0)")?;
+    Ok(page)
 }
 
-/// Where the page seems to be. Requests to it are answered from the page's own folder, so scripts
-/// may use the pictures beside them (not allowed on `file://`) and nothing outside the folder.
-const SITE: &str = "http://wallpaper.localhost/";
-
-fn address(name: &str) -> String {
-    let mut url = String::from(SITE);
-    for b in name.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            url.push(b as char);
-        } else {
-            url.push_str(&format!("%{b:02X}"));
-        }
-    }
-    url
+trait Clock {
+    fn step(&mut self, secs: f64, levels: Option<&Levels>) -> Result<(), String>;
+    fn at(&mut self, secs: f64, levels: Option<&Levels>) -> Result<Vec<u8>, String>;
 }
 
-/// The file in `folder` that `url` means, if it is really inside.
-fn local(folder: &Path, url: &str) -> Option<PathBuf> {
-    let path = url.strip_prefix(SITE)?.split(['?', '#']).next()?.as_bytes();
-    let mut name = Vec::new();
-    let mut i = 0;
-    while i < path.len() {
-        let hex = (path[i] == b'%').then(|| path.get(i + 1..i + 3)).flatten().and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        name.push(hex.unwrap_or(path[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    let file = folder.join(String::from_utf8(name).ok()?).canonicalize().ok()?;
-    (file.is_file() && file.starts_with(folder.canonicalize().ok()?)).then_some(file)
-}
-
-fn mime(file: &Path) -> &'static str {
-    match file.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
-        "html" | "htm" => "text/html",
-        "js" | "mjs" => "text/javascript",
-        "css" => "text/css",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "wasm" => "application/wasm",
-        "woff" => "font/woff",
-        "woff2" => "font/woff2",
-        _ => "application/octet-stream",
-    }
-}
-
-/// The answer to one request of the page, for `Fetch.fulfillRequest`.
-fn answer(folder: &Path, request: &Value) -> Value {
-    use base64::Engine;
-    let Some((file, bytes)) = local(folder, request["url"].as_str().unwrap_or_default()).and_then(|f| std::fs::read(&f).ok().map(|b| (f, b))) else {
-        return json!({ "responseCode": 404 });
-    };
-    let mut headers = vec![json!({ "name": "Content-Type", "value": mime(&file) }), json!({ "name": "Accept-Ranges", "value": "bytes" })];
-    // a video can only be moved to a moment when parts of it can be asked for
-    let range = request["headers"].as_object().and_then(|h| h.iter().find(|(k, _)| k.eq_ignore_ascii_case("range"))).and_then(|(_, v)| v.as_str()?.strip_prefix("bytes=")?.split_once('-'));
-    let part = range.and_then(|(a, z)| {
-        let (a, z) = (a.parse::<usize>().ok()?, z.parse::<usize>().unwrap_or(usize::MAX).min(bytes.len().checked_sub(1)?));
-        (a <= z).then_some((a, z))
-    });
-    let (code, body) = match part {
-        Some((a, z)) => {
-            headers.push(json!({ "name": "Content-Range", "value": format!("bytes {a}-{z}/{}", bytes.len()) }));
-            (206, &bytes[a..=z])
-        }
-        None => (200, &bytes[..]),
-    };
-    json!({ "responseCode": code, "responseHeaders": headers, "body": base64::engine::general_purpose::STANDARD.encode(body) })
-}
-
-/// The settings a Wallpaper Engine wallpaper has in the `project.json` beside it.
-fn properties(folder: &Path) -> Value {
-    let text = std::fs::read_to_string(folder.join("project.json")).unwrap_or_default();
-    let project: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
-    let p = &project["general"]["properties"];
-    if p.is_object() { p.clone() } else { json!({}) }
-}
-
-/// Browsers running now. One that is not stopped stays after the program has ended.
-static RUNNING: Mutex<Vec<Child>> = Mutex::new(Vec::new());
-
-fn running() -> std::sync::MutexGuard<'static, Vec<Child>> {
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Stop every browser: the program is closing, perhaps in the middle of an export.
-pub fn close_all() {
-    for mut child in running().drain(..) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-/// A browser with one page open, its clock stopped at 0.
-struct Page {
-    pid: u32,
-    profile: PathBuf,
-    folder: PathBuf,
-    socket: Option<WebSocket<TcpStream>>,
-    session: String,
-    id: u64,
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        let mut all = running();
-        if let Some(i) = all.iter().position(|c| c.id() == self.pid) {
-            let mut child = all.swap_remove(i);
-            drop(all);
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = std::fs::remove_dir_all(&self.profile);
-    }
-}
-
-impl Page {
-    fn open(file: &Path, work: &Path) -> Result<Page, String> {
-        let browser = browser().ok_or("พื้นหลัง HTML ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง")?;
-        if !file.is_file() {
-            return Err(format!("ไม่พบไฟล์ {}", file.display()));
-        }
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let profile = work.join(format!("browser-{}", COUNT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-        let mut c = no_window(Command::new(browser));
-        c.args(["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--mute-audio", "--hide-scrollbars"]);
-        // or it asks to unlock the wallet of the desktop, and waits for an answer
-        c.args(["--password-store=basic", "--use-mock-keychain"]);
-        // canvas pages with WebGL also work where there is no graphics card to use
-        c.args(["--enable-unsafe-swiftshader", "--window-size=1920,1080"]);
-        // nobody watches: a picture need not wait for the next refresh of a screen
-        c.args(["--disable-frame-rate-limit", "--disable-gpu-vsync"]);
-        c.arg(format!("--user-data-dir={}", profile.display())).arg("about:blank");
-        let child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("เปิดเบราว์เซอร์ไม่ได้: {e}"))?;
-        let folder = std::path::absolute(file).ok().and_then(|f| f.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let pid = child.id();
-        running().push(child);
-        let mut page = Page { pid, profile, folder, socket: None, session: String::new(), id: 0 };
-
-        // the browser writes its port here once it listens
-        let ready = page.profile.join("DevToolsActivePort");
-        let since = Instant::now();
-        let (port, path) = loop {
-            if let Ok(s) = std::fs::read_to_string(&ready)
-                && let Some((port, path)) = s.split_once('\n')
-                && !path.trim().is_empty()
-            {
-                break (port.trim().to_string(), path.trim().to_string());
-            }
-            if since.elapsed() > Duration::from_secs(30) {
-                return Err("เบราว์เซอร์ไม่ตอบ".into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let stream = TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|e| format!("เบราว์เซอร์: {e}"))?;
-        let _ = stream.set_nodelay(true);
-        stream.set_read_timeout(Some(Duration::from_secs(60))).map_err(|e| e.to_string())?;
-        let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), stream).map_err(|e| format!("เบราว์เซอร์: {e}"))?;
-        page.socket = Some(socket);
-
-        let target = page.call("Target.createTarget", json!({ "url": "about:blank" }))?["targetId"].clone();
-        let session = page.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
-        page.session = session["sessionId"].as_str().unwrap_or_default().into();
-        page.call("Page.enable", json!({}))?;
-        page.call("Emulation.setDeviceMetricsOverride", json!({ "width": 1920, "height": 1080, "deviceScaleFactor": 1, "mobile": false }))?;
-        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": include_str!("page.js") }))?;
-        page.call("Fetch.enable", json!({ "patterns": [{ "urlPattern": format!("{SITE}*") }] }))?;
-        page.call("Page.navigate", json!({ "url": address(&file.file_name().unwrap_or_default().to_string_lossy()) }))?;
-        page.wait(|m| m["method"] == "Page.loadEventFired")?;
-        let user = properties(&page.folder);
-        page.run(&format!("document.fonts.ready.then(() => {{ __properties({user}); return __step(0); }})"))?;
-        Ok(page)
-    }
-
-    fn wait(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value, String> {
-        loop {
-            let socket = self.socket.as_mut().ok_or("no socket")?;
-            let message = socket.read().map_err(|e| format!("เบราว์เซอร์: {e}"))?;
-            if let Message::Text(t) = message {
-                let v: Value = serde_json::from_str(&t).map_err(|e| e.to_string())?;
-                if v["method"] == "Fetch.requestPaused" {
-                    let mut a = answer(&self.folder, &v["params"]["request"]);
-                    a["requestId"] = v["params"]["requestId"].clone();
-                    self.send("Fetch.fulfillRequest", a)?;
-                } else if wanted(&v) {
-                    return Ok(v);
-                }
-            }
-        }
-    }
-
-    /// Send without waiting for the answer, which will have the number given back.
-    fn send(&mut self, method: &str, params: Value) -> Result<u64, String> {
-        self.id += 1;
-        let id = self.id;
-        let mut m = json!({ "id": id, "method": method, "params": params });
-        if !self.session.is_empty() {
-            m["sessionId"] = json!(self.session);
-        }
-        self.socket.as_mut().ok_or("no socket")?.send(Message::text(m.to_string())).map_err(|e| format!("เบราว์เซอร์: {e}"))?;
-        Ok(id)
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.send(method, params)?;
-        let mut answer = self.wait(|v| v["id"] == id)?;
-        match answer["error"]["message"].as_str() {
-            Some(e) => Err(format!("เบราว์เซอร์: {method}: {e}")),
-            None => Ok(answer["result"].take()),
-        }
-    }
-
-    fn run(&mut self, script: &str) -> Result<Value, String> {
-        let mut r = self.call("Runtime.evaluate", json!({ "expression": script, "awaitPromise": true, "returnByValue": true }))?;
-        match r["exceptionDetails"]["exception"]["description"].as_str() {
-            Some(e) => Err(format!("HTML: {e}")),
-            None => Ok(r["result"]["value"].take()),
-        }
-    }
-
+impl Clock for Page {
     fn step(&mut self, secs: f64, levels: Option<&Levels>) -> Result<(), String> {
-        let levels = levels.map_or("null".into(), |l| format!("[{}]", l.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(",")));
+        let levels = levels.map_or("null".into(), spectrum::json);
         self.run(&format!("__step({}, {levels})", secs * 1000.0)).map(|_| ())
     }
 
@@ -270,7 +45,7 @@ impl Page {
 
 /// One picture of the page some seconds in, for the preview (JPEG).
 pub fn still(file: &Path, work: &Path) -> Result<Vec<u8>, String> {
-    let mut page = Page::open(file, work)?;
+    let mut page = open(file, work)?;
     // pages that build themselves up do it step by step
     let levels = spectrum::example();
     for n in 1..30 {
@@ -281,10 +56,21 @@ pub fn still(file: &Path, work: &Path) -> Result<Vec<u8>, String> {
 
 /// Whether the page moves with the music.
 fn listens(file: &Path, work: &Path) -> Result<bool, String> {
-    let mut page = Page::open(file, work)?;
+    let mut page = open(file, work)?;
     // some ask for the music a little after loading
     page.step(1.0, None)?;
     Ok(page.run("__listens()")? == true)
+}
+
+/// The levels at every video frame of the song; several files sound together.
+fn levels_of(sound: &[PathBuf], fps: usize) -> Result<Vec<Levels>, String> {
+    let mut mix: Vec<f32> = Vec::new();
+    for s in sound {
+        let one = crate::audio::decode(s, spectrum::RATE, 2)?;
+        mix.resize(mix.len().max(one.len()), 0.0);
+        mix.iter_mut().zip(one).for_each(|(m, s)| *m += s);
+    }
+    Ok(spectrum::levels(mix.as_chunks::<2>().0.iter().copied(), fps))
 }
 
 /// A recording to make: `CLIP` seconds of a page, with the music from some frame on if it listens.
@@ -351,7 +137,7 @@ fn record(takes: &[Take], levels: &[Levels], work: &Path, fps: usize, progress: 
 const STOPPED: &str = "ยกเลิกแล้ว";
 
 fn record_one(take: &Take, levels: &[Levels], work: &Path, fps: usize, frames: &AtomicUsize, stop: &AtomicBool) -> Result<(), String> {
-    let mut page = Page::open(&take.file, work)?;
+    let mut page = open(&take.file, work)?;
     let mut child = no_window(Command::new("ffmpeg"))
         .args(["-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", &fps.to_string(), "-i", "pipe:0"])
         .args(["-vf", "scale=1920:1080:out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "12"])
@@ -385,7 +171,7 @@ pub fn sequence(files: &[PathBuf], sound: &[PathBuf], secs: f64, work: &Path, fp
         progress(0.0);
         hears[i] = listens(f, work)?;
     }
-    let levels = if hears.contains(&true) { spectrum::of(sound, fps)? } else { Vec::new() };
+    let levels = if hears.contains(&true) { levels_of(sound, fps)? } else { Vec::new() };
     let mut takes: Vec<Take> = Vec::new();
     for (place, clip) in order.iter_mut().enumerate() {
         let file = files[*clip].clone();
@@ -459,6 +245,7 @@ fn order(pages: usize, secs: f64) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::{browser, running};
 
     #[test]
     fn random_order_fills_the_song() {
@@ -477,23 +264,6 @@ mod tests {
         assert_eq!(room(Some(6 * 1024)), 4);
         assert_eq!(room(None), 3);
         assert!(!cfg!(target_os = "linux") || spare_memory().unwrap() > 0);
-    }
-
-    #[test]
-    fn addresses() {
-        assert_eq!(address("a ก#.html"), format!("{SITE}a%20%E0%B8%81%23.html"));
-        let root = std::env::temp_dir().join(format!("uk-site-{}-{}", std::process::id(), env!("CARGO_PKG_NAME")));
-        let folder = root.join("page");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("ก #.js"), "0123456789").unwrap();
-        std::fs::write(root.join("secret"), "x").unwrap();
-        assert!(local(&folder, &(address("ก #.js") + "?v=1")).is_some());
-        for bad in ["../secret", "..%2Fsecret", "%2Fetc%2Fpasswd", "none.js", ""] {
-            assert_eq!(local(&folder, &format!("{SITE}{bad}")), None, "{bad}");
-        }
-        let a = answer(&folder, &json!({ "url": address("ก #.js"), "headers": { "Range": "bytes=2-4" } }));
-        assert!(a["responseCode"] == 206 && a["body"] == "MjM0" && a["responseHeaders"][2]["value"] == "bytes 2-4/10", "{a}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// No frame is lost where the pieces meet; skipped without ffmpeg.
@@ -534,7 +304,7 @@ mod tests {
             <script>let n=0;setInterval(()=>b.style.left=100*++n+'px',500);
             const f=t=>{a.style.left=t/2+'px';requestAnimationFrame(f)};requestAnimationFrame(f)</script>";
         std::fs::write(&file, html).unwrap();
-        let mut page = Page::open(&file, &work).unwrap();
+        let mut page = open(&file, &work).unwrap();
         let mut last = Vec::new();
         for n in 0..=60 {
             last = page.at(n as f64 / 30.0, None).unwrap();
@@ -561,7 +331,7 @@ mod tests {
         assert!(listens(&file, &work).unwrap());
         let mut levels = [0.0; 128];
         levels[3] = 0.5;
-        let mut page = Page::open(&file, &work).unwrap();
+        let mut page = open(&file, &work).unwrap();
         let picture = image::load_from_memory(&page.at(0.1, Some(&levels)).unwrap()).unwrap().to_luma8();
         assert_eq!((0..1920).find(|&x| picture.get_pixel(x, 50)[0] > 128), Some(300 + 500 + 128));
         drop(page);
@@ -570,7 +340,7 @@ mod tests {
         assert!((0..1920).find(|&x| picture.get_pixel(x, 50)[0] > 128).unwrap().abs_diff(left as u32) <= 2);
 
         // the program closes in the middle: the browser goes too
-        let mut page = Page::open(&file, &work).unwrap();
+        let mut page = open(&file, &work).unwrap();
         assert_eq!(running().len(), 1);
         close_all();
         assert!(running().is_empty() && page.at(0.1, None).is_err());

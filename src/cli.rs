@@ -37,7 +37,7 @@ const KEYS: &[(&str, &str)] = &[
     ("show_vu", "1/0: show the VU meter"),
     ("show_progress", "1/0: show the progress bar at the bottom"),
     ("vu_hold", "VU peak hold in seconds, 0-10"),
-    ("bg_path", "background image file or folder (\"\" = none)"),
+    ("bg_path", "background image or HTML file, or folder of them (\"\" = none)"),
     ("bg_secs", "seconds per background image, 3-600"),
     ("lyric_font", "lyric font family (\"\" = the app's own, Noto Sans Thai)"),
     ("lyric_scale", "lyric size, 0.5-2.0"),

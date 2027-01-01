@@ -164,6 +164,43 @@ fn read_tags(path: &Path) -> Option<(String, String)> {
     }
 }
 
+/// The sound of `song` as raw 16-bit stereo in the file `to`, at most half an hour of it.
+#[allow(dead_code)] // only the player's
+pub fn decode(song: &str, to: &Path, rate: u32, stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    let api = api()?;
+    let song = CString::new(song).map_err(|e| e.to_string())?;
+    let to = CString::new(to.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let rate = CString::new(rate.to_string()).map_err(|e| e.to_string())?;
+    // SAFETY: a fresh handle, used only here and destroyed once at the end.
+    unsafe {
+        let mpv = (api.create)();
+        if mpv.is_null() {
+            return Err("mpv_create failed".into());
+        }
+        for (k, v) in [(c"config", c"no"), (c"terminal", c"no"), (c"vid", c"no"), (c"sid", c"no"), (c"ao", c"pcm"), (c"ao-pcm-waveheader", c"no"), (c"ao-pcm-file", to.as_c_str()),
+            (c"audio-format", c"s16"), (c"audio-channels", c"stereo"), (c"audio-samplerate", rate.as_c_str()), (c"end", c"1800")] {
+            (api.set_option)(mpv, k.as_ptr(), v.as_ptr());
+        }
+        let args = [c"loadfile".as_ptr(), song.as_ptr(), std::ptr::null()];
+        let mut result = if (api.initialize)(mpv) >= 0 && (api.command)(mpv, args.as_ptr()) >= 0 { Ok(()) } else { Err("mpv: cannot open the file".to_string()) };
+        while result.is_ok() {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                result = Err("stopped".into());
+            }
+            let e = &*(api.wait_event)(mpv, 0.2);
+            if e.id == EVENT_END_FILE {
+                let end = &*(e.data as *const EndFile);
+                if end.reason == END_REASON_ERROR {
+                    result = Err(format!("mpv error {}", end.error));
+                }
+                break;
+            }
+        }
+        (api.destroy)(mpv); // also writes the rest of the file
+        result
+    }
+}
+
 /// Old Thai MP3s hold TIS-620 in tags marked Latin-1, which come out as "à¾Å§". Three such letters
 /// in a row do not happen in European names.
 fn thai_tag(s: &str) -> String {

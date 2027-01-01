@@ -8,7 +8,6 @@
     static now() { return start + now; }
   };
   performance.now = () => now;
-  window.alert = window.confirm = window.prompt = () => null;
   const timer = (every) => (f, ms, ...args) => {
     if (typeof f !== 'function') { const code = f; f = () => (0, eval)(code); }
     ms = Math.max(+ms || 0, every ? 1 : 0);
@@ -22,22 +21,6 @@
   window.cancelAnimationFrame = (i) => frames.delete(i);
   const call = (f, ...a) => { try { f(...a); } catch (e) { console.error(e); } };
 
-  // the parts of Wallpaper Engine's interface for web wallpapers that mean something in a video
-  let listener;
-  window.wallpaperRegisterAudioListener = (f) => { listener = f; };
-  for (const what of ['Status', 'Properties', 'Thumbnail', 'Playback', 'Timeline']) window[`wallpaperRegisterMedia${what}Listener`] = () => {};
-  window.wallpaperRequestRandomFileForProperty = () => {};
-  window.__listens = () => typeof listener === 'function';
-  window.__properties = (user) => {
-    // darker where the words are; the upper part keeps its light
-    const shade = document.createElement('div');
-    shade.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none;background:linear-gradient(#0000001a 30%,#00000073 58%,#00000080)';
-    document.documentElement.append(shade);
-    const p = window.wallpaperPropertyListener;
-    if (p?.applyGeneralProperties) call(() => p.applyGeneralProperties({ fps: 30 }));
-    if (p?.applyUserProperties) call(() => p.applyUserProperties(user));
-  };
-
   window.__step = async (to, levels) => {
     for (let n = 0; n < 10000; n++) {
       let next;
@@ -50,7 +33,7 @@
       await null;
     }
     now = to;
-    if (levels && __listens()) call(listener, levels);
+    if (levels) __hear(levels);
     const due = frames;
     frames = new Map();
     for (const f of due.values()) call(f, now);

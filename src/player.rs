@@ -385,6 +385,9 @@ pub struct Player {
     left: [f32; BLOCK],
     right: [f32; BLOCK],
     pos: usize,
+    /// The newest sound that went out, for backgrounds that move with it; empty until somebody asks.
+    heard: Vec<[f32; 2]>,
+    heard_at: usize,
 }
 
 impl Player {
@@ -438,6 +441,8 @@ impl Player {
             left: [0.0; BLOCK],
             right: [0.0; BLOCK],
             pos: BLOCK,
+            heard: Vec::new(),
+            heard_at: 0,
         };
         p.configure(cfg, None)?;
         Ok(p)
@@ -1219,6 +1224,15 @@ impl Player {
         }
     }
 
+    /// The last `frames` frames that went out, oldest first. Kept from the first call on.
+    #[allow(dead_code)] // only the computer's player
+    pub fn heard(&mut self, frames: usize) -> Vec<[f32; 2]> {
+        if self.heard.len() != frames {
+            (self.heard, self.heard_at) = (vec![[0.0; 2]; frames], 0);
+        }
+        [&self.heard[self.heard_at..], &self.heard[..self.heard_at]].concat()
+    }
+
     /// Fill an interleaved output buffer.
     pub fn fill(&mut self, out: &mut [f32], channels: usize) {
         let _fast = FlushDenormals::on();
@@ -1228,6 +1242,10 @@ impl Player {
             }
             let (l, r) = (self.left[self.pos], self.right[self.pos]);
             self.pos += 1;
+            if let Some(h) = self.heard.get_mut(self.heard_at) {
+                *h = [l, r];
+                self.heard_at = (self.heard_at + 1) % self.heard.len();
+            }
             for (i, s) in frame.iter_mut().enumerate() {
                 *s = if i % 2 == 0 { l } else { r };
             }

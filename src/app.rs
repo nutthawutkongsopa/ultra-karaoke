@@ -22,6 +22,8 @@ use crate::engine::EngineCfg;
 use crate::player::{Midi, Next, Player};
 use crate::prefs::Prefs;
 use crate::rhythm::Rhythm;
+use crate::scenes::{self, Scene};
+use crate::{spectrum, wallpaper::{Heard, Wallpaper, is_html, page_of}};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Key, Modifiers, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
 use rusqlite::Connection;
@@ -114,6 +116,24 @@ struct Bg {
     source: String,
     files: Vec<PathBuf>,
     shown: Option<(PathBuf, TextureHandle)>,
+    live: Option<Live>,
+    scene: Option<Scene>,
+    sound: Option<Sound>,
+}
+
+/// The browser behind HTML backgrounds.
+struct Live {
+    page: Wallpaper,
+    failed: bool,
+}
+
+/// What moving backgrounds get to hear.
+struct Sound {
+    midi: (f64, spectrum::Live),
+    /// The MP3 playing now, as read for its levels.
+    song: Option<(String, Heard)>,
+    next: std::time::Instant,
+    levels: spectrum::Levels,
 }
 
 pub struct App {
@@ -2149,31 +2169,121 @@ impl App {
     fn draw_background(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, now: f64) -> bool {
         if self.bg.source != self.prefs.bg_path {
             let p = Path::new(&self.prefs.bg_path);
-            let mut files: Vec<PathBuf> = if p.is_dir() {
-                std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).filter(|f| is_image(f)).collect()).unwrap_or_default()
-            } else if is_image(p) {
+            let usable = |f: &Path| is_image(f) || is_html(f);
+            let mut files: Vec<PathBuf> = if let Some(page) = page_of(p) {
+                vec![page]
+            } else if p.is_dir() {
+                std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).filter(|f| usable(f)).collect()).unwrap_or_default()
+            } else if usable(p) {
                 vec![p.to_path_buf()]
             } else {
                 Vec::new()
             };
             files.sort();
-            self.bg = Bg { source: self.prefs.bg_path.clone(), files, shown: None };
+            self.bg = Bg { source: self.prefs.bg_path.clone(), files, ..Default::default() };
+        }
+        if scenes::name(&self.prefs.bg_path).is_some() {
+            let levels = self.hear();
+            let c = ctx.clone();
+            let scene = self.bg.scene.get_or_insert_with(|| Scene::new(&self.prefs.bg_path, move || c.request_repaint()));
+            if !scene.ready(|name, img| self.share.texture(ctx, name.into(), img)) {
+                return false;
+            }
+            scene.draw(painter, rect, &levels, now);
+            ctx.request_repaint_after(crate::wallpaper::STEP);
+            return true;
         }
         if self.bg.files.is_empty() {
             return false;
         }
-        let want = &self.bg.files[(now / self.prefs.bg_secs) as usize % self.bg.files.len()];
-        if self.bg.shown.as_ref().is_none_or(|s| &s.0 != want) {
+        let want = self.bg.files[(now / self.prefs.bg_secs) as usize % self.bg.files.len()].clone();
+        let html = is_html(&want);
+        if html {
+            self.play_page(ctx, &want, now);
+        }
+        if !html && self.bg.shown.as_ref().is_none_or(|s| s.0 != want) {
             let mut load = |img| self.share.texture(ctx, "bg".into(), img);
-            self.bg.shown = load_image(want).map(|img| (want.clone(), load(img)));
+            self.bg.shown = load_image(&want).map(|img| (want, load(img)));
         }
         let Some((_, tex)) = &self.bg.shown else { return false };
         let s = tex.resolution_vec2();
         let scale = (rect.width() / s.x).max(rect.height() / s.y);
         let r = Rect::from_center_size(rect.center(), s * scale);
         painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+        if !html {
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(110)); // pages are shaded in the browser
+        }
         true
+    }
+
+    /// What the music sounds like now.
+    fn hear(&mut self) -> spectrum::Levels {
+        // the sound of a MIDI song comes from our own mix, that of an MP3 from its file
+        let path = self.now.as_ref().map(|n| n.song.path.as_str()).unwrap_or_default();
+        let time = std::time::Instant::now();
+        let s = self.bg.sound.get_or_insert_with(|| Sound { midi: (0.0, spectrum::Live::new(spectrum::RATE)), song: None, next: time, levels: [0.0; 128] });
+        // the stage may be drawn several times for one picture: second screen, shared stage
+        if time < s.next {
+            return s.levels;
+        }
+        s.next = time + crate::wallpaper::STEP * 9 / 10;
+        s.levels = match &self.media {
+            // a video will cover the background in a moment
+            Some(_) if !Path::new(path).extension().is_some_and(|e| media::AUDIO_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x))) => [0.0; 128],
+            Some(m) => {
+                if s.song.as_ref().is_none_or(|s| s.0 != path) {
+                    s.song = Some((path.into(), Heard::start(path)));
+                }
+                s.song.as_ref().filter(|_| m.playing()).map_or([0.0; 128], |s| s.1.at(m.elapsed()))
+            }
+            None => {
+                s.song = None;
+                match &self.player {
+                    Some(p) => {
+                        let (rate, sound) = {
+                            let mut p = p.lock().unwrap();
+                            (p.sample_rate, p.heard(spectrum::WINDOW))
+                        };
+                        if s.midi.0 != rate {
+                            s.midi = (rate, spectrum::Live::new(rate as u32));
+                        }
+                        s.midi.1.levels(&sound)
+                    }
+                    None => [0.0; 128],
+                }
+            }
+        };
+        s.levels
+    }
+
+    /// Keep the page `file` going as the background, and put its newest picture in `bg.shown`.
+    fn play_page(&mut self, ctx: &egui::Context, file: &Path, now: f64) {
+        let levels = self.hear();
+        let live = self.bg.live.get_or_insert_with(|| {
+            let c = ctx.clone();
+            Live { page: Wallpaper::start(file, move || c.request_repaint()), failed: false }
+        });
+        if live.failed {
+            return;
+        }
+        live.page.show(file, levels);
+        if let Some(img) = live.page.picture() {
+            let img = Arc::new(img);
+            let tex = match self.bg.shown.take() {
+                Some((_, mut tex)) => {
+                    tex.set(egui::ImageData::Color(img.clone()), TextureOptions::LINEAR);
+                    tex
+                }
+                None => ctx.load_texture("bg", egui::ImageData::Color(img.clone()), TextureOptions::LINEAR),
+            };
+            self.share.keep(&tex, img);
+            self.bg.shown = Some((file.into(), tex));
+        }
+        if let Some(e) = live.page.error() {
+            live.failed = true;
+            self.bg.shown = None;
+            self.toast(now, e);
+        }
     }
 
     /// The stage. `main` = the control window; the second screen shows the stage only.
@@ -2929,6 +3039,13 @@ impl eframe::App for App {
         self.player = None;
         crate::vst::close_all();
         self.share = Default::default(); // takes its Wi-Fi down
+        self.bg.sound = None;
+        #[cfg(not(target_os = "android"))]
+        if let Some(live) = self.bg.live.take() {
+            live.page.close();
+        }
+        #[cfg(not(target_os = "android"))]
+        crate::browser::close_all(); // of a background changed just now
         if let Some(exe) = self.relaunch.take()
             && let Err(e) = std::process::Command::new(&exe).spawn()
         {

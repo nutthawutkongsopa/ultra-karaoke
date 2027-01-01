@@ -551,10 +551,24 @@ fn triangle(v: &[Vertex; 3], img: &ColorImage, [cx0, cx1]: [usize; 2], [cy0, cy1
         let (dx, dy) = (x0 as f32 + 0.5 - a.x, yc - a.y);
         let mut at: Values = std::array::from_fn(|i| vals[0][i] + d[i].0 * dx + d[i].1 * dy);
         let row = &mut px[(y - band) * SIZE[0]..][x0..x1];
-        let color = |at: &Values| Color32::from_rgba_premultiplied(at[2].round() as u8, at[3].round() as u8, at[4].round() as u8, at[5].round() as u8);
+        // not `round`, which is a call for each on older processors
+        let color = |at: &Values| {
+            let [r, g, b, a] = [at[2], at[3], at[4], at[5]].map(|v| (v + 0.5) as i32 as u8);
+            Color32::from_rgba_premultiplied(r, g, b, a)
+        };
         if one_texel && one_color {
             let s = tint(texel(img, at[0], at[1]), v[0].color);
             row.iter_mut().for_each(|p| *p = over(s, *p));
+            continue;
+        }
+        if one_texel {
+            let s = texel(img, at[0], at[1]);
+            for p in row {
+                *p = over(tint(s, color(&at)), *p);
+                for i in 2..6 {
+                    at[i] += d[i].0;
+                }
+            }
             continue;
         }
         for p in row {

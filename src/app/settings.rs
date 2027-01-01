@@ -1068,6 +1068,8 @@ impl App {
             let p = &self.prefs.bg_path;
             let shown = if p.is_empty() {
                 t("ไม่มี (ใช้สีไล่ระดับ)").to_string()
+            } else if let Some(name) = crate::scenes::name(p) {
+                t(name).to_string()
             } else if Path::new(p).is_dir() {
                 format!("{} {}", t("สไลด์จากโฟลเดอร์"), theme::file_name(p))
             } else {
@@ -1080,6 +1082,22 @@ impl App {
                 && let Some(f) = rfd::FileDialog::new().add_filter("Image", &["jpg", "jpeg", "png", "JPG", "PNG"]).pick_file()
             {
                 self.prefs.bg_path = f.to_string_lossy().into_owned();
+            }
+            let menu = ui.menu_button(t("แอนิเมชัน"), |ui| {
+                for (path, name) in crate::scenes::ALL {
+                    if ui.button(t(name)).clicked() {
+                        self.prefs.bg_path = path.into();
+                    }
+                }
+                ui.separator();
+                if ui.button(t("เลือกไฟล์ HTML…")).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_file()
+                {
+                    self.prefs.bg_path = f.to_string_lossy().into_owned();
+                }
+            });
+            if !ANDROID {
+                menu.response.on_hover_text(t("หน้าเว็บแอนิเมชัน หรือวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง"));
             }
             if ui.button(t("เลือกโฟลเดอร์ (สไลด์)…")).clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()

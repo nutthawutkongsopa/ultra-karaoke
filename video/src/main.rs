@@ -6,6 +6,9 @@
 
 #[path = "../../utils/src/audio.rs"]
 mod audio;
+#[path = "../../src/browser.rs"]
+#[allow(dead_code)]
+mod browser;
 #[path = "../../src/codes.rs"]
 mod codes;
 #[path = "../../utils/src/backdrop.rs"]
@@ -42,7 +45,8 @@ mod player;
 mod prefs;
 #[path = "../../src/rhythm.rs"]
 mod rhythm;
-#[path = "../../utils/src/spectrum.rs"]
+#[path = "../../src/spectrum.rs"]
+#[allow(dead_code)]
 mod spectrum;
 #[path = "../../src/theme.rs"]
 mod theme;

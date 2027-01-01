@@ -98,7 +98,7 @@ impl App {
                 }
                 // made again, this time with their pixels kept
                 self.tex.clear();
-                self.bg.shown = None;
+                self.bg = Bg::default();
             }
         }
         self.share_wifi(now);

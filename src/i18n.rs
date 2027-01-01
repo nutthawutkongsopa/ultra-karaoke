@@ -573,6 +573,17 @@ const EN: &[(&str, &str)] = &[
     ("ไม่มี (ใช้สีไล่ระดับ)", "None (gradient)"),
     ("สไลด์จากโฟลเดอร์", "Slideshow from"),
     ("เลือกรูป…", "Choose picture…"),
+    ("เลือกไฟล์ HTML…", "Choose HTML file…"),
+    ("แอนิเมชัน", "Animation"),
+    ("หน้าเว็บแอนิเมชัน หรือวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง", "An animated web page, or a web wallpaper from Wallpaper Engine that moves with the music. Needs Google Chrome, Chromium or Microsoft Edge."),
+    ("ป่าแสงจันทร์", "Moonlit forest"),
+    ("แท่งเสียง", "Sound bars"),
+    ("หิ่งห้อย", "Fireflies"),
+    ("ตารางนีออน", "Neon grid"),
+    ("พลาสมา", "Plasma"),
+    ("พื้นหลัง HTML ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง", "HTML backgrounds need Google Chrome, Chromium or Microsoft Edge"),
+    ("เปิดเบราว์เซอร์ไม่ได้", "Cannot start the browser"),
+    ("เบราว์เซอร์ไม่ตอบ", "The browser does not answer"),
     ("เลือกโฟลเดอร์ (สไลด์)…", "Choose folder (slideshow)…"),
     ("เปลี่ยนภาพทุก", "Change picture every"),
     (" วินาที", " s"),
@@ -924,7 +935,7 @@ mod tests {
         assert_eq!(t("คิวเพลง"), "Queue");
         assert_eq!(t("ไม่รู้จัก"), "ไม่รู้จัก");
         // every t("…") literal in app.rs has an English entry
-        let src = [include_str!("app.rs"), include_str!("app/android.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/package.rs"), include_str!("package.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/remote.rs"), include_str!("app/share.rs"), include_str!("share.rs"), include_str!("direct.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
+        let src = [include_str!("app.rs"), include_str!("app/android.rs"), include_str!("app/settings.rs"), include_str!("app/manage.rs"), include_str!("app/cache.rs"), include_str!("app/package.rs"), include_str!("package.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/remote.rs"), include_str!("app/share.rs"), include_str!("share.rs"), include_str!("direct.rs"), include_str!("youtube.rs").split("#[cfg(test)]").next().unwrap(), include_str!("app/rhythms.rs"), include_str!("tags.rs"), include_str!("browser.rs").split("#[cfg(test)]").next().unwrap(), include_str!("mixer_ui.rs"), include_str!("fx_ui.rs")].concat();
         let mut missing = Vec::new();
         for part in src.split("t(\"").skip(1) {
             let lit = &part[..part.find("\")").unwrap_or(0)];

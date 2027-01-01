@@ -7,6 +7,9 @@ mod audio;
 // their previews are only in Ultra Karaoke Video
 #[allow(dead_code)]
 mod backdrop;
+#[path = "../../src/browser.rs"]
+#[allow(dead_code)]
+mod browser;
 #[path = "../../src/codes.rs"]
 mod codes;
 mod cut;
@@ -33,6 +36,8 @@ mod page;
 mod prepare;
 mod project;
 mod separate;
+#[path = "../../src/spectrum.rs"]
+#[allow(dead_code)]
 mod spectrum;
 #[path = "../../src/theme.rs"]
 #[allow(dead_code)]
