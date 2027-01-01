@@ -4,6 +4,7 @@ use crate::library::{self, Mode, Song};
 use crate::prefs::Prefs;
 use crate::video::{self, Background, Clip, Cue, Look, Progress, Stage};
 use crate::engine::EngineCfg;
+use crate::listen::{self, Listening};
 use crate::{audio, backdrop, emk, media, motion, ncn, page, player, theme, vst};
 use rusqlite::Connection;
 use rustysynth::SoundFont;
@@ -11,9 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
 
 struct Job {
+    /// The song, which need not be the one picked now.
+    title: String,
     label: String,
+    /// When the step of this label began.
+    since: Instant,
     done: f32,
     cancel: Arc<AtomicBool>,
     rx: Receiver<Msg>,
@@ -39,6 +45,10 @@ struct App {
     clip: Option<Clip>,
     /// Second of the song shown in the preview.
     at: f64,
+    /// Seconds the picked song lasts.
+    total: f64,
+    /// Some seconds of its sound, to hear the choices before exporting.
+    listening: Option<Listening>,
     stage: Stage,
     look: Look,
     families: Vec<String>,
@@ -143,23 +153,30 @@ fn soundfonts(main: &str, cfg: &EngineCfg) -> Result<Vec<Arc<SoundFont>>, String
     Ok(all)
 }
 
-/// The song's MIDI as a sound file, played as the player does with the active profile of `cfg`; channel `mute` is silent.
-fn render_midi(midi: &[u8], mute: Option<u8>, soundfont: &str, mut cfg: EngineCfg, progress: Progress) -> Result<(PathBuf, f64), String> {
+/// A player at the start of the song, which sounds as the player does with the active profile of `cfg`; channel
+/// `mute` is silent.
+fn midi_player(midi: player::Midi, mute: Option<u8>, soundfont: &str, mut cfg: EngineCfg, rate: u32) -> Result<player::Player, String> {
     if soundfont.is_empty() {
         return Err("ยังไม่ได้ตั้ง SoundFont ในตัวเล่น (F12 › ซาวด์ฟ้อนท์)".into());
     }
+    cfg.midi_out.fill(None); // their sound would not come back here
+    if let Some(e) = vst::sync(&cfg, Some(rate as f32)) {
+        return Err(e);
+    }
+    let mut player = player::Player::new(soundfonts(soundfont, &cfg)?, rate, cfg)?;
+    player.load(midi);
+    player.set_mute(mute);
+    Ok(player)
+}
+
+/// The song's MIDI as a sound file.
+fn render_midi(midi: &[u8], mute: Option<u8>, soundfont: &str, cfg: EngineCfg, progress: Progress) -> Result<(PathBuf, f64), String> {
     const RATE: u32 = 44100;
     let label = "กำลังสร้างเสียงจาก MIDI";
     progress(label, 0.0);
-    cfg.midi_out.fill(None); // their sound would not come back here
-    if let Some(e) = vst::sync(&cfg, Some(RATE as f32)) {
-        return Err(e);
-    }
     let midi = player::parse_midi(midi)?;
     let secs = midi.duration + 2.0;
-    let mut player = player::Player::new(soundfonts(soundfont, &cfg)?, RATE, cfg)?;
-    player.load(midi);
-    player.set_mute(mute);
+    let mut player = midi_player(midi, mute, soundfont, cfg, RATE)?;
     let mut sound = vec![0f32; (secs * RATE as f64) as usize * 2];
     let parts = sound.len().div_ceil(RATE as usize * 2);
     for (i, second) in sound.chunks_mut(RATE as usize * 2).enumerate() {
@@ -175,6 +192,7 @@ fn render_midi(midi: &[u8], mute: Option<u8>, soundfont: &str, mut cfg: EngineCf
 /// Lyrics of a song, and for a MIDI one its bytes and guide-melody channel.
 struct Loaded {
     clip: Clip,
+    secs: Option<f64>,
     midi: Option<(Vec<u8>, u8)>,
 }
 
@@ -186,32 +204,32 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
             Some((lyr, cur)) => cues_of(lyr, cur, None)?.1,
             None => library::media_lines(song).into_iter().map(|l| Cue { times: seconds(&l.ticks, |t| t as f64 / (media::PPQ as f64 * 2.0)), text: l.text }).collect(),
         };
-        return Ok(Loaded { clip: clip(cues, 0.5), midi: None });
+        return Ok(Loaded { clip: clip(cues, 0.5), secs: seconds_of(&path).ok(), midi: None });
     }
     let bytes = match files {
         Some(_) => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
         // the song may be inside a .zip
         None => library::song_files(song)?.swap_remove(0),
     };
-    let (cues, beat, vocal_ch, bytes) = match files {
+    let (cues, beat, vocal_ch, secs, bytes) = match files {
         Some((lyr, cur)) => {
             let midi = player::parse_midi(&bytes)?;
-            (cues_of(lyr, cur, Some(&midi))?.1, 60.0 / midi.bpm_at(0), 8, bytes)
+            (cues_of(lyr, cur, Some(&midi))?.1, 60.0 / midi.bpm_at(0), 8, midi.duration, bytes)
         }
         None => {
             let l = library::load(song)?;
             let cues = l.lines.iter().map(|x| Cue { times: seconds(&x.ticks, |t| l.midi.secs_at(t)), text: x.text.clone() }).collect();
             let bytes = if song.kind == "EMK" { emk::decode(&bytes)?.midi } else { bytes };
-            (cues, 60.0 / l.midi.bpm_at(0), l.vocal_ch, bytes)
+            (cues, 60.0 / l.midi.bpm_at(0), l.vocal_ch, l.midi.duration, bytes)
         }
     };
-    Ok(Loaded { clip: clip(cues, beat), midi: Some((bytes, vocal_ch)) })
+    Ok(Loaded { clip: clip(cues, beat), secs: Some(secs), midi: Some((bytes, vocal_ch)) })
 }
 
 fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
     let Order { song, vocals, back, soundfont, engine, look, files, out } = order;
     let path = PathBuf::from(&song.path);
-    let Loaded { clip, midi } = load(&song, files.as_ref())?;
+    let Loaded { clip, midi, .. } = load(&song, files.as_ref())?;
     let (sound, secs) = match midi {
         Some((bytes, vocal_ch)) => {
             let (wav, secs) = render_midi(&bytes, (!vocals).then_some(vocal_ch), &soundfont, engine, progress)?;
@@ -247,6 +265,68 @@ fn still(back: &Background) -> Result<egui::ColorImage, String> {
         Background::Player(path) => Ok(motion::still(path)),
         _ => Err(String::new()),
     }
+}
+
+/// "40%", and after a few seconds also how long it will take.
+fn progress_text(title: &str, label: &str, done: f32, passed: f32) -> String {
+    let title = if title.chars().count() > 40 { title.chars().take(39).chain(['…']).collect() } else { title.to_string() };
+    let left = passed * (1.0 - done) / done.max(0.001);
+    let left = match left {
+        _ if passed < 4.0 || done < 0.02 => String::new(),
+        l if l < 60.0 => format!(" · เหลือประมาณ {} วินาที", (l / 10.0).ceil() * 10.0),
+        l => format!(" · เหลือประมาณ {} นาที", (l / 60.0).ceil()),
+    };
+    format!("{title} · {label} {:.0}%{left}", done * 100.0)
+}
+
+/// What the system says about a file, in words that help.
+fn plain(error: &str) -> String {
+    if let Some((ours, _)) = error.split_once("ก่อน): ") {
+        return format!("{ours}ก่อน)"); // no ffmpeg
+    }
+    let code = error.rsplit_once("(os error ").and_then(|(_, n)| n.trim_end_matches(')').parse::<i32>().ok());
+    let what = match code {
+        Some(2 | 3) => "หาไฟล์ไม่เจอ",
+        Some(13) => "ไม่มีสิทธิ์ใช้ไฟล์",
+        Some(5) if cfg!(windows) => "ไม่มีสิทธิ์ใช้ไฟล์",
+        Some(32) if cfg!(windows) => "โปรแกรมอื่นกำลังใช้ไฟล์",
+        Some(28 | 112) => "ที่เก็บข้อมูลเต็ม",
+        _ => return error.into(),
+    };
+    let Some((path, _)) = error.rsplit_once(": ") else { return what.into() };
+    let name = theme::file_name(path);
+    let font = Path::new(&name).extension().is_some_and(|e| e.eq_ignore_ascii_case("sf2"));
+    format!("{what}: {name}{}", if font { "  เลือกใหม่ได้ที่ ตั้งค่า › ซาวด์ฟ้อนท์ ในตัวเล่น" } else { "" })
+}
+
+fn minutes(secs: f64) -> String {
+    format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60)
+}
+
+/// `listen::SECS` of the song's sound from a moment on, as the export would have it.
+fn sample(song: &Song, files: Option<&(PathBuf, PathBuf)>, vocals: bool, soundfont: &str, engine: EngineCfg, from: f64, rate: u32) -> Result<Vec<f32>, String> {
+    if library::is_media(song) {
+        let part = Some((from, listen::SECS));
+        let mut sound = audio::decode_part(Path::new(&song.path), rate, 2, part)?;
+        if let Some(track) = library::vocal_track(&song.path).filter(|_| vocals) {
+            let voice = audio::decode_part(&track, rate, 2, part)?;
+            sound.iter_mut().zip(voice).for_each(|(s, v)| *s += v);
+        }
+        return Ok(sound);
+    }
+    let (bytes, vocal_ch) = load(song, files)?.midi.ok_or("MIDI")?;
+    let midi = player::parse_midi(&bytes)?;
+    // the tick of that moment
+    let (mut a, mut b) = (0, midi.end_tick);
+    while a < b {
+        let mid = a + (b - a) / 2;
+        if midi.secs_at(mid) < from { a = mid + 1 } else { b = mid }
+    }
+    let mut player = midi_player(midi, (!vocals).then_some(vocal_ch), soundfont, engine, rate)?;
+    player.seek(a);
+    let mut sound = vec![0f32; (listen::SECS * rate as f64) as usize * 2];
+    player.fill(&mut sound, 2);
+    Ok(sound)
 }
 
 fn save_look(db: &Connection, look: &Look) {
@@ -290,7 +370,7 @@ impl App {
         let families = stage.families();
         let songs = library::search(&db, "", Mode::All, LIMIT);
         let prefs = Prefs::load(&db);
-        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, total: 0.0, listening: None, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
     }
 
     /// Index of the mixer profile the picked song is exported with.
@@ -309,11 +389,14 @@ impl App {
     }
 
     fn pick(&mut self, song: Song, files: Option<(PathBuf, PathBuf)>) {
+        self.listening = None;
         self.prefs = Prefs::load(&self.db); // the player may have changed them meanwhile
         match load(&song, files.as_ref()) {
             Ok(l) => {
                 // a moment into the first line shows both colors
                 self.at = l.clip.cues.iter().filter_map(|c| c.times.first()).find(|t| t.is_finite()).map_or(0.0, |t| t + 1.0);
+                let last = l.clip.cues.iter().flat_map(|c| &c.times).filter(|t| t.is_finite()).fold(0.0, |m: f64, &t| m.max(t));
+                self.total = l.secs.unwrap_or(0.0).max(last);
                 self.clip = Some(l.clip);
                 self.status = (String::new(), false);
             }
@@ -462,13 +545,25 @@ impl App {
             ui.weak("ตัวอย่างแสดงภาพนิ่งของไฟล์แรก วิดีโอจริงจะเคลื่อนไหวและสุ่มสลับทุกไฟล์");
         }
 
-        let total = clip.cues.iter().flat_map(|c| c.times.iter()).filter(|t| t.is_finite()).fold(0.0, |m: f64, &t| m.max(t)) + 2.0;
+        let (shown, mut listen) = (self.at, false);
         ui.horizontal(|ui| {
-            ui.monospace(format!("{}:{:02}", self.at as u64 / 60, self.at as u64 % 60));
+            let text = match &self.listening {
+                Some(l) if l.ready() => "หยุด",
+                Some(_) => "กำลังเตรียมเสียง…",
+                None => "ฟังเสียง",
+            };
+            let hint = format!("ฟัง {:.0} วินาทีจากจุดที่เลื่อนไว้ ด้วยเสียงและโปรไฟล์ที่เลือก", listen::SECS);
+            listen = ui.add_enabled(self.job.is_none(), egui::Button::new(text)).on_hover_text(hint).clicked();
+            ui.monospace(format!("{} / {}", minutes(self.at), minutes(self.total)));
             ui.spacing_mut().slider_width = (ui.available_width() - 10.0).max(100.0);
-            ui.add(egui::Slider::new(&mut self.at, 0.0..=total).show_value(false));
+            ui.add(egui::Slider::new(&mut self.at, 0.0..=self.total).show_value(false));
         });
-        ui.weak("ลากเพื่อดูตัวอย่างช่วงต่างๆ ของเพลง");
+        if self.at != shown {
+            self.listening = None; // moved by hand
+        }
+        if listen {
+            self.listen(&ui.ctx().clone());
+        }
     }
 
     fn look_panel(&mut self, ui: &mut egui::Ui) {
@@ -532,6 +627,56 @@ impl App {
         }
     }
 
+    /// The main SoundFont, and the mixer with the song's profile.
+    fn sound_of(&self, song: &Song) -> (String, EngineCfg) {
+        // the player's own SoundFont, else the one in a song folder
+        let mut soundfont = library::get_setting(&self.db, "soundfont");
+        if soundfont.is_empty() {
+            let dirs = library::get_setting(&self.db, "song_dirs");
+            soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
+        }
+        let mut engine = self.prefs.engine.clone();
+        engine.set_profile(self.profile_of(song));
+        (soundfont, engine)
+    }
+
+    /// Start or stop hearing the song from the moment shown.
+    fn listen(&mut self, ctx: &egui::Context) {
+        if let Some(l) = self.listening.take() {
+            self.at = l.from;
+            return;
+        }
+        let Some(song) = self.picked.clone() else { return };
+        let (soundfont, engine) = self.sound_of(&song);
+        let (files, vocals, from) = (self.files.clone(), self.vocals, self.at);
+        let make = move |rate: u32| sample(&song, files.as_ref(), vocals, &soundfont, engine, from, rate);
+        match Listening::start(&self.prefs.audio_device, from, self.heard_with(), ctx, make) {
+            Ok(l) => self.listening = Some(l),
+            Err(e) => self.status = (e, true),
+        }
+    }
+
+    /// What the sound depends on.
+    fn heard_with(&self) -> (bool, usize) {
+        (self.vocals, self.picked.as_ref().map_or(0, |s| self.profile_of(s)))
+    }
+
+    /// The moment shown goes along with the sound.
+    fn follow(&mut self, ctx: &egui::Context) {
+        let with = self.heard_with();
+        let Some(l) = &mut self.listening else { return };
+        let from = l.from;
+        match l.poll() {
+            _ if l.with != with => self.listening = None,
+            Ok(Some(at)) => {
+                self.at = at.min(self.total);
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
+            Ok(None) => (self.listening, self.at) = (None, from),
+            Err(e) => (self.listening, self.status) = (None, (e, true)),
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let Some(song) = self.picked.clone() else { return };
         let name = format!("{} - {}.mp4", song.code, song.title).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
@@ -541,19 +686,14 @@ impl App {
             self.status = ("ห้ามส่งออกทับไฟล์ต้นฉบับ".into(), true);
             return;
         }
-        // the player's own SoundFont, else the one in a song folder
-        let mut soundfont = library::get_setting(&self.db, "soundfont");
-        if soundfont.is_empty() {
-            let dirs = library::get_setting(&self.db, "song_dirs");
-            soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
-        }
         self.prefs = Prefs::load(&self.db);
-        let mut engine = self.prefs.engine.clone();
-        engine.set_profile(self.profile_of(&song));
+        self.listening = None;
+        let (soundfont, engine) = self.sound_of(&song);
+        let title = song.title.clone();
         let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, engine, look: self.look.clone(), files: self.files.clone(), out };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
-        self.job = Some(Job { label: "กำลังเริ่ม".into(), done: 0.0, cancel: cancel.clone(), rx });
+        self.job = Some(Job { title, label: "กำลังเริ่ม".into(), since: Instant::now(), done: 0.0, cancel: cancel.clone(), rx });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let progress = |label: &str, done: f32| {
@@ -575,6 +715,9 @@ impl App {
             match msg {
                 Msg::Progress(label, done) => {
                     if let Some(j) = &mut self.job {
+                        if j.label != label {
+                            j.since = Instant::now();
+                        }
                         (j.label, j.done) = (label, done);
                     }
                 }
@@ -634,7 +777,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
+        self.follow(&ui.ctx().clone());
         let idle = self.job.is_none();
+        let side = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 10));
         egui::Panel::bottom("status").show(ui, |ui| {
             let mut start = false;
             ui.horizontal(|ui| match &self.job {
@@ -642,7 +787,7 @@ impl eframe::App for App {
                     if ui.button("ยกเลิก").clicked() {
                         job.cancel.store(true, Ordering::Relaxed);
                     }
-                    ui.add(egui::ProgressBar::new(job.done).show_percentage().text(job.label.clone()));
+                    ui.add(egui::ProgressBar::new(job.done).text(progress_text(&job.title, &job.label, job.done, job.since.elapsed().as_secs_f32())));
                 }
                 None => {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -656,7 +801,7 @@ impl eframe::App for App {
                                 let _ = std::process::Command::new(opener).arg(dir).spawn();
                             }
                             if self.status.1 {
-                                theme::badge(ui, &self.status.0, theme::DANGER);
+                                ui.scope(|ui| theme::badge(ui, &plain(&self.status.0), theme::DANGER)).response.on_hover_text(&self.status.0);
                             } else {
                                 ui.label(&self.status.0);
                             }
@@ -668,7 +813,7 @@ impl eframe::App for App {
                 self.start(&ui.ctx().clone());
             }
         });
-        egui::Panel::left("songs").default_size(340.0).show(ui, |ui| {
+        egui::Panel::left("songs").default_size(340.0).frame(side).show(ui, |ui| {
             let mut changed = false;
             let mut layout = theme::layouter(egui::TextStyle::Body.resolve(ui.style()), false);
             let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("ค้นหา รหัส / ชื่อ / ศิลปิน").desired_width(f32::INFINITY).layouter(&mut layout));
@@ -693,14 +838,14 @@ impl eframe::App for App {
             }
             self.results(ui);
         });
-        egui::Panel::right("options").default_size(360.0).show(ui, |ui| {
+        egui::Panel::right("options").default_size(360.0).frame(side).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.add_enabled_ui(idle, |ui| self.options(ui));
                 ui.add_space(8.0);
                 ui.weak("เพลงมีลิขสิทธิ์ เจ้าของสิทธิ์อาจบล็อกหรือเคลมคลิปบน YouTube ได้");
             });
         });
-        egui::CentralPanel::default().show(ui, |ui| self.preview(ui));
+        egui::CentralPanel::default().frame(side).show(ui, |ui| self.preview(ui));
     }
 
     fn on_exit(&mut self, #[cfg(windows)] _gl: Option<&eframe::glow::Context>) {
@@ -736,5 +881,21 @@ mod tests {
         assert_eq!(duration(&log("01:03:25.50")), Some(3805.5));
         assert_eq!(duration(&log("N/A")), None);
         assert_eq!(duration("a.mp3: No such file or directory"), None);
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        let missing = std::fs::read("/none/ก.SF2").unwrap_err();
+        let text = super::plain(&format!("/none/ก.SF2: {missing}"));
+        assert!(text.starts_with("หาไฟล์ไม่เจอ: ก.SF2  เลือกใหม่"), "{text}");
+        assert_eq!(super::plain(&format!("เรียก ffmpeg ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {missing}")), "เรียก ffmpeg ไม่ได้ (ติดตั้ง ffmpeg ก่อน)");
+        assert_eq!(super::plain("ยกเลิกแล้ว"), "ยกเลิกแล้ว");
+    }
+
+    #[test]
+    fn tells_how_long() {
+        assert_eq!(super::progress_text("คู่กรรม", "กำลังสร้างวิดีโอ", 0.4, 60.0), "คู่กรรม · กำลังสร้างวิดีโอ 40% · เหลือประมาณ 2 นาที");
+        assert_eq!(super::progress_text("ก", "ข", 0.9, 60.0), "ก · ข 90% · เหลือประมาณ 10 วินาที");
+        assert_eq!(super::progress_text("ก", "ข", 0.0, 1.0), "ก · ข 0%");
     }
 }

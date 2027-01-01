@@ -33,6 +33,7 @@ mod i18n;
 mod icons;
 #[path = "../../src/library.rs"]
 mod library;
+mod listen;
 #[path = "../../src/lyrics.rs"]
 mod lyrics;
 #[path = "../../src/media.rs"]

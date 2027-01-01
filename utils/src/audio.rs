@@ -17,7 +17,15 @@ fn run(mut c: Command) -> Result<(), String> {
 
 /// The first audio stream of `path` as interleaved f32.
 pub fn decode(path: &Path, rate: u32, channels: u16) -> Result<Vec<f32>, String> {
+    decode_part(path, rate, channels, None)
+}
+
+/// As `decode`; `part`: only from this second on, and for so many.
+pub fn decode_part(path: &Path, rate: u32, channels: u16, part: Option<(f64, f64)>) -> Result<Vec<f32>, String> {
     let mut c = ffmpeg();
+    if let Some((from, secs)) = part {
+        c.args(["-ss", &format!("{from:.3}"), "-t", &format!("{secs:.3}")]);
+    }
     c.arg("-i").arg(path).args(["-map", "0:a:0", "-f", "f32le", "-ar", &rate.to_string(), "-ac", &channels.to_string(), "-"]);
     let out = c.output().map_err(|e| format!("เรียก ffmpeg ไม่ได้ (ติดตั้ง ffmpeg ก่อน): {e}"))?;
     if !out.status.success() {
