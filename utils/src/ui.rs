@@ -91,8 +91,8 @@ fn mark(marked: &mut BTreeSet<usize>, sel: usize, i: usize, shift: bool) {
 
 struct Export {
     vocals: bool,
-    /// Picture behind the lyrics instead of the plain color (or the song's own video).
-    image: Option<PathBuf>,
+    /// Behind the lyrics; `None` = the usual one for the song.
+    back: Option<video::Background>,
 }
 
 /// The "open from the library" window.
@@ -1499,20 +1499,7 @@ impl App {
                 ui.colored_label(theme::GOLD, "ยังไม่ได้แยกเสียงร้อง วิดีโอจะใช้เสียงต้นฉบับ");
             }
             ui.label("พื้นหลัง");
-            ui.horizontal(|ui| {
-                let plain = if kind == Kind::Video { "ภาพจากวิดีโอต้นฉบับ" } else { "พื้นแบบตัวเล่น" };
-                if ui.radio(choice.image.is_none(), plain).clicked() {
-                    choice.image = None;
-                }
-                if ui.radio(choice.image.is_some(), "รูปภาพ…").clicked()
-                    && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
-                {
-                    choice.image = Some(p);
-                }
-                if let Some(p) = &choice.image {
-                    ui.weak(theme::file_name(&p.to_string_lossy()));
-                }
-            });
+            video::choose(ui, &mut choice.back, kind == Kind::Video);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 go = ui.add(egui::Button::new("เลือกที่บันทึกและส่งออก…").fill(theme::ACCENT)).clicked();
@@ -1543,11 +1530,7 @@ impl App {
         let Some(choice) = self.export.take() else { return };
         let stems = self.stems.clone();
         let separated = self.separated;
-        let background = match choice.image {
-            Some(p) => video::Background::Image(p),
-            None if kind == Kind::Video => video::Background::Video(input.clone()),
-            None => video::Background::Gradient,
-        };
+        let background = choice.back.unwrap_or_else(|| video::Background::usual((kind == Kind::Video).then(|| input.clone())));
         let midi = (kind == Kind::Midi).then(|| (self.rendered.clone(), self.soundfont.clone()));
         if midi.as_ref().is_some_and(|(wav, font)| wav.is_none() && font.is_empty()) {
             return self.fail("เลือก SoundFont (.sf2) ก่อน");
@@ -1605,7 +1588,7 @@ impl App {
                         }
                         ui.menu_button("ส่งออก", |ui| {
                             if ui.button("วิดีโอ…").clicked() {
-                                self.export = Some(Export { vocals: false, image: None });
+                                self.export = Some(Export { vocals: false, back: None });
                             }
                             if ui.button("3 ไฟล์ (เพลง .lyr .cur)…").clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()
@@ -2289,6 +2272,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, #[cfg(windows)] _gl: Option<&eframe::glow::Context>) {
         (self.player, self.prepare) = (None, None);
+        crate::page::close_all();
         let _ = std::fs::remove_dir_all(temp_dir());
     }
 }

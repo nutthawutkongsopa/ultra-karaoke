@@ -3,7 +3,7 @@
 use crate::library::{self, Mode, Song};
 use crate::prefs::Prefs;
 use crate::video::{self, Background, Clip, Cue, Look, Progress, Stage};
-use crate::{audio, emk, media, ncn, player, theme};
+use crate::{audio, backdrop, emk, media, ncn, page, player, theme};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,10 +42,14 @@ struct App {
     families: Vec<String>,
     /// Keep the sung part: the `Vocal` track, or the MIDI guide melody.
     vocals: bool,
-    image: Option<PathBuf>,
+    /// `None` = the usual one for the song.
+    back: Option<Background>,
     /// The preview picture and what it was drawn from.
     shot: Option<(f64, Look, egui::TextureHandle)>,
-    background: Option<(Option<PathBuf>, egui::TextureHandle)>,
+    /// The preview's background, and what and which second it shows.
+    background: Option<(Background, f64, egui::TextureHandle)>,
+    /// First HTML page chosen, being drawn by the browser for the preview.
+    still: Option<(PathBuf, Receiver<Result<Vec<u8>, String>>)>,
     job: Option<Job>,
     status: (String, bool),
     /// The last exported file, to open its folder.
@@ -56,7 +60,7 @@ struct App {
 struct Order {
     song: Song,
     vocals: bool,
-    image: Option<PathBuf>,
+    back: Option<Background>,
     soundfont: String,
     look: Look,
     files: Option<(PathBuf, PathBuf)>,
@@ -64,7 +68,10 @@ struct Order {
 }
 
 fn work_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("ultra-karaoke-video-{}", std::process::id()))
+    // on Linux /tmp is often kept in memory, and the recordings of a song are large
+    let disk = Path::new("/var/tmp");
+    let root = if cfg!(target_os = "linux") && disk.is_dir() { disk.to_path_buf() } else { std::env::temp_dir() };
+    root.join(format!("ultra-karaoke-video-{}", std::process::id()))
 }
 
 fn seconds_of(file: &Path) -> Result<f64, String> {
@@ -167,7 +174,11 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
         };
         return Ok(Loaded { clip: clip(cues, 0.5), midi: None });
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = match files {
+        Some(_) => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        // the song may be inside a .zip
+        None => library::song_files(song)?.swap_remove(0),
+    };
     let (cues, beat, vocal_ch, bytes) = match files {
         Some((lyr, cur)) => {
             let midi = player::parse_midi(&bytes)?;
@@ -184,7 +195,7 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
 }
 
 fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
-    let Order { song, vocals, image, soundfont, look, files, out } = order;
+    let Order { song, vocals, back, soundfont, look, files, out } = order;
     let path = PathBuf::from(&song.path);
     let Loaded { clip, midi } = load(&song, files.as_ref())?;
     let (sound, secs) = match midi {
@@ -198,13 +209,18 @@ fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
             (sound, seconds_of(&path)?)
         }
     };
-    let background = match image {
-        Some(p) => Background::Image(p),
-        None if song.kind == "VIDEO" => Background::Video(path),
-        None => Background::Gradient,
-    };
+    let background = back.unwrap_or_else(|| Background::usual((song.kind == "VIDEO").then_some(path)));
     video::export(&mut Stage::new(look), &clip, &background, &sound, secs, &work_dir(), &out, progress)?;
     Ok(out)
+}
+
+/// A picture as the preview shows it: covering the screen, with `light` percent of its light as in the video.
+fn covering(picture: image::DynamicImage, light: u32) -> egui::ColorImage {
+    let mut picture = picture.resize_to_fill(960, 540, image::imageops::FilterType::Triangle).to_rgb8();
+    for v in picture.iter_mut() {
+        *v = (*v as u32 * light / 100) as u8;
+    }
+    egui::ColorImage::from_rgb([960, 540], &picture)
 }
 
 fn save_look(db: &Connection, look: &Look) {
@@ -247,7 +263,7 @@ impl App {
         crate::lyrics::ui_font(&cc.egui_ctx);
         let families = stage.families();
         let songs = library::search(&db, "", Mode::All, LIMIT);
-        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, image: None, shot: None, background: None, job: None, status: (String::new(), false), done: None }
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
     }
 
     fn pick(&mut self, song: Song, files: Option<(PathBuf, PathBuf)>) {
@@ -332,21 +348,50 @@ impl App {
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(width, width * 9.0 / 16.0), egui::Sense::hover());
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
-        if self.background.as_ref().is_none_or(|b| b.0 != self.image) {
-            let picture = self.image.as_ref().and_then(|p| image::open(p).ok()).map(|i| {
-                let i = i.resize_to_fill(960, 540, image::imageops::FilterType::Triangle).to_rgb8();
-                let mut c = egui::ColorImage::from_rgb([960, 540], &i);
-                // dimmed as in the video
-                for p in c.pixels_mut() {
-                    *p = egui::Color32::from_rgb((p.r() as u32 * 57 / 100) as u8, (p.g() as u32 * 57 / 100) as u8, (p.b() as u32 * 57 / 100) as u8);
+        let own_video = kind == "VIDEO" && self.back.is_none();
+        // the song's own video is not shown here
+        let back = if own_video { Background::Gradient } else { self.back.clone().unwrap_or_else(|| Background::usual(None)) };
+        let moment = if matches!(back, Background::Motion(_)) { self.at } else { 0.0 };
+        if self.background.as_ref().is_none_or(|b| b.0 != back || b.1 != moment) {
+            let picture = match &back {
+                Background::Motion(scene) => Some(egui::ColorImage::from_rgb([backdrop::W, backdrop::H], &backdrop::rgb8(*scene, moment))),
+                Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57)),
+                Background::Html(files) => {
+                    let (tx, rx) = channel();
+                    let (file, ctx) = (files[0].clone(), ui.ctx().clone());
+                    self.still = Some((file.clone(), rx));
+                    std::thread::spawn(move || {
+                        let _ = tx.send(page::still(&file, &work_dir()));
+                        ctx.request_repaint();
+                    });
+                    None // until the browser is done
                 }
-                c
-            });
+                _ => None,
+            };
             let picture = picture.unwrap_or_else(|| {
                 let rgb: Vec<u8> = (0..90).flat_map(|y| video::gradient(y, 90).repeat(2)).collect();
                 egui::ColorImage::from_rgb([2, 90], &rgb)
             });
-            self.background = Some((self.image.clone(), ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
+            self.background = Some((back, moment, ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
+        }
+        let pages = match &self.back {
+            Some(Background::Html(files)) => files.as_slice(),
+            _ => &[],
+        };
+        if let Some((file, rx)) = &self.still
+            && let Ok(picture) = rx.try_recv()
+        {
+            let current = pages.first() == Some(file);
+            self.still = None;
+            match picture.and_then(|p| image::load_from_memory(&p).map_err(|e| e.to_string())) {
+                Ok(p) if current => {
+                    if let Some((.., texture)) = &mut self.background {
+                        texture.set(covering(p, 100), egui::TextureOptions::LINEAR);
+                    }
+                }
+                Err(e) if current => self.status = (e, true),
+                _ => {}
+            }
         }
         if self.shot.as_ref().is_none_or(|s| s.0 != self.at || s.1 != self.look) {
             self.stage.set_look(self.look.clone());
@@ -356,14 +401,20 @@ impl App {
             self.shot = Some((self.at, self.look.clone(), ui.ctx().load_texture("frame", picture, egui::TextureOptions::LINEAR)));
         }
         let painter = ui.painter_at(rect);
-        if let Some((_, texture)) = &self.background {
+        if let Some((.., texture)) = &self.background {
             painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
         }
         if let Some((.., texture)) = &self.shot {
             painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
         }
-        if kind == "VIDEO" && self.image.is_none() {
+        if own_video {
             ui.weak("วิดีโอจริงใช้ภาพจากเพลงเป็นพื้นหลัง (ตัวอย่างไม่แสดง)");
+        }
+
+        if self.still.is_some() {
+            ui.weak("กำลังวาดตัวอย่างพื้นหลัง HTML…");
+        } else if !pages.is_empty() {
+            ui.weak("ตัวอย่างแสดงภาพนิ่งของไฟล์แรก วิดีโอจริงจะเคลื่อนไหวและสุ่มสลับทุกไฟล์");
         }
 
         let total = clip.cues.iter().flat_map(|c| c.times.iter()).filter(|t| t.is_finite()).fold(0.0, |m: f64, &t| m.max(t)) + 2.0;
@@ -451,7 +502,7 @@ impl App {
             let dirs = library::get_setting(&self.db, "song_dirs");
             soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
         }
-        let order = Order { song, vocals: self.vocals, image: self.image.clone(), soundfont, look: self.look.clone(), files: self.files.clone(), out };
+        let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, look: self.look.clone(), files: self.files.clone(), out };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         self.job = Some(Job { label: "กำลังเริ่ม".into(), done: 0.0, cancel: cancel.clone(), rx });
@@ -510,20 +561,7 @@ impl App {
             ui.weak("ใช้เสียงในไฟล์ตามเดิม");
         }
         theme::section(ui, "พื้นหลัง");
-        ui.horizontal(|ui| {
-            let plain = if song.kind == "VIDEO" { "วิดีโอของเพลง" } else { "แบบตัวเล่น" };
-            if ui.radio(self.image.is_none(), plain).clicked() {
-                self.image = None;
-            }
-            if ui.radio(self.image.is_some(), "รูปภาพ…").clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
-            {
-                self.image = Some(p);
-            }
-        });
-        if let Some(p) = &self.image {
-            ui.weak(theme::file_name(&p.to_string_lossy()));
-        }
+        video::choose(ui, &mut self.back, song.kind == "VIDEO");
         theme::section(ui, "เนื้อร้อง");
         self.look_panel(ui);
     }
@@ -605,6 +643,7 @@ impl eframe::App for App {
         if let Some(j) = &self.job {
             j.cancel.store(true, Ordering::Relaxed);
         }
+        page::close_all();
         let _ = std::fs::remove_dir_all(work_dir());
     }
 }

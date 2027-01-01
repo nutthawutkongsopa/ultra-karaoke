@@ -4,6 +4,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod align;
 mod audio;
+// their previews are only in Ultra Karaoke Video
+#[allow(dead_code)]
+mod backdrop;
 #[path = "../../src/codes.rs"]
 mod codes;
 mod cut;
@@ -25,9 +28,12 @@ mod media;
 #[path = "../../src/ncn.rs"]
 #[allow(dead_code)]
 mod ncn;
+#[allow(dead_code)]
+mod page;
 mod prepare;
 mod project;
 mod separate;
+mod spectrum;
 #[path = "../../src/theme.rs"]
 #[allow(dead_code)]
 mod theme;

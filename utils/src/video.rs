@@ -1,6 +1,8 @@
 //! Export the timed lyrics as a karaoke video. The picture is laid out and drawn with the player's
 //! own lyric renderer, so it looks like the stage; ffmpeg lays it over the background and encodes.
 
+use crate::backdrop::{self, Scene};
+use crate::page;
 use crate::lyrics::{self, Rendered, Renderer, Style};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -59,11 +61,63 @@ impl Default for Look {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Background {
     /// The stage's own gradient.
     Gradient,
+    Motion(Scene),
     Image(PathBuf),
+    /// Animated pages, played in a random order over and over.
+    Html(Vec<PathBuf>),
     Video(PathBuf),
+}
+
+impl Background {
+    /// Used until something else is chosen: the song's own video, or lights that move.
+    pub fn usual(video: Option<PathBuf>) -> Self {
+        video.map_or(Background::Motion(Scene::Stage), Background::Video)
+    }
+}
+
+/// Radio buttons for the background; `None` = `Background::usual`.
+pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: bool) {
+    ui.horizontal_wrapped(|ui| {
+        if has_video && ui.radio(choice.is_none(), "วิดีโอของเพลง").clicked() {
+            *choice = None;
+        }
+        for (scene, name) in backdrop::SCENES {
+            let motion = Background::Motion(scene);
+            let on = choice.as_ref().map_or(!has_video && Background::usual(None) == motion, |c| *c == motion);
+            if ui.radio(on, name).clicked() {
+                *choice = Some(motion);
+            }
+        }
+        if ui.radio(*choice == Some(Background::Gradient), "แบบตัวเล่น").clicked() {
+            *choice = Some(Background::Gradient);
+        }
+        if ui.radio(matches!(choice, Some(Background::Image(_))), "รูปภาพ…").clicked()
+            && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
+        {
+            *choice = Some(Background::Image(p));
+        }
+        if ui.radio(matches!(choice, Some(Background::Html(_))), "HTML…").on_hover_text("หน้าเว็บแอนิเมชัน รวมถึงวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง เลือกได้หลายไฟล์ (Ctrl/Shift+คลิก) จะสุ่มสลับวนจนจบเพลง").clicked()
+            && let Some(files) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_files()
+            && !files.is_empty()
+        {
+            *choice = Some(Background::Html(files));
+        }
+    });
+    let name = |p: &Path| crate::theme::file_name(&p.to_string_lossy()).to_string();
+    match choice {
+        Some(Background::Image(p)) => _ = ui.weak(name(p)),
+        Some(Background::Html(files)) => {
+            ui.weak(match &files[..] {
+                [one] => name(one),
+                _ => format!("สุ่มวน {} ไฟล์: {}", files.len(), files.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")),
+            });
+        }
+        _ => {}
+    }
 }
 
 /// One picture on the screen: the first `wipe` columns show the sung colors.
@@ -249,12 +303,24 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             let path = work.join("background.png");
             image::RgbImage::from_fn(W as u32, H as u32, |_, y| image::Rgb(gradient(y as usize, H))).save(&path).map_err(|e| e.to_string())?;
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(path);
-            ""
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        }
+        Background::Motion(scene) => {
+            let path = work.join("backdrop.mkv");
+            backdrop::render(*scene, &path, FPS as usize, &|done| progress("กำลังสร้างพื้นหลัง", done))?;
+            c.args(["-stream_loop", "-1", "-i"]).arg(path);
+            "fps=30,scale=1920:1080:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,"
         }
         Background::Image(p) => {
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(absolute(p)?);
-            // cover the screen, dimmed like the stage so the words stay readable
-            "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,drawbox=color=black@0.43:t=fill,"
+            // cover the screen, dimmed like the stage so the words stay readable; not with `drawbox`, which
+            // on yuv420p fades the colors several times over
+            "scale=1920:1080:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,format=yuv420p,crop=1920:1080,lutyuv=y=16+(val-16)*0.57:u=128+(val-128)*0.57:v=128+(val-128)*0.57,"
+        }
+        Background::Html(files) => {
+            let list = page::sequence(files, sound, secs, work, FPS as usize, &|done| progress("กำลังบันทึกพื้นหลัง HTML", done))?;
+            c.args(["-f", "concat", "-safe", "0", "-i"]).arg(list);
+            "fps=30,"
         }
         Background::Video(p) => {
             c.arg("-i").arg(absolute(p)?);
@@ -266,7 +332,9 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
     for s in sound {
         c.arg("-i").arg(absolute(s)?);
     }
-    let mut graph = format!("[0:v]{fit}setsar=1[bg];[bg][1:v]overlay=eof_action=repeat[v]");
+    // say which colors these are, or YouTube has to guess; a video song keeps its own
+    let tags = if matches!(background, Background::Video(_)) { "" } else { ",setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" };
+    let mut graph = format!("[0:v]{fit}setsar=1[bg];[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[words];[bg][words]overlay=eof_action=repeat{tags}[v]");
     let audio = if sound.len() > 1 {
         let inputs: String = (0..sound.len()).map(|i| format!("[{}:a:0]", i + 2)).collect();
         graph.push_str(&format!(";{inputs}amix=inputs={}:normalize=0[a]", sound.len()));
@@ -275,7 +343,8 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
         "2:a:0"
     };
     c.args(["-filter_complex", &graph, "-map", "[v]", "-map", audio]);
-    c.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]);
+    // aq-mode 3 spends more on the dark parts, where steps in a gradient show first
+    c.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-aq-mode", "3", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]);
     // the picture sources never end by themselves
     c.args(["-t", &format!("{secs:.2}"), "-movflags", "+faststart"]).arg(&part);
 
@@ -350,8 +419,45 @@ mod tests {
         let tone = work.join("tone.wav");
         crate::audio::encode(&vec![0.0; 44100 * 2], &tone).unwrap();
         let out = work.join("out.mp4");
-        export(&mut Stage::new(Look::default()), &clip(), &Background::Gradient, &[tone.clone(), tone], 1.0, &work, &out, &|_, _| {}).unwrap();
-        assert!(out.metadata().unwrap().len() > 1000 && !out.with_extension("part.mp4").exists());
+        let make = |background, out: &Path| {
+            export(&mut Stage::new(Look::default()), &clip(), &background, &[tone.clone(), tone.clone()], 1.0, &work, out, &|_, _| {}).unwrap();
+            assert!(out.metadata().unwrap().len() > 1000 && !out.with_extension("part.mp4").exists());
+        };
+        make(Background::Gradient, &out);
+        make(Background::Video(out.clone()), &work.join("over-video.mp4"));
+        let picture = work.join("picture.png");
+        image::RgbImage::from_pixel(64, 64, image::Rgb([200, 40, 40])).save(&picture).unwrap();
+        let red = work.join("over-picture.mp4");
+        make(Background::Image(picture), &red);
+        // the color comes back as it was, dimmed to 57 %, by the matrix the file names
+        let pixel = Command::new("ffmpeg").args(["-loglevel", "error", "-i"]).arg(&red).args(["-vf", "crop=2:2:4:4,scale=in_color_matrix=bt709", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout;
+        assert!(pixel[0].abs_diff(114) < 6 && pixel[1].abs_diff(23) < 6 && pixel[2].abs_diff(23) < 6, "{:?}", &pixel[..3]);
         let _ = std::fs::remove_dir_all(work);
+    }
+
+    /// Look at the moving backgrounds: `UK_OUT=<folder> [UK_HTML=a.html:b.html] [UK_SECS=33] [UK_SOUND=a.mp3] cargo test … looks -- --ignored`
+    #[test]
+    #[ignore]
+    fn looks() {
+        let work = PathBuf::from(std::env::var("UK_OUT").unwrap());
+        let tone = work.join("tone.wav");
+        // past the loop of the moving lights
+        let secs: f64 = std::env::var("UK_SECS").map_or(33.0, |s| s.parse().unwrap());
+        let sound = std::env::var("UK_SOUND").map(|s| crate::audio::decode(Path::new(&s), 44100, 2).unwrap()).unwrap_or(vec![0.0; 44100 * 2 * secs as usize]);
+        crate::audio::encode(&sound, &tone).unwrap();
+        let text = |text: &str, a: f64| Cue { text: text.into(), times: (0..=text.chars().count()).map(|i| a + 3.0 * i as f64 / text.chars().count() as f64).collect() };
+        let cues = vec![text("ลมหนาวพัดมาในคืนที่ดาวเต็มฟ้า", 5.0), text("ฉันยังรอเธออยู่ตรงนี้", 8.5), text("ให้เพลงนี้พาเธอกลับมา", 28.5)];
+        let clip = Clip { title: "เพลงตัวอย่าง".into(), artist: "มะลิ".into(), beat: 0.5, cues };
+        let html = std::env::var("UK_HTML").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
+        let mut all: Vec<_> = backdrop::SCENES.map(|(scene, _)| (format!("{scene:?}"), Background::Motion(scene))).into();
+        if !html.is_empty() {
+            all = vec![("Html".into(), Background::Html(html))];
+        }
+        for (name, background) in all {
+            let started = std::time::Instant::now();
+            let out = work.join(format!("{name}.mp4"));
+            export(&mut Stage::new(Look::default()), &clip, &background, std::slice::from_ref(&tone), secs, &work, &out, &|_, _| {}).unwrap();
+            println!("{name}: {:?}, {} kB", started.elapsed(), out.metadata().unwrap().len() / 1000);
+        }
     }
 }

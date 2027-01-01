@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fireflies</title>
+<!-- canvas + requestAnimationFrame; other places and paths every time -->
+<style>body { margin: 0; background: #041016; } canvas { display: block; }</style>
+<canvas id="c"></canvas>
+<script>
+  const g = c.getContext('2d'), W = c.width = innerWidth, H = c.height = innerHeight;
+  const any = (a, b) => a + Math.random() * (b - a);
+  const flies = Array.from({ length: 70 }, () => ({ x: any(0, W), y: any(H * .1, H), r: any(3, 9), a: any(.1, .4), b: any(.1, .4), p: any(0, 7), q: any(0, 7) }));
+  const hills = [.62, .74, .86].map((y, i) => ({ y, s: any(0, 9), c: ['#0a2a30', '#07202a', '#04141b'][i] }));
+  requestAnimationFrame(function draw(ms) {
+    const t = ms / 1000;
+    const sky = g.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#07122e'); sky.addColorStop(.7, '#14505a'); sky.addColorStop(1, '#0a2a30');
+    g.fillStyle = sky; g.fillRect(0, 0, W, H);
+    for (const h of hills) {
+      g.fillStyle = h.c; g.beginPath(); g.moveTo(0, H);
+      for (let x = 0; x <= W; x += 20) g.lineTo(x, H * h.y + 40 * Math.sin(x / 260 + h.s) + 18 * Math.sin(x / 90 + h.s * 2));
+      g.lineTo(W, H); g.fill();
+    }
+    g.globalCompositeOperation = 'lighter';
+    for (const f of flies) {
+      const x = f.x + 120 * Math.sin(t * f.a + f.p), y = f.y + 80 * Math.sin(t * f.b + f.q), on = Math.max(0, Math.sin(t * (f.a + f.b) * 3 + f.p)) ** 2;
+      const glow = g.createRadialGradient(x, y, 0, x, y, f.r * 7);
+      glow.addColorStop(0, `rgba(230,255,140,${on})`); glow.addColorStop(.15, `rgba(190,240,90,${on * .5})`); glow.addColorStop(1, 'rgba(120,200,60,0)');
+      g.fillStyle = glow; g.fillRect(x - f.r * 7, y - f.r * 7, f.r * 14, f.r * 14);
+    }
+    g.globalCompositeOperation = 'source-over';
+    requestAnimationFrame(draw);
+  });
+</script>

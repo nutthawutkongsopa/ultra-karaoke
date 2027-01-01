@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Plasma</title>
+<!-- WebGL shader: slow silk folds; another color every time -->
+<style>body { margin: 0; background: #000; } canvas { display: block; width: 100vw; height: 100vh; }</style>
+<canvas id="c"></canvas>
+<script>
+  c.width = innerWidth / 2; c.height = innerHeight / 2;
+  const g = c.getContext('webgl', { preserveDrawingBuffer: true }), p = g.createProgram();
+  const add = (type, src) => { const s = g.createShader(type); g.shaderSource(s, src); g.compileShader(s); g.attachShader(p, s); };
+  add(g.VERTEX_SHADER, 'attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }');
+  add(g.FRAGMENT_SHADER, `precision highp float; uniform vec2 size; uniform float t, hue;
+    void main() {
+      vec2 p = (gl_FragCoord.xy * 2. - size) / size.y * 1.1;
+      for (float i = 1.; i < 5.; i++) p += .55 / i * sin(i * 1.7 * p.yx + t * vec2(.21, .17) + i * hue);
+      float fold = .5 + .5 * sin(p.x * 2. + p.y);
+      vec3 tint = .5 + .5 * cos(hue + p.y * .6 + vec3(0., 2.1, 4.2));
+      gl_FragColor = vec4(mix(vec3(.02, .02, .06), tint, fold * fold) * .85 + .25 * pow(fold, 14.), 1.);
+    }`);
+  g.linkProgram(p); g.useProgram(p);
+  g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
+  g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
+  g.enableVertexAttribArray(0); g.bindAttribLocation(p, 0, 'a'); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+  const at = (n) => g.getUniformLocation(p, n);
+  g.uniform2f(at('size'), c.width, c.height); g.uniform1f(at('hue'), Math.random() * 6.28);
+  const from = Math.random() * 100;
+  requestAnimationFrame(function draw(ms) {
+    g.uniform1f(at('t'), from + ms / 1000);
+    g.drawArrays(g.TRIANGLES, 0, 3);
+    requestAnimationFrame(draw);
+  });
+</script>

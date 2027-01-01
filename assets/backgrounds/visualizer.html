@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Visualizer</title>
+<!-- Moves with the music through Wallpaper Engine's interface: 128 levels, 64 left then 64 right,
+     bass first. Works in Wallpaper Engine too. -->
+<style>body { margin: 0; background: #05030f; overflow: hidden; } canvas { display: block; }</style>
+<canvas id="c"></canvas>
+<script>
+  const g = c.getContext('2d'), W = c.width = innerWidth, H = c.height = innerHeight, N = 64;
+  const floor = H * .54, gap = W / (2 * N), hue = Math.random() * 360;
+  const dust = Array.from({ length: 90 }, () => ({ a: Math.random() * 6.28, d: Math.random(), v: .03 + Math.random() * .07, r: 1 + Math.random() * 3 }));
+  let levels = new Array(128).fill(0), bass = 0, last = 0;
+  window.wallpaperRegisterAudioListener((l) => { levels = l; });
+  requestAnimationFrame(function draw(ms) {
+    const t = ms / 1000, dt = Math.min(.1, t - last); last = t;
+    let low = 0;
+    for (let i = 0; i < 8; i++) low += (levels[i] + levels[64 + i]) / 16;
+    bass += (low - bass) * .35;
+    g.fillStyle = '#05030f'; g.fillRect(0, 0, W, H);
+    const glow = g.createRadialGradient(W / 2, floor, 0, W / 2, floor, H * (.5 + bass * .6));
+    glow.addColorStop(0, `hsl(${hue + t * 4} 90% 45% / ${.15 + bass * .55})`); glow.addColorStop(1, 'transparent');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+    // dust flies out of the middle, faster with the bass
+    for (const p of dust) {
+      p.d = (p.d + p.v * dt * (1 + bass * 6)) % 1;
+      g.fillStyle = `rgb(255 255 255 / ${p.d * .6})`;
+      g.beginPath(); g.arc(W / 2 + Math.cos(p.a) * p.d * W * .6, floor + Math.sin(p.a) * p.d * W * .6, p.r * (.5 + p.d), 0, 7); g.fill();
+    }
+    // left channel to the left, right to the right, bass in the middle
+    for (let i = 0; i < N; i++) for (const side of [-1, 1]) {
+      const h = 4 + Math.min(1.2, levels[side < 0 ? i : 64 + i]) * H * .36, x = W / 2 + side * (i + .5) * gap - gap * .36;
+      const color = hue + t * 4 + i * 2.2;
+      g.fillStyle = `hsl(${color} 95% 62%)`; g.fillRect(x, floor - h, gap * .72, h);
+      // faint below, where the words are
+      g.fillStyle = `hsl(${color} 90% 50% / .18)`; g.fillRect(x, floor + 4, gap * .72, h * .6);
+    }
+    requestAnimationFrame(draw);
+  });
+</script>

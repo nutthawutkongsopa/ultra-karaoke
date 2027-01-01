@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Neon grid</title>
+<!-- CSS only: a retro sun over a floor that rolls towards the viewer. Only transform and opacity move, which is quick to record -->
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; background: linear-gradient(#0b0524 0%, #3a0b5e 45%, #ff4f8b 60%, #0b0524 60%); }
+  .sun { position: absolute; left: 50%; top: 14vh; width: 44vh; height: 44vh; margin-left: -22vh; border-radius: 50%;
+    background: linear-gradient(#ffd76a, #ff5e8a 75%);
+    -webkit-mask: linear-gradient(#000 55%, #0000 55% 58%, #000 58% 68%, #0000 68% 72%, #000 72% 81%, #0000 81% 86%, #000 86%); }
+  .glow { position: absolute; left: 50%; top: -14vh; width: 100vh; height: 100vh; margin-left: -50vh; background: radial-gradient(#ff4f8bcc 25%, #ff4f8b00 70%); animation: glow 5s ease-in-out infinite alternate; }
+  .floor { position: absolute; left: -50vw; right: -50vw; top: 60vh; height: 40vh; overflow: hidden; perspective: 40vh; perspective-origin: 50% 0; background: #0b0524; }
+  .floor i { position: absolute; inset: 0 0 -160vh; transform-origin: 50% 0;
+    background: linear-gradient(#29e0ff 0 .5vh, #0000 .5vh) 0 0 / 100% 12vh, linear-gradient(90deg, #ff3fd0 0 .4vh, #0000 .4vh) 50% 0 / 12vh 100%;
+    animation: roll 2s linear infinite; }
+  @keyframes roll { from { transform: rotateX(72deg) translateY(-12vh); } to { transform: rotateX(72deg); } }
+  @keyframes glow { from { opacity: .35; } to { opacity: .8; } }
+</style>
+<div class="glow"></div>
+<div class="sun"></div>
+<div class="floor"><i></i></div>
