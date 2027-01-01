@@ -304,13 +304,16 @@ impl Forest {
     pub fn draw(&mut self, painter: &Painter, rect: Rect, heard: &Levels, now: f64) {
         self.step(heard, now);
         let Some(sprites) = &self.sprites else { return };
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            return;
+        }
         let t = (now % f64::from(LOOP)) as f32;
         let wave = |times: f32, phase: f32| (TAU * (t * times / LOOP + phase)).sin();
         let (level, bass) = (&self.level, self.bass);
         let scale = (rect.width() / W).max(rect.height() / H);
         let origin = rect.center() - vec2(W, H) * scale / 2.0;
         let mut g = Lights { scale, origin, mesh: Mesh::with_texture(sprites.id()) };
-        let put = |i: usize, dx: f32, tint: Color32| {
+        let layer = |i: usize, origin: Pos2, scale: f32, dx: f32, tint: Color32| {
             let l = &self.layers[i];
             let mut m = Mesh::with_texture(l.tex.id());
             for uv in &l.tiles {
@@ -319,6 +322,7 @@ impl Forest {
             }
             painter.add(Shape::mesh(m));
         };
+        let put = |i, dx, tint| layer(i, origin, scale, dx, tint);
         let full = Color32::WHITE;
 
         put(SKY, 0.0, full);
@@ -374,7 +378,8 @@ impl Forest {
         fireflies(false);
         put(FRONT, 0.0, full);
         fireflies(true);
-        put(LOGO, 0.0, full);
+        // in the corner of the screen, which may be wider than the picture
+        layer(LOGO, rect.min, rect.height() / H, 0.0, full);
         shade(painter, rect);
     }
 }

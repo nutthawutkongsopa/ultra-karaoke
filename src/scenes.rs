@@ -401,9 +401,13 @@ mod tests {
     /// Every scene, in every shape of window: nothing that is not a number, and the stage is covered.
     #[test]
     fn scenes_fill_the_stage() {
-        for (path, _) in ALL.iter().skip(1) {
+        for (path, _) in ALL {
             let ctx = egui::Context::default();
             let mut s = Scene::new(path, || {});
+            // the forest's layers are read by another thread
+            while !s.ready(|name, img| ctx.load_texture(name, img, Default::default())) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             for size in [vec2(1280.0, 720.0), vec2(1612.0, 720.0), vec2(300.0, 700.0), vec2(0.0, 0.0)] {
                 let rect = Rect::from_min_size(pos2(-5000.0, 0.0), size);
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -423,6 +427,11 @@ mod tests {
                     assert!(m.is_valid() && m.vertices.iter().all(|v| v.pos.is_finite()), "{path} {size:?}");
                     covered = covered.union(m.calc_bounds());
                 }
+                // the logo is whole in the corner, however wide the screen
+                let k = size.y / 1080.0;
+                let logo = Rect::from_min_size(rect.min + vec2(20.0, 20.0) * k, vec2(400.0, 120.0) * k);
+                let drawn = |s: &egui::epaint::ClippedShape| (s.shape.visual_bounding_rect().min - logo.min).length() < 1.0 && (s.shape.visual_bounding_rect().max - logo.max).length() < 1.0;
+                assert!(size.x == 0.0 || out.shapes.iter().any(drawn), "{path} {size:?}");
                 assert!(size.x == 0.0 || covered.contains_rect(rect.shrink(0.5)), "{path} {size:?} {covered:?}");
             }
         }
