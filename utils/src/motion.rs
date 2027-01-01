@@ -59,10 +59,11 @@ impl Motion {
         let now = self.frames as f64 / FPS;
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(W as f32, H as f32));
         let input = RawInput { screen_rect: Some(rect), ..Default::default() };
-        let out = self.ctx.run_ui(input, |ui| {
+        let mut out = self.ctx.run_ui(input, |ui| {
             let painter = ui.ctx().layer_painter(LayerId::background());
             self.scene.draw(&painter, rect, levels, now);
         });
+        out.textures_delta.clear(); // the pictures are kept by the scene
         self.ctx.tessellate(out.shapes, out.pixels_per_point)
     }
 }

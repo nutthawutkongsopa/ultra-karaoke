@@ -406,13 +406,14 @@ mod tests {
             let mut s = Scene::new(path, || {});
             for size in [vec2(1280.0, 720.0), vec2(1612.0, 720.0), vec2(300.0, 700.0), vec2(0.0, 0.0)] {
                 let rect = Rect::from_min_size(pos2(-5000.0, 0.0), size);
-                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let painter = ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(rect);
                     assert!(s.ready(|name, img| ui.ctx().load_texture(name, img, Default::default())));
                     for i in 0..90 {
                         s.draw(&painter, rect, &[1.0; 128], 1e5 + f64::from(i) / 30.0);
                     }
                 });
+                out.textures_delta.clear();
                 let meshes = out.shapes.iter().filter_map(|s| match &s.shape {
                     Shape::Mesh(m) => Some(m),
                     _ => None,
