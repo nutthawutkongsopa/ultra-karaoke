@@ -4,8 +4,9 @@
 //! or as JPEG pictures to a browser that cannot play that. JPEG takes about five times the data.
 
 use crate::i18n::t;
-use egui::epaint::{ClippedPrimitive, Mesh, Primitive, Vertex};
-use egui::{Color32, ColorImage, Pos2, Rect, TextureId};
+use crate::raster::{self, in_bands, texel};
+use egui::epaint::ClippedPrimitive;
+use egui::{Color32, ColorImage, Pos2, TextureId};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -20,6 +21,8 @@ pub const FPS: f64 = 30.0;
 /// Width, height, JPEG quality and H.264 bits per second: the full picture, and smaller ones for viewers whose network
 /// is too slow for it. Each takes about a third of the data of the one before.
 const LEVELS: [(usize, usize, u8, u32); 3] = [(SIZE[0], SIZE[1], 75, 3_000_000), (960, 540, 55, 1_200_000), (640, 360, 45, 500_000)];
+/// Threads that draw a picture; the song needs the others.
+const THREADS: usize = 4;
 const MAX_CONNS: usize = 32;
 /// Pictures on their way to a viewer at once: enough that a slow answer does not hold up the next one, few enough
 /// that a network too slow for all of them gets fewer pictures instead of late ones.
@@ -453,6 +456,10 @@ fn jpeg(img: &ColorImage, (w, h, quality, _): (usize, usize, u8, u32)) -> Vec<u8
     out
 }
 
+fn draw(scene: &Scene) -> Vec<Color32> {
+    raster::draw(&scene.shapes, &scene.images, scene.origin, SIZE, THREADS, false)
+}
+
 fn scaled(img: &ColorImage, w: usize, h: usize) -> std::borrow::Cow<'_, ColorImage> {
     if [w, h] == img.resolution() {
         return std::borrow::Cow::Borrowed(img);
@@ -460,7 +467,7 @@ fn scaled(img: &ColorImage, w: usize, h: usize) -> std::borrow::Cow<'_, ColorIma
     let k = img.width() as f32 / w as f32;
     let at = |i: usize| (i as f32 + 0.5) * k - 0.5;
     let mut px = vec![Color32::BLACK; w * h];
-    in_bands(&mut px, w, |top, band| {
+    in_bands(&mut px, w, THREADS, |top, band| {
         for (y, row) in band.chunks_mut(w).enumerate() {
             row.iter_mut().enumerate().for_each(|(x, p)| *p = texel(img, at(x), at(top + y)));
         }
@@ -468,179 +475,11 @@ fn scaled(img: &ColorImage, w: usize, h: usize) -> std::borrow::Cow<'_, ColorIma
     std::borrow::Cow::Owned(ColorImage::new([w, h], px))
 }
 
-// ---------- pixels ----------
-
-/// Work on a picture `width` wide with a few threads: each gets its first row's number and its rows.
-fn in_bands(px: &mut [Color32], width: usize, work: impl Fn(usize, &mut [Color32]) + Sync) {
-    let rows = (px.len() / width).div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get().min(4)));
-    std::thread::scope(|s| {
-        for (i, band) in px.chunks_mut(rows * width).enumerate() {
-            let work = &work;
-            s.spawn(move || work(i * rows, band));
-        }
-    });
-}
-
-fn draw(scene: &Scene) -> Vec<Color32> {
-    let mut px = vec![Color32::BLACK; SIZE[0] * SIZE[1]];
-    in_bands(&mut px, SIZE[0], |top, band| {
-        for p in &scene.shapes {
-            if let Primitive::Mesh(m) = &p.primitive
-                && let Some(img) = scene.images.get(&m.texture_id)
-            {
-                mesh(m, img, p.clip_rect.translate(-scene.origin.to_vec2()), scene.origin, top, band);
-            }
-        }
-    });
-    px
-}
-
-/// `px`: the rows from `top` on.
-fn mesh(m: &Mesh, img: &ColorImage, clip: Rect, origin: Pos2, top: usize, px: &mut [Color32]) {
-    let edge = |v: f32, max: usize| v.round().clamp(0.0, max as f32) as usize;
-    let (x0, x1) = (edge(clip.left(), SIZE[0]), edge(clip.right(), SIZE[0]));
-    let end = top + px.len() / SIZE[0];
-    let (y0, y1) = (edge(clip.top(), SIZE[1]).clamp(top, end), edge(clip.bottom(), SIZE[1]).clamp(top, end));
-    for tri in m.indices.as_chunks::<3>().0 {
-        let v = tri.map(|i| {
-            let v = m.vertices[i as usize];
-            Vertex { pos: v.pos - origin.to_vec2(), ..v }
-        });
-        triangle(&v, img, [x0, x1], [y0, y1], top, px);
-    }
-}
-
-/// Position in the picture (texels), then color: what changes evenly across a triangle.
-type Values = [f32; 6];
-
-fn triangle(v: &[Vertex; 3], img: &ColorImage, [cx0, cx1]: [usize; 2], [cy0, cy1]: [usize; 2], band: usize, px: &mut [Color32]) {
-    let [a, b, c] = v.map(|v| v.pos);
-    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-    if area.abs() < 1e-6 {
-        return;
-    }
-    let [w, h] = img.resolution().map(|n| n as f32);
-    let vals = v.map(|v| -> Values { [v.uv.x * w - 0.5, v.uv.y * h - 0.5, v.color.r().into(), v.color.g().into(), v.color.b().into(), v.color.a().into()] });
-    // how much each value grows per pixel to the right, and down
-    let grow = |i: usize| {
-        let (p, q) = (vals[1][i] - vals[0][i], vals[2][i] - vals[0][i]);
-        ((p * (c.y - a.y) - q * (b.y - a.y)) / area, (q * (b.x - a.x) - p * (c.x - a.x)) / area)
-    };
-    let d: [(f32, f32); 6] = std::array::from_fn(grow);
-    let one_texel = d[0] == (0.0, 0.0) && d[1] == (0.0, 0.0);
-    let one_color = v[0].color == v[1].color && v[0].color == v[2].color;
-    // a pixel belongs to the triangle its center is in, so that neighbours never both draw it
-    let first = |p: f32, lo: usize, hi: usize| (p - 0.5).ceil().clamp(lo as f32, hi as f32) as usize;
-    let (top, bottom) = (a.y.min(b.y).min(c.y), a.y.max(b.y).max(c.y));
-    for y in first(top, cy0, cy1)..first(bottom, cy0, cy1) {
-        let yc = y as f32 + 0.5;
-        let (mut l, mut r) = (f32::MAX, f32::MIN);
-        for (p, q) in [(a, b), (b, c), (c, a)] {
-            if (p.y <= yc) != (q.y <= yc) {
-                let x = p.x + (yc - p.y) * (q.x - p.x) / (q.y - p.y);
-                (l, r) = (l.min(x), r.max(x));
-            }
-        }
-        if l >= r {
-            continue;
-        }
-        let (x0, x1) = (first(l, cx0, cx1), first(r, cx0, cx1));
-        if x0 >= x1 {
-            continue;
-        }
-        let (dx, dy) = (x0 as f32 + 0.5 - a.x, yc - a.y);
-        let mut at: Values = std::array::from_fn(|i| vals[0][i] + d[i].0 * dx + d[i].1 * dy);
-        let row = &mut px[(y - band) * SIZE[0]..][x0..x1];
-        // not `round`, which is a call for each on older processors
-        let color = |at: &Values| {
-            let [r, g, b, a] = [at[2], at[3], at[4], at[5]].map(|v| (v + 0.5) as i32 as u8);
-            Color32::from_rgba_premultiplied(r, g, b, a)
-        };
-        if one_texel && one_color {
-            let s = tint(texel(img, at[0], at[1]), v[0].color);
-            row.iter_mut().for_each(|p| *p = over(s, *p));
-            continue;
-        }
-        if one_texel {
-            let s = texel(img, at[0], at[1]);
-            for p in row {
-                *p = over(tint(s, color(&at)), *p);
-                for i in 2..6 {
-                    at[i] += d[i].0;
-                }
-            }
-            continue;
-        }
-        for p in row {
-            let s = tint(texel(img, at[0], at[1]), if one_color { v[0].color } else { color(&at) });
-            *p = over(s, *p);
-            for i in 0..if one_color { 2 } else { 6 } {
-                at[i] += d[i].0;
-            }
-        }
-    }
-}
-
-/// `a * b / 255`, rounded.
-fn mul(a: u8, b: u8) -> u8 {
-    let x = u32::from(a) * u32::from(b) + 128;
-    ((x + (x >> 8)) >> 8) as u8
-}
-
-fn tint(s: Color32, c: Color32) -> Color32 {
-    if c == Color32::WHITE {
-        return s;
-    }
-    let (s, c) = (s.to_array(), c.to_array());
-    let [r, g, b, a] = std::array::from_fn(|i| mul(s[i], c[i]));
-    Color32::from_rgba_premultiplied(r, g, b, a)
-}
-
-fn over(s: Color32, under: Color32) -> Color32 {
-    match s.a() {
-        255 => s,
-        0 if s == Color32::TRANSPARENT => under,
-        a => {
-            let (s, u) = (s.to_array(), under.to_array());
-            let [r, g, b, _] = std::array::from_fn(|i| s[i].saturating_add(mul(u[i], 255 - a)));
-            Color32::from_rgb(r, g, b)
-        }
-    }
-}
-
-/// Between the four pixels around (x, y).
-fn texel(img: &ColorImage, x: f32, y: f32) -> Color32 {
-    let [w, h] = img.resolution();
-    if w == 0 || h == 0 {
-        return Color32::TRANSPARENT;
-    }
-    let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
-    let (x0, y0) = (x as usize, y as usize);
-    let (fx, fy) = (((x - x0 as f32) * 256.0) as u64, ((y - y0 as f32) * 256.0) as u64);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let px = img.pixels();
-    let at = |x: usize, y: usize| px[y * w + x];
-    let four = [at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)];
-    if four[1] == four[0] && four[2] == four[0] && four[3] == four[0] {
-        return four[0];
-    }
-    // all four colors at once, 16 bits each
-    let lanes = |c: Color32| {
-        let c = u64::from(u32::from_le_bytes(c.to_array()));
-        let c = (c | c << 16) & 0x0000_ffff_0000_ffff;
-        (c | c << 8) & 0x00ff_00ff_00ff_00ff
-    };
-    let mix = |p: u64, q: u64, f: u64| ((p * (256 - f) + q * f) >> 8) & 0x00ff_00ff_00ff_00ff;
-    let [p, q, r, s] = four.map(lanes);
-    let c = mix(mix(p, q, fx), mix(r, s, fx), fy);
-    let c = (c | c >> 8) & 0x0000_ffff_0000_ffff;
-    let [r, g, b, a] = ((c | c >> 16) as u32).to_le_bytes();
-    Color32::from_rgba_premultiplied(r, g, b, a)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::epaint::{Mesh, Primitive};
+    use egui::Rect;
 
     fn scene(color: Color32) -> Scene {
         let full = Rect::from_min_size(Pos2::new(-5000.0, 0.0), egui::vec2(1280.0, 720.0));

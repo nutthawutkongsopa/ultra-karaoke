@@ -16,6 +16,8 @@ mod cut;
 #[path = "../../src/emk.rs"]
 #[allow(dead_code)]
 mod emk;
+#[path = "../../src/forest.rs"]
+mod forest;
 #[path = "../../src/i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
@@ -25,6 +27,8 @@ mod lyrics;
 mod library;
 mod lrclib;
 mod models;
+#[allow(dead_code)]
+mod motion;
 #[path = "../../src/media.rs"]
 #[allow(dead_code)]
 mod media;
@@ -35,6 +39,11 @@ mod ncn;
 mod page;
 mod prepare;
 mod project;
+#[path = "../../src/raster.rs"]
+mod raster;
+#[path = "../../src/scenes.rs"]
+#[allow(dead_code)]
+mod scenes;
 mod separate;
 #[path = "../../src/spectrum.rs"]
 #[allow(dead_code)]

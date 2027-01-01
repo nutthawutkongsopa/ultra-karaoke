@@ -63,7 +63,7 @@ fn listens(file: &Path, work: &Path) -> Result<bool, String> {
 }
 
 /// The levels at every video frame of the song; several files sound together.
-fn levels_of(sound: &[PathBuf], fps: usize) -> Result<Vec<Levels>, String> {
+pub fn levels_of(sound: &[PathBuf], fps: usize) -> Result<Vec<Levels>, String> {
     let mut mix: Vec<f32> = Vec::new();
     for s in sound {
         let one = crate::audio::decode(s, spectrum::RATE, 2)?;

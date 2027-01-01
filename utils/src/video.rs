@@ -2,7 +2,8 @@
 //! own lyric renderer, so it looks like the stage; ffmpeg lays it over the background and encodes.
 
 use crate::backdrop::{self, Scene};
-use crate::page;
+use crate::motion::Motion;
+use crate::{page, scenes};
 use crate::lyrics::{self, Rendered, Renderer, Style};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -66,6 +67,8 @@ pub enum Background {
     /// The stage's own gradient.
     Gradient,
     Motion(Scene),
+    /// One of the player's (`scenes::ALL`).
+    Player(&'static str),
     Image(PathBuf),
     /// Animated pages, played in a random order over and over.
     Html(Vec<PathBuf>),
@@ -81,10 +84,20 @@ impl Background {
 
 /// Radio buttons for the background; `None` = `Background::usual`.
 pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: bool) {
-    ui.horizontal_wrapped(|ui| {
-        if has_video && ui.radio(choice.is_none(), "วิดีโอของเพลง").clicked() {
-            *choice = None;
+    if has_video && ui.radio(choice.is_none(), "วิดีโอของเพลง").clicked() {
+        *choice = None;
+    }
+    ui.weak("ขยับตามเสียงเพลง");
+    let players = |ui: &mut egui::Ui, choice: &mut Option<Background>, hears: bool| {
+        for (path, name) in scenes::ALL.into_iter().filter(|s| scenes::hears(s.0) == hears) {
+            if ui.radio(*choice == Some(Background::Player(path)), name).clicked() {
+                *choice = Some(Background::Player(path));
+            }
         }
+    };
+    ui.horizontal_wrapped(|ui| players(ui, choice, true));
+    ui.weak("เคลื่อนไหวช้าๆ");
+    ui.horizontal_wrapped(|ui| {
         for (scene, name) in backdrop::SCENES {
             let motion = Background::Motion(scene);
             let on = choice.as_ref().map_or(!has_video && Background::usual(None) == motion, |c| *c == motion);
@@ -92,7 +105,11 @@ pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: boo
                 *choice = Some(motion);
             }
         }
-        if ui.radio(*choice == Some(Background::Gradient), "แบบตัวเล่น").clicked() {
+        players(ui, choice, false);
+    });
+    ui.weak("อื่นๆ");
+    ui.horizontal_wrapped(|ui| {
+        if ui.radio(*choice == Some(Background::Gradient), "สีไล่ระดับ").clicked() {
             *choice = Some(Background::Gradient);
         }
         if ui.radio(matches!(choice, Some(Background::Image(_))), "รูปภาพ…").clicked()
@@ -100,7 +117,7 @@ pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: boo
         {
             *choice = Some(Background::Image(p));
         }
-        if ui.radio(matches!(choice, Some(Background::Html(_))), "HTML…").on_hover_text("หน้าเว็บแอนิเมชัน รวมถึงวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง เลือกได้หลายไฟล์ (Ctrl/Shift+คลิก) จะสุ่มสลับวนจนจบเพลง").clicked()
+        if ui.radio(matches!(choice, Some(Background::Html(_))), "HTML…").on_hover_text("หน้าเว็บแอนิเมชัน รวมถึงวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง เลือกได้หลายไฟล์ (Ctrl/Shift+คลิก) จะสุ่มสลับวนจนจบเพลง ต้องมี Chrome หรือ Edge ในเครื่อง").clicked()
             && let Some(files) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_files()
             && !files.is_empty()
         {
@@ -298,6 +315,15 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
 
     let mut c = Command::new("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    // the player's scenes are drawn here, under the words; ffmpeg gets one picture
+    let mut moving = match background {
+        Background::Player(path) => {
+            progress("กำลังอ่านเสียงเพลง", 0.0);
+            let levels = if scenes::hears(path) { page::levels_of(sound, FPS as usize)? } else { Vec::new() };
+            Some((Motion::new(path), levels))
+        }
+        _ => None,
+    };
     let fit = match background {
         Background::Gradient => {
             let path = work.join("background.png");
@@ -311,6 +337,7 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             c.args(["-stream_loop", "-1", "-i"]).arg(path);
             "fps=30,scale=1920:1080:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,"
         }
+        Background::Player(_) => "",
         Background::Image(p) => {
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(absolute(p)?);
             // cover the screen, dimmed like the stage so the words stay readable; not with `drawbox`, which
@@ -334,15 +361,20 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
     }
     // say which colors these are, or YouTube has to guess; a video song keeps its own
     let tags = if matches!(background, Background::Video(_)) { "" } else { ",setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709" };
-    let mut graph = format!("[0:v]{fit}setsar=1[bg];[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[words];[bg][words]overlay=eof_action=repeat{tags}[v]");
-    let audio = if sound.len() > 1 {
-        let inputs: String = (0..sound.len()).map(|i| format!("[{}:a:0]", i + 2)).collect();
-        graph.push_str(&format!(";{inputs}amix=inputs={}:normalize=0[a]", sound.len()));
-        "[a]"
+    let mut graph = if moving.is_some() {
+        format!("[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1{tags}[v]")
     } else {
-        "2:a:0"
+        format!("[0:v]{fit}setsar=1[bg];[1:v]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[words];[bg][words]overlay=eof_action=repeat{tags}[v]")
     };
-    c.args(["-filter_complex", &graph, "-map", "[v]", "-map", audio]);
+    let first = if moving.is_some() { 1 } else { 2 }; // input with sound
+    let audio = if sound.len() > 1 {
+        let inputs: String = (0..sound.len()).map(|i| format!("[{}:a:0]", i + first)).collect();
+        graph.push_str(&format!(";{inputs}amix=inputs={}:normalize=0[a]", sound.len()));
+        "[a]".to_string()
+    } else {
+        format!("{first}:a:0")
+    };
+    c.args(["-filter_complex", &graph, "-map", "[v]", "-map", &audio]);
     // aq-mode 3 spends more on the dark parts, where steps in a gradient show first
     c.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-aq-mode", "3", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]);
     // the picture sources never end by themselves
@@ -370,7 +402,11 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             paint(&items, &mut picture);
             drawn = state;
         }
-        if stdin.write_all(&picture).is_err() {
+        let sent = match &mut moving {
+            Some((motion, levels)) => stdin.write_all(motion.frame(levels.get(n).unwrap_or(&[0.0; 128]), &picture)),
+            None => stdin.write_all(&picture),
+        };
+        if sent.is_err() {
             break; // ffmpeg stopped: its message says why
         }
     }
@@ -424,6 +460,7 @@ mod tests {
             assert!(out.metadata().unwrap().len() > 1000 && !out.with_extension("part.mp4").exists());
         };
         make(Background::Gradient, &out);
+        make(Background::Player(":visualizer"), &work.join("over-scene.mp4"));
         make(Background::Video(out.clone()), &work.join("over-video.mp4"));
         let picture = work.join("picture.png");
         image::RgbImage::from_pixel(64, 64, image::Rgb([200, 40, 40])).save(&picture).unwrap();
@@ -450,6 +487,7 @@ mod tests {
         let clip = Clip { title: "เพลงตัวอย่าง".into(), artist: "มะลิ".into(), beat: 0.5, cues };
         let html = std::env::var("UK_HTML").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
         let mut all: Vec<_> = backdrop::SCENES.map(|(scene, _)| (format!("{scene:?}"), Background::Motion(scene))).into();
+        all.extend(scenes::ALL.map(|(path, _)| (path[1..].into(), Background::Player(path))));
         if !html.is_empty() {
             all = vec![("Html".into(), Background::Html(html))];
         }

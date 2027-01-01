@@ -842,11 +842,7 @@ impl App {
 
     /// The mixer profile a song plays with: the one it is tied to, else the one for its genre ("" = the default one).
     fn profile_for(&self, path: &str) -> String {
-        let tied = library::song_profile(&self.db, path);
-        if !tied.is_empty() || self.prefs.genre_profiles.is_empty() {
-            return tied;
-        }
-        self.prefs.genre_profiles.get(&crate::genre::of_song(&self.db, path)).cloned().unwrap_or_default()
+        self.prefs.profile_for(&self.db, path)
     }
 
     /// Switch to the song's own mixer profile, else the default one; synth_keep and a medley leave the current one.

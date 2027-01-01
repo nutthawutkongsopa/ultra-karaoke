@@ -19,6 +19,8 @@ mod dbf;
 mod emk;
 #[path = "../../src/engine.rs"]
 mod engine;
+#[path = "../../src/forest.rs"]
+mod forest;
 #[path = "../../src/fx.rs"]
 mod fx;
 #[path = "../../src/genre.rs"]
@@ -37,14 +39,20 @@ mod lyrics;
 mod media;
 #[path = "../../src/ncn.rs"]
 mod ncn;
+#[path = "../../utils/src/motion.rs"]
+mod motion;
 #[path = "../../utils/src/page.rs"]
 mod page;
 #[path = "../../src/player.rs"]
 mod player;
 #[path = "../../src/prefs.rs"]
 mod prefs;
+#[path = "../../src/raster.rs"]
+mod raster;
 #[path = "../../src/rhythm.rs"]
 mod rhythm;
+#[path = "../../src/scenes.rs"]
+mod scenes;
 #[path = "../../src/spectrum.rs"]
 #[allow(dead_code)]
 mod spectrum;

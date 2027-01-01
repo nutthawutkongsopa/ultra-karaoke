@@ -28,6 +28,7 @@ mod ncn;
 mod package;
 mod player;
 mod prefs;
+mod raster;
 mod remote;
 mod rhythm;
 mod scenes;

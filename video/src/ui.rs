@@ -3,8 +3,10 @@
 use crate::library::{self, Mode, Song};
 use crate::prefs::Prefs;
 use crate::video::{self, Background, Clip, Cue, Look, Progress, Stage};
-use crate::{audio, backdrop, emk, media, ncn, page, player, theme};
+use crate::engine::EngineCfg;
+use crate::{audio, backdrop, emk, media, motion, ncn, page, player, theme, vst};
 use rusqlite::Connection;
+use rustysynth::SoundFont;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +44,10 @@ struct App {
     families: Vec<String>,
     /// Keep the sung part: the `Vocal` track, or the MIDI guide melody.
     vocals: bool,
+    /// The player's settings, for its mixer profiles.
+    prefs: Prefs,
+    /// Mixer profile of MIDI songs; `None` = the one the player uses for the song.
+    profile: Option<String>,
     /// `None` = the usual one for the song.
     back: Option<Background>,
     /// The preview picture and what it was drawn from.
@@ -49,7 +55,7 @@ struct App {
     /// The preview's background, and what and which second it shows.
     background: Option<(Background, f64, egui::TextureHandle)>,
     /// First HTML page chosen, being drawn by the browser for the preview.
-    still: Option<(PathBuf, Receiver<Result<Vec<u8>, String>>)>,
+    still: Option<(Background, Receiver<Result<egui::ColorImage, String>>)>,
     job: Option<Job>,
     status: (String, bool),
     /// The last exported file, to open its folder.
@@ -62,6 +68,7 @@ struct Order {
     vocals: bool,
     back: Option<Background>,
     soundfont: String,
+    engine: EngineCfg,
     look: Look,
     files: Option<(PathBuf, PathBuf)>,
     out: PathBuf,
@@ -122,39 +129,46 @@ fn picked_file(path: &Path, lyr: &Path) -> Result<Song, String> {
     Ok(Song { kind: kind.into(), code, title, artist: lyr.artist, key: lyr.key, path: path.display().to_string(), ..Default::default() })
 }
 
-/// The song's MIDI as a sound file, with the guide melody left out unless wanted.
-fn render_midi(mut midi: Vec<u8>, mute: Option<u8>, soundfont: &str, progress: Progress) -> Result<(PathBuf, f64), String> {
-    use rustysynth::{MidiFile, MidiFileSequencer, SoundFont, Synthesizer, SynthesizerSettings};
+/// The SoundFonts as `cfg` counts them; those its active profile does not play are not read.
+fn soundfonts(main: &str, cfg: &EngineCfg) -> Result<Vec<Arc<SoundFont>>, String> {
+    let read = |path: &str| -> Result<Arc<SoundFont>, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        Ok(Arc::new(SoundFont::new(&mut std::io::BufReader::new(file)).map_err(|e| format!("SoundFont {path}: {e}"))?))
+    };
+    let used = cfg.used_soundfonts(cfg.extra_soundfonts.len() + 1);
+    let mut all = vec![read(main)?];
+    for (i, path) in cfg.extra_soundfonts.iter().enumerate() {
+        all.push(if used.contains(&(i + 1)) { read(path)? } else { all[0].clone() });
+    }
+    Ok(all)
+}
+
+/// The song's MIDI as a sound file, played as the player does with the active profile of `cfg`; channel `mute` is silent.
+fn render_midi(midi: &[u8], mute: Option<u8>, soundfont: &str, mut cfg: EngineCfg, progress: Progress) -> Result<(PathBuf, f64), String> {
     if soundfont.is_empty() {
         return Err("ยังไม่ได้ตั้ง SoundFont ในตัวเล่น (F12 › ซาวด์ฟ้อนท์)".into());
     }
-    progress("กำลังสร้างเสียงจาก MIDI", 0.0);
-    if let Some(channel) = mute {
-        let mut smf = midly::Smf::parse(&midi).map_err(|e| format!("MIDI: {e}"))?;
-        for event in smf.tracks.iter_mut().flatten() {
-            if let midly::TrackEventKind::Midi { channel: c, message: midly::MidiMessage::NoteOn { vel, .. } } = &mut event.kind
-                && c.as_int() == channel
-            {
-                *vel = 0.into();
-            }
-        }
-        let mut out = Vec::new();
-        smf.write_std(&mut out).map_err(|e| e.to_string())?;
-        midi = out;
+    const RATE: u32 = 44100;
+    let label = "กำลังสร้างเสียงจาก MIDI";
+    progress(label, 0.0);
+    cfg.midi_out.fill(None); // their sound would not come back here
+    if let Some(e) = vst::sync(&cfg, Some(RATE as f32)) {
+        return Err(e);
     }
-    let mut font = std::io::BufReader::new(std::fs::File::open(soundfont).map_err(|e| format!("{soundfont}: {e}"))?);
-    let font = Arc::new(SoundFont::new(&mut font).map_err(|e| format!("SoundFont: {e}"))?);
-    let file = Arc::new(MidiFile::new(&mut midi.as_slice()).map_err(|e| format!("MIDI: {e}"))?);
-    let mut seq = MidiFileSequencer::new(Synthesizer::new(&font, &SynthesizerSettings::new(44100)).map_err(|e| e.to_string())?);
-    seq.play(&file, false);
-    let secs = file.get_length() + 2.0;
-    let n = (secs * 44100.0) as usize;
-    let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
-    seq.render(&mut l, &mut r);
-    let both: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
+    let midi = player::parse_midi(midi)?;
+    let secs = midi.duration + 2.0;
+    let mut player = player::Player::new(soundfonts(soundfont, &cfg)?, RATE, cfg)?;
+    player.load(midi);
+    player.set_mute(mute);
+    let mut sound = vec![0f32; (secs * RATE as f64) as usize * 2];
+    let parts = sound.len().div_ceil(RATE as usize * 2);
+    for (i, second) in sound.chunks_mut(RATE as usize * 2).enumerate() {
+        progress(label, i as f32 / parts as f32);
+        player.fill(second, 2);
+    }
     std::fs::create_dir_all(work_dir()).map_err(|e| e.to_string())?;
     let path = work_dir().join("midi.wav");
-    audio::encode(&both, &path)?;
+    audio::encode(&sound, &path)?;
     Ok((path, secs))
 }
 
@@ -195,12 +209,12 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
 }
 
 fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
-    let Order { song, vocals, back, soundfont, look, files, out } = order;
+    let Order { song, vocals, back, soundfont, engine, look, files, out } = order;
     let path = PathBuf::from(&song.path);
     let Loaded { clip, midi } = load(&song, files.as_ref())?;
     let (sound, secs) = match midi {
         Some((bytes, vocal_ch)) => {
-            let (wav, secs) = render_midi(bytes, (!vocals).then_some(vocal_ch), &soundfont, progress)?;
+            let (wav, secs) = render_midi(&bytes, (!vocals).then_some(vocal_ch), &soundfont, engine, progress)?;
             (vec![wav], secs)
         }
         None => {
@@ -221,6 +235,18 @@ fn covering(picture: image::DynamicImage, light: u32) -> egui::ColorImage {
         *v = (*v as u32 * light / 100) as u8;
     }
     egui::ColorImage::from_rgb([960, 540], &picture)
+}
+
+/// One picture of a background that takes a moment to draw.
+fn still(back: &Background) -> Result<egui::ColorImage, String> {
+    match back {
+        Background::Html(files) => {
+            let picture = page::still(&files[0], &work_dir())?;
+            Ok(covering(image::load_from_memory(&picture).map_err(|e| e.to_string())?, 100))
+        }
+        Background::Player(path) => Ok(motion::still(path)),
+        _ => Err(String::new()),
+    }
 }
 
 fn save_look(db: &Connection, look: &Look) {
@@ -263,10 +289,27 @@ impl App {
         crate::lyrics::ui_font(&cc.egui_ctx);
         let families = stage.families();
         let songs = library::search(&db, "", Mode::All, LIMIT);
-        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
+        let prefs = Prefs::load(&db);
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
+    }
+
+    /// Index of the mixer profile the picked song is exported with.
+    fn profile_of(&self, song: &Song) -> usize {
+        let find = |name: &str| self.prefs.engine.profiles.iter().position(|p| p.name == name);
+        self.profile.as_deref().and_then(find).unwrap_or_else(|| self.usual_profile(song))
+    }
+
+    /// The one the player would use.
+    fn usual_profile(&self, song: &Song) -> usize {
+        if self.prefs.synth_keep {
+            return self.prefs.engine.profile;
+        }
+        let name = self.prefs.profile_for(&self.db, &song.path);
+        self.prefs.engine.profiles.iter().position(|p| p.name == name).unwrap_or(0)
     }
 
     fn pick(&mut self, song: Song, files: Option<(PathBuf, PathBuf)>) {
+        self.prefs = Prefs::load(&self.db); // the player may have changed them meanwhile
         match load(&song, files.as_ref()) {
             Ok(l) => {
                 // a moment into the first line shows both colors
@@ -356,15 +399,15 @@ impl App {
             let picture = match &back {
                 Background::Motion(scene) => Some(egui::ColorImage::from_rgb([backdrop::W, backdrop::H], &backdrop::rgb8(*scene, moment))),
                 Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57)),
-                Background::Html(files) => {
+                Background::Html(_) | Background::Player(_) => {
                     let (tx, rx) = channel();
-                    let (file, ctx) = (files[0].clone(), ui.ctx().clone());
-                    self.still = Some((file.clone(), rx));
+                    let (wanted, ctx) = (back.clone(), ui.ctx().clone());
+                    self.still = Some((back.clone(), rx));
                     std::thread::spawn(move || {
-                        let _ = tx.send(page::still(&file, &work_dir()));
+                        let _ = tx.send(still(&wanted));
                         ctx.request_repaint();
                     });
-                    None // until the browser is done
+                    None // until it is drawn
                 }
                 _ => None,
             };
@@ -378,15 +421,15 @@ impl App {
             Some(Background::Html(files)) => files.as_slice(),
             _ => &[],
         };
-        if let Some((file, rx)) = &self.still
+        if let Some((wanted, rx)) = &self.still
             && let Ok(picture) = rx.try_recv()
         {
-            let current = pages.first() == Some(file);
+            let current = self.background.as_ref().is_some_and(|b| b.0 == *wanted);
             self.still = None;
-            match picture.and_then(|p| image::load_from_memory(&p).map_err(|e| e.to_string())) {
+            match picture {
                 Ok(p) if current => {
                     if let Some((.., texture)) = &mut self.background {
-                        texture.set(covering(p, 100), egui::TextureOptions::LINEAR);
+                        texture.set(p, egui::TextureOptions::LINEAR);
                     }
                 }
                 Err(e) if current => self.status = (e, true),
@@ -412,7 +455,9 @@ impl App {
         }
 
         if self.still.is_some() {
-            ui.weak("กำลังวาดตัวอย่างพื้นหลัง HTML…");
+            ui.weak("กำลังวาดตัวอย่างพื้นหลัง…");
+        } else if matches!(self.back, Some(Background::Player(_))) {
+            ui.weak("ตัวอย่างแสดงภาพนิ่ง วิดีโอจริงจะเคลื่อนไหว");
         } else if !pages.is_empty() {
             ui.weak("ตัวอย่างแสดงภาพนิ่งของไฟล์แรก วิดีโอจริงจะเคลื่อนไหวและสุ่มสลับทุกไฟล์");
         }
@@ -502,7 +547,10 @@ impl App {
             let dirs = library::get_setting(&self.db, "song_dirs");
             soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
         }
-        let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, look: self.look.clone(), files: self.files.clone(), out };
+        self.prefs = Prefs::load(&self.db);
+        let mut engine = self.prefs.engine.clone();
+        engine.set_profile(self.profile_of(&song));
+        let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, engine, look: self.look.clone(), files: self.files.clone(), out };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         self.job = Some(Job { label: "กำลังเริ่ม".into(), done: 0.0, cancel: cancel.clone(), rx });
@@ -545,6 +593,21 @@ impl App {
         }
     }
 
+    fn profile_box(&mut self, ui: &mut egui::Ui, song: &Song) {
+        let profiles = &self.prefs.engine.profiles;
+        let usual = format!("ตามตัวเล่น ({})", profiles[self.usual_profile(song)].name);
+        let known = self.profile.clone().filter(|name| profiles.iter().any(|p| p.name == *name));
+        ui.horizontal(|ui| {
+            ui.label("โปรไฟล์มิกเซอร์");
+            egui::ComboBox::from_id_salt("profile").width(ui.available_width() - 8.0).selected_text(known.as_ref().unwrap_or(&usual).as_str()).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.profile, None, &usual).on_hover_text("โปรไฟล์ที่ผูกกับเพลง หรือของแนวเพลงนี้");
+                for p in &self.prefs.engine.profiles {
+                    ui.selectable_value(&mut self.profile, Some(p.name.clone()), &p.name);
+                }
+            });
+        });
+    }
+
     fn options(&mut self, ui: &mut egui::Ui) {
         let Some(song) = self.picked.clone() else {
             ui.weak("ยังไม่ได้เลือกเพลง");
@@ -554,6 +617,7 @@ impl App {
         if !library::is_media(&song) {
             ui.radio_value(&mut self.vocals, false, "คาราโอเกะ (ปิดทำนองนำ)");
             ui.radio_value(&mut self.vocals, true, "มีทำนองนำ");
+            self.profile_box(ui, &song);
         } else if library::vocal_track(&song.path).is_some() {
             ui.radio_value(&mut self.vocals, false, "คาราโอเกะ (ดนตรีอย่างเดียว)");
             ui.radio_value(&mut self.vocals, true, "มีเสียงร้อง");

@@ -21,6 +21,12 @@ pub fn name(bg_path: &str) -> Option<&'static str> {
     ALL.iter().find(|s| s.0 == bg_path).map(|s| s.1)
 }
 
+/// Whether it moves with the music; the others go their own way.
+#[allow(dead_code)] // only the video export asks
+pub fn hears(bg_path: &str) -> bool {
+    matches!(bg_path, ":moonlit-forest" | ":visualizer")
+}
+
 const H: f32 = 720.0;
 /// Bars of one channel.
 const N: usize = 64;

@@ -184,6 +184,15 @@ fn unhex(s: &str) -> Option<[u8; 3]> {
 }
 
 impl Prefs {
+    /// The mixer profile a song plays with: the one it is tied to, else the one for its genre ("" = the default one).
+    pub fn profile_for(&self, db: &Connection, path: &str) -> String {
+        let tied = crate::library::song_profile(db, path);
+        if !tied.is_empty() || self.genre_profiles.is_empty() {
+            return tied;
+        }
+        self.genre_profiles.get(&crate::genre::of_song(db, path)).cloned().unwrap_or_default()
+    }
+
     pub fn load(db: &Connection) -> Self {
         let d = Prefs::default();
         let g = |k: &str| get_setting(db, k);
