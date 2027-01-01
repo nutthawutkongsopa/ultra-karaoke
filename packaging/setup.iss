@@ -8,7 +8,7 @@
   #error pass /DFiles
 #endif
 #define Name "Ultra Karaoke"
-#define Url "https://github.com/nutthawutkongsopa/ultra-karaoke"
+#define Url "https://github.com/ultrakaraoke/ultra-karaoke"
 
 [Setup]
 ; never change AppId: updates and the uninstaller find the installed copy by it

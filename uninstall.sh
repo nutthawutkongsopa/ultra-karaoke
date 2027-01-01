@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Ultra Karaoke uninstaller (Linux):
-#   curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/uninstall.sh | bash
 # Undoes install.sh: closes Ultra Karaoke, removes the program, the app-menu entry and the icon.
 # Settings (song list, mixer profiles) are kept unless you pass --purge; your songs, SoundFonts
 # and playlists are never removed. --dry-run only lists the steps:
-#   curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash -s -- --purge
+#   curl -fsSL https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/uninstall.sh | bash -s -- --purge
 set -euo pipefail
 
 BIN="$HOME/.local/bin/ultra-karaoke"

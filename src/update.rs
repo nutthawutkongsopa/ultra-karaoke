@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const REPO: &str = if cfg!(target_os = "android") { "nutthawutkongsopa/ultra-karaoke-mobile" } else { "nutthawutkongsopa/ultra-karaoke" };
+pub const REPO: &str = if cfg!(target_os = "android") { "ultrakaraoke/ultra-karaoke-mobile" } else { "ultrakaraoke/ultra-karaoke" };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn releases_page() -> String {

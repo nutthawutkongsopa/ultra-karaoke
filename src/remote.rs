@@ -1,4 +1,4 @@
-//! Remote control over the local network, for the Android app (github.com/nutthawutkongsopa/ultra-karaoke-remote): one JSON object per line over TCP.
+//! Remote control over the local network, for the Android app (github.com/ultrakaraoke/ultra-karaoke-remote): one JSON object per line over TCP.
 //! The first line must carry the PIN. A UDP broadcast of `ASK` finds the player. This file only carries
 //! messages; `app/remote.rs` acts on them.
 // shortcut: the PIN and commands travel unencrypted; fine on a home network, use TLS before opening this to others.

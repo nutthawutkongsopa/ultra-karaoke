@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Ultra Karaoke installer (Linux x86_64):
-#   curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/install.sh | bash
 # Installs the latest release (player, Utils and Video) for the current user (no sudo) into ~/.local
 # and starts the player. Utils and Video need glibc 2.38+ and are left out on older systems.
 set -euo pipefail
 
-REPO="nutthawutkongsopa/ultra-karaoke"
+REPO="ultrakaraoke/ultra-karaoke"
 BIN_DIR="$HOME/.local/bin"
 BIN="$BIN_DIR/ultra-karaoke"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"

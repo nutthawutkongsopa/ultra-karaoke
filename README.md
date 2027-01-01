@@ -7,22 +7,22 @@
 **Linux** (x86_64, ติดตั้งให้ผู้ใช้คนเดียว ไม่ต้องใช้ sudo):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/install.sh | bash
 ```
 
 script จะโหลด release ล่าสุด สร้างเมนูแอป แล้วเปิดโปรแกรมให้
 
-**Windows** (x64, Windows 7 SP1 ขึ้นไป): โหลด [ultra-karaoke-setup-x86_64.exe](https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe) แล้วเปิด ตัวติดตั้งจะถามว่าจะติดตั้งให้ทุกคนในเครื่อง (ต้องใช้สิทธิ์ admin) หรือเฉพาะคุณ ตัวติดตั้งยังไม่ได้เซ็นชื่อดิจิทัล ถ้า Windows ขึ้นคำเตือน ให้กด More info › Run anyway
+**Windows** (x64, Windows 7 SP1 ขึ้นไป): โหลด [ultra-karaoke-setup-x86_64.exe](https://github.com/ultrakaraoke/ultra-karaoke/releases/latest/download/ultra-karaoke-setup-x86_64.exe) แล้วเปิด ตัวติดตั้งจะถามว่าจะติดตั้งให้ทุกคนในเครื่อง (ต้องใช้สิทธิ์ admin) หรือเฉพาะคุณ ตัวติดตั้งยังไม่ได้เซ็นชื่อดิจิทัล ถ้า Windows ขึ้นคำเตือน ให้กด More info › Run anyway
 
 Windows 7 ต้องมีไดรเวอร์การ์ดจอ (OpenGL 2.0 ขึ้นไป) และถ้าจะเล่นจาก YouTube ต้องลงอัปเดต KB3063858 ของ Microsoft ก่อน (เครื่องที่เคยอัปเดตครบแล้วมีอยู่แล้ว)
 
 หรือติดตั้งเฉพาะคุณผ่าน PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/install.ps1 | iex
+irm https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/install.ps1 | iex
 ```
 
-ถ้าไม่อยากติดตั้ง โหลด [ไฟล์ zip](https://github.com/nutthawutkongsopa/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip) ไปแตกแล้วเปิดใช้ได้เลย (เฉพาะ Windows 10 ขึ้นไป ส่วน Windows 7 และ 8 ให้ใช้ตัวติดตั้ง)
+ถ้าไม่อยากติดตั้ง โหลด [ไฟล์ zip](https://github.com/ultrakaraoke/ultra-karaoke/releases/latest/download/ultra-karaoke-windows-x86_64.zip) ไปแตกแล้วเปิดใช้ได้เลย (เฉพาะ Windows 10 ขึ้นไป ส่วน Windows 7 และ 8 ให้ใช้ตัวติดตั้ง)
 
 ถ้าเคยติดตั้งด้วย PowerShell script รุ่นเก่า (ถึง 0.14.0) เลือกติดตั้งเฉพาะคุณเพื่อลงทับของเดิมได้เลย แต่ถ้าจะเปลี่ยนเป็นติดตั้งให้ทุกคน ให้ถอนของเดิมก่อน ไม่อย่างนั้นจะมีโปรแกรม 2 ชุด
 
@@ -34,7 +34,7 @@ irm https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/ins
 
 โมเดล AI ของ Utils ไม่ได้อยู่ใน release โปรแกรมจะถามก่อนแล้วโหลดตอนใช้ครั้งแรก
 
-ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/nutthawutkongsopa/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือตอบ "ใช่" เมื่อตัวถอนการติดตั้งถาม (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
+ถอนการติดตั้ง: Linux `curl -fsSL https://raw.githubusercontent.com/ultrakaraoke/ultra-karaoke/master/uninstall.sh | bash` ส่วน Windows ใช้ปุ่ม Uninstall ใน Settings › Apps ได้เลย การตั้งค่าจะเก็บไว้ ถ้าจะลบด้วยให้ใส่ `--purge` (Linux) หรือตอบ "ใช่" เมื่อตัวถอนการติดตั้งถาม (Windows) ส่วนเพลง SoundFont และรายการเล่นของคุณจะไม่ถูกลบ
 
 ## รองรับ
 
@@ -177,7 +177,7 @@ MP3/วิดีโอจัดโฟลเดอร์แบบเดียว�
 
 ## รีโมตบนมือถือ Android
 
-แอป [Ultra Karaoke Remote](https://github.com/nutthawutkongsopa/ultra-karaoke-remote) (Android 8 ขึ้นไป) ใช้มือถือค้นหาเพลงในคลังและ YouTube (วางลิงก์คลิปได้), เพิ่มช่อง YouTube, จัดคิว (ลำดับ คีย์ โปรไฟล์มิกเซอร์ ช่วงเมดเลย์), คุมการเล่น (คีย์ เทมโป เสียงร้อง ระดับเสียง), ปรับซินธ์มิกเซอร์ โปรไฟล์ และเอฟเฟกต์, เมดเลย์ (ในหน้าคิว) และจังหวะ/ท่อนส่ง โหลด APK ได้ที่[หน้า release](https://github.com/nutthawutkongsopa/ultra-karaoke-remote/releases/latest)
+แอป [Ultra Karaoke Remote](https://github.com/ultrakaraoke/ultra-karaoke-remote) (Android 8 ขึ้นไป) ใช้มือถือค้นหาเพลงในคลังและ YouTube (วางลิงก์คลิปได้), เพิ่มช่อง YouTube, จัดคิว (ลำดับ คีย์ โปรไฟล์มิกเซอร์ ช่วงเมดเลย์), คุมการเล่น (คีย์ เทมโป เสียงร้อง ระดับเสียง), ปรับซินธ์มิกเซอร์ โปรไฟล์ และเอฟเฟกต์, เมดเลย์ (ในหน้าคิว) และจังหวะ/ท่อนส่ง โหลด APK ได้ที่[หน้า release](https://github.com/ultrakaraoke/ultra-karaoke-remote/releases/latest)
 
 1. ที่เครื่องคาราโอเกะ: F12 › รีโมต ติ๊กเปิดใช้ แล้วกดบันทึก (ปิดไว้เป็นค่าเริ่มต้น) ถ้า Windows ถามเรื่อง firewall ให้อนุญาตสำหรับเครือข่ายส่วนตัว
 2. ที่มือถือซึ่งอยู่ Wi-Fi เดียวกัน: เลือกเครื่องที่แอปหาเจอ แล้วใส่ PIN 6 หลัก ถ้าไม่เจอให้ใส่ที่อยู่ที่หน้ารีโมตแสดงไว้
