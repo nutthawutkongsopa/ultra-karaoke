@@ -39,8 +39,21 @@
   "image": "https://ultrakaraoke.app/img/icon.png",
   "screenshot": "https://ultrakaraoke.app/img/stage.webp",
   "license": "https://github.com/ultrakaraoke/ultra-karaoke/blob/master/LICENSE",
+  "sameAs": ["https://www.youtube.com/@Ultra.Karaoke", "https://github.com/ultrakaraoke"],
   "author": { "@type": "Person", "name": "Nutthawut Kongsopa", "url": "https://github.com/nutthawutkongsopa" },
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "THB" }
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoObject",
+  "name": "Ultra Karaoke โปรแกรมคาราโอเกะฟรี สำหรับ Windows, Linux และ Android",
+  "description": "วิดีโอแนะนำ Ultra Karaoke ความยาว 10 วินาที ค้นหาเพลง ปรับคีย์ มิกซ์เสียง และเปลี่ยนจังหวะ",
+  "thumbnailUrl": "https://ultrakaraoke.app/img/intro.webp",
+  "uploadDate": "2027-01-01T00:00:00+07:00",
+  "duration": "PT10S",
+  "embedUrl": "https://www.youtube-nocookie.com/embed/EDaTh4hUcwU"
 }
 </script>
 <style>
@@ -108,6 +121,15 @@ h1 span:first-child::after { clip-path: inset(-.2em -.1em -.2em -.1em); }
 .shot { border: 1px solid var(--line); border-radius: 12px; }
 figcaption { color: var(--muted); margin-top: .75rem; font-size: .95rem; }
 .files { background: var(--navy-2); }
+/* the clip: a picture with a link until it is pressed, so YouTube is not loaded before that */
+.intro { padding-bottom: 0; }
+.intro .wrap { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 2rem 3rem; align-items: center; }
+.intro p { margin-bottom: 1.5rem; }
+.clip { display: block; position: relative; aspect-ratio: 16 / 9; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: #000; }
+.clip img, .clip iframe { width: 100%; height: 100%; border: 0; display: block; }
+.clip i { position: absolute; left: 50%; top: 79%; width: clamp(3rem, 9vw, 5.5rem); aspect-ratio: 1; translate: -50% -50%; border-radius: 50%; background: var(--gold); box-shadow: 0 .5rem 2rem #000a; }
+.clip i::after { content: ""; position: absolute; inset: 29% 25% 29% 35%; background: var(--navy); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.clip:hover i { background: #ffdc7d; }
 table { border-collapse: collapse; width: 100%; margin-top: 1.5rem; }
 th, td { text-align: start; vertical-align: top; padding: .85rem 1rem .85rem 0; border-top: 1px solid var(--line); }
 th { font-weight: 700; white-space: nowrap; width: 11rem; }
@@ -141,6 +163,7 @@ details p { padding-bottom: 1.25rem; }
 .donate p + p { margin-top: .75rem; }
 footer { padding-block: 2.5rem; color: var(--muted); }
 footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
+@media (max-width: 56rem) { .intro .wrap { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 40rem) {
   .keys > div { grid-template-columns: 1fr; gap: .75rem; }
   th { width: auto; padding-inline-end: 1.25rem; }
@@ -176,6 +199,17 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
 </header>
 
 <main>
+<section class="intro" id="intro">
+  <div class="wrap">
+    <a class="clip" href="https://www.youtube.com/watch?v=EDaTh4hUcwU" aria-label="เล่นวิดีโอแนะนำ Ultra Karaoke"><img src="img/intro.webp" srcset="img/intro-720.webp 720w, img/intro.webp 1280w" sizes="(min-width: 75rem) 45rem, (min-width: 56rem) 62vw, calc(100vw - 2.5rem)" width="1280" height="720" loading="lazy" alt=""><i></i></a>
+    <div>
+      <h2>รู้จัก Ultra Karaoke ใน 10 วินาที</h2>
+      <p>ดูการค้นหาเพลง ปรับคีย์ มิกซ์เสียง และเปลี่ยน<span class="w">จังหวะ</span>เป็นสามช่าจากหน้าจอจริงของโปรแกรม</p>
+      <a class="btn second" href="https://www.youtube.com/@Ultra.Karaoke">ช่อง YouTube ของเรา</a>
+    </div>
+  </div>
+</section>
+
 <section>
   <figure class="wrap">
     <img class="shot" src="img/stage.webp" srcset="img/stage-720.webp 720w, img/stage.webp 1280w" sizes="(min-width: 75rem) 72rem, calc(100vw - 2.5rem)" width="1280" height="760" loading="lazy" alt="หน้าจอ Ultra Karaoke มีเนื้อเพลงสองบรรทัด คำที่ร้องไปแล้วเป็นสีน้ำเงิน">
@@ -325,8 +359,24 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; }
     <a href="guide/">คู่มือการใช้งาน</a>
     <a href="https://github.com/ultrakaraoke/ultra-karaoke/releases">รุ่นที่เผยแพร่ทั้งหมด</a>
     <a href="https://github.com/ultrakaraoke/ultra-karaoke/issues">แจ้งปัญหา</a>
+    <a href="https://www.youtube.com/@Ultra.Karaoke">YouTube</a>
     <span>โปรเจกต์นี้ไม่ได้เกี่ยวข้องกับ eXtreme Karaoke</span>
   </div>
 </footer>
+<script>
+document.querySelector('.clip').addEventListener('click', function (e) {
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  const box = document.createElement('div'), f = document.createElement('iframe');
+  box.className = 'clip';
+  f.src = 'https://www.youtube-nocookie.com/embed/EDaTh4hUcwU?autoplay=1&rel=0&playsinline=1';
+  f.title = 'วิดีโอแนะนำ Ultra Karaoke';
+  f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+  f.referrerPolicy = 'strict-origin-when-cross-origin';
+  box.append(f);
+  this.replaceWith(box);
+  f.focus();
+});
+</script>
 </body>
 </html>
