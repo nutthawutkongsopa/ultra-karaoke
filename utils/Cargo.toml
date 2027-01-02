@@ -15,6 +15,7 @@ encoding_rs = "0.8.44"
 fastrand = "2"
 flate2 = "1.1.11"
 half = "2.7.1"
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data", "lstm"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 libloading = "0.8.9"
 midly = "0.5.3"

@@ -2,12 +2,13 @@
 
 use crate::library::{self, Mode, Song};
 use crate::prefs::Prefs;
-use crate::video::{self, Background, Clip, Cue, Look, Progress, Stage};
+use crate::video::{self, Background, Clip, Cue, Cut, Look, Progress, Size, Stage};
 use crate::engine::EngineCfg;
 use crate::listen::{self, Listening};
 use crate::{audio, backdrop, emk, media, motion, ncn, page, player, theme, vst};
 use rusqlite::Connection;
 use rustysynth::SoundFont;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,12 @@ struct App {
     at: f64,
     /// Seconds the picked song lasts.
     total: f64,
+    /// The seconds to export; `None` = the whole song.
+    part: Option<Range<f64>>,
+    fade: bool,
+    credit: bool,
+    /// The moment the preview shows the card instead of.
+    card_at: Option<f64>,
     /// Some seconds of its sound, to hear the choices before exporting.
     listening: Option<Listening>,
     stage: Stage,
@@ -61,7 +68,7 @@ struct App {
     /// `None` = the usual one for the song.
     back: Option<Background>,
     /// The preview picture and what it was drawn from.
-    shot: Option<(f64, Look, egui::TextureHandle)>,
+    shot: Option<(f64, Look, f64, bool, egui::TextureHandle)>,
     /// The preview's background, and what and which second it shows.
     background: Option<(Background, f64, egui::TextureHandle)>,
     /// First HTML page chosen, being drawn by the browser for the preview.
@@ -80,6 +87,7 @@ struct Order {
     soundfont: String,
     engine: EngineCfg,
     look: Look,
+    cut: Cut,
     files: Option<(PathBuf, PathBuf)>,
     out: PathBuf,
 }
@@ -227,7 +235,7 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
 }
 
 fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
-    let Order { song, vocals, back, soundfont, engine, look, files, out } = order;
+    let Order { song, vocals, back, soundfont, engine, look, cut, files, out } = order;
     let path = PathBuf::from(&song.path);
     let Loaded { clip, midi, .. } = load(&song, files.as_ref())?;
     let (sound, secs) = match midi {
@@ -242,27 +250,28 @@ fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
         }
     };
     let background = back.unwrap_or_else(|| Background::usual((song.kind == "VIDEO").then_some(path)));
-    video::export(&mut Stage::new(look), &clip, &background, &sound, secs, &work_dir(), &out, progress)?;
+    video::export(&mut Stage::new(look), &clip, &background, &sound, secs, &cut, &work_dir(), &out, progress)?;
     Ok(out)
 }
 
 /// A picture as the preview shows it: covering the screen, with `light` percent of its light as in the video.
-fn covering(picture: image::DynamicImage, light: u32) -> egui::ColorImage {
-    let mut picture = picture.resize_to_fill(960, 540, image::imageops::FilterType::Triangle).to_rgb8();
+fn covering(picture: image::DynamicImage, light: u32, size: Size) -> egui::ColorImage {
+    let [w, h] = size.map(|v| v / 2);
+    let mut picture = picture.resize_to_fill(w as u32, h as u32, image::imageops::FilterType::Triangle).to_rgb8();
     for v in picture.iter_mut() {
         *v = (*v as u32 * light / 100) as u8;
     }
-    egui::ColorImage::from_rgb([960, 540], &picture)
+    egui::ColorImage::from_rgb([w, h], &picture)
 }
 
 /// One picture of a background that takes a moment to draw.
-fn still(back: &Background) -> Result<egui::ColorImage, String> {
+fn still(back: &Background, size: Size) -> Result<egui::ColorImage, String> {
     match back {
         Background::Html(files) => {
-            let picture = page::still(&files[0], &work_dir())?;
-            Ok(covering(image::load_from_memory(&picture).map_err(|e| e.to_string())?, 100))
+            let picture = page::still(&files[0], &work_dir(), size)?;
+            Ok(covering(image::load_from_memory(&picture).map_err(|e| e.to_string())?, 100, size))
         }
-        Background::Player(path) => Ok(motion::still(path)),
+        Background::Player(path) => Ok(motion::still(path, size)),
         _ => Err(String::new()),
     }
 }
@@ -303,6 +312,37 @@ fn minutes(secs: f64) -> String {
     format!("{}:{:02}", secs as u64 / 60, secs as u64 % 60)
 }
 
+/// "1:02.5"
+fn clock(secs: f64) -> String {
+    let tenths = (secs * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Seconds of "1:02.5" or "62.5".
+fn parse_clock(text: &str) -> Option<f64> {
+    text.trim().split(':').try_fold(0.0, |sum, part| Some(sum * 60.0 + part.parse::<f64>().ok()?))
+}
+
+fn time_box(secs: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::DragValue<'_> {
+    egui::DragValue::new(secs).range(range).speed(0.05).custom_formatter(|v, _| clock(v)).custom_parser(parse_clock)
+}
+
+/// Least seconds of a video.
+const SHORTEST: f64 = 1.0;
+
+/// A good place to begin (or `end`) a part near `at`: a moment off the line sung then, and not into the one beside it.
+fn cut_near(clip: &Clip, at: f64, end: bool) -> f64 {
+    let lines = || clip.cues.iter().filter(|c| c.start().is_finite());
+    let Some(line) = lines().find(|c| (c.start()..c.end()).contains(&at)) else { return at };
+    if end {
+        let next = lines().map(Cue::start).filter(|&s| s >= line.end()).fold(f64::INFINITY, f64::min);
+        (line.end() + 1.0).min(next)
+    } else {
+        let before = lines().map(Cue::end).filter(|&e| e <= line.start()).fold(0.0, f64::max);
+        (line.start() - 1.0).max(before)
+    }
+}
+
 /// `listen::SECS` of the song's sound from a moment on, as the export would have it.
 fn sample(song: &Song, files: Option<&(PathBuf, PathBuf)>, vocals: bool, soundfont: &str, engine: EngineCfg, from: f64, rate: u32) -> Result<Vec<f32>, String> {
     if library::is_media(song) {
@@ -332,14 +372,14 @@ fn sample(song: &Song, files: Option<&(PathBuf, PathBuf)>, vocals: bool, soundfo
 fn save_look(db: &Connection, look: &Look) {
     let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
     let st = &look.style;
-    let v = [st.family.clone(), hex(st.fill), hex(st.outline), hex(st.sung_fill), hex(st.sung_outline), look.scale.to_string(), look.lines.to_string(), look.align.to_string()];
+    let v = [st.family.clone(), hex(st.fill), hex(st.outline), hex(st.sung_fill), hex(st.sung_outline), look.scale.to_string(), look.lines.to_string(), look.align.to_string(), (look.tall as u8).to_string()];
     library::set_setting(db, "video_look2", &v.join("\n"));
 }
 
 /// The player's own lyric settings.
 fn player_look(db: &Connection) -> Look {
     let p = Prefs::load(db);
-    Look { style: p.style, scale: p.lyric_scale, lines: p.lyric_lines, align: p.lyric_align }
+    Look { style: p.style, scale: p.lyric_scale, lines: p.lyric_lines, align: p.lyric_align, tall: false }
 }
 
 /// What was last used here, else the player's settings.
@@ -347,7 +387,7 @@ fn load_look(db: &Connection) -> Look {
     let saved = library::get_setting(db, "video_look2");
     let v: Vec<&str> = saved.split('\n').collect();
     let mut look = player_look(db);
-    let [family, fill, outline, sung_fill, sung_outline, scale, lines, align] = v[..] else { return look };
+    let [family, fill, outline, sung_fill, sung_outline, scale, lines, align, ref tall @ ..] = v[..] else { return look };
     look.style.family = family.into();
     let st = &mut look.style;
     for (color, hex) in [&mut st.fill, &mut st.outline, &mut st.sung_fill, &mut st.sung_outline].into_iter().zip([fill, outline, sung_fill, sung_outline]) {
@@ -358,6 +398,7 @@ fn load_look(db: &Connection) -> Look {
     look.scale = scale.parse().unwrap_or(look.scale).clamp(0.5, 2.0);
     look.lines = lines.parse().unwrap_or(look.lines).clamp(1, 2);
     look.align = align.parse().unwrap_or(look.align).clamp(0, 3);
+    look.tall = tall.first() == Some(&"1"); // not there before 0.31
     look
 }
 
@@ -370,7 +411,8 @@ impl App {
         let families = stage.families();
         let songs = library::search(&db, "", Mode::All, LIMIT);
         let prefs = Prefs::load(&db);
-        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, total: 0.0, listening: None, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
+        let (fade, credit) = (library::get_setting(&db, "video_fade") != "0", library::get_setting(&db, "video_credit") == "1");
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, total: 0.0, part: None, fade, credit, card_at: None, listening: None, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
     }
 
     /// Index of the mixer profile the picked song is exported with.
@@ -405,7 +447,7 @@ impl App {
                 self.status = (e, true);
             }
         }
-        (self.picked, self.files, self.shot, self.done) = (Some(song), files, None, None);
+        (self.picked, self.files, self.part, self.shot, self.done) = (Some(song), files, None, None, None);
     }
 
     /// Song, lyrics and cursor chosen one by one, for files outside the library.
@@ -471,9 +513,14 @@ impl App {
         let note = if self.files.is_some() { "ไฟล์ที่เลือกเอง" } else { kind };
         ui.weak(format!("{}  ·  {note}", clip.artist));
 
+        let size = self.look.size();
+        let shape = size[0] as f32 / size[1] as f32;
         let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(width, width * 9.0 / 16.0), egui::Sense::hover());
-        let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+        // with room for the notes and buttons below, which take one more row in a narrow window
+        let below = if width < 540.0 { 150.0 } else { 110.0 };
+        let height = if self.look.tall { (ui.available_height() - below).max(100.0).min(width / shape) } else { width / shape };
+        let (area, _) = ui.allocate_exact_size(egui::Vec2::new(width, height), egui::Sense::hover());
+        let rect = egui::Rect::from_center_size(area.center(), egui::Vec2::new(height * shape, height));
         let own_video = kind == "VIDEO" && self.back.is_none();
         // the song's own video is not shown here
         let back = if own_video { Background::Gradient } else { self.back.clone().unwrap_or_else(|| Background::usual(None)) };
@@ -481,13 +528,13 @@ impl App {
         if self.background.as_ref().is_none_or(|b| b.0 != back || b.1 != moment) {
             let picture = match &back {
                 Background::Motion(scene) => Some(egui::ColorImage::from_rgb([backdrop::W, backdrop::H], &backdrop::rgb8(*scene, moment))),
-                Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57)),
+                Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57, size)),
                 Background::Html(_) | Background::Player(_) => {
                     let (tx, rx) = channel();
                     let (wanted, ctx) = (back.clone(), ui.ctx().clone());
                     self.still = Some((back.clone(), rx));
                     std::thread::spawn(move || {
-                        let _ = tx.send(still(&wanted));
+                        let _ = tx.send(still(&wanted, size));
                         ctx.request_repaint();
                     });
                     None // until it is drawn
@@ -495,8 +542,8 @@ impl App {
                 _ => None,
             };
             let picture = picture.unwrap_or_else(|| {
-                let rgb: Vec<u8> = (0..90).flat_map(|y| video::gradient(y, 90).repeat(2)).collect();
-                egui::ColorImage::from_rgb([2, 90], &rgb)
+                let rgb: Vec<u8> = (0..90).flat_map(|y| video::gradient(y, 90).repeat(160)).collect();
+                egui::ColorImage::from_rgb([160, 90], &rgb)
             });
             self.background = Some((back, moment, ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
         }
@@ -519,19 +566,23 @@ impl App {
                 _ => {}
             }
         }
-        if self.shot.as_ref().is_none_or(|s| s.0 != self.at || s.1 != self.look) {
+        // what comes after the part is not in the video
+        let until = self.part.as_ref().map_or(f64::INFINITY, |p| if self.at < p.end { p.end } else { f64::INFINITY });
+        let card = self.credit && self.card_at == Some(self.at);
+        if self.shot.as_ref().is_none_or(|s| s.0 != self.at || s.1 != self.look || s.2 != until || s.3 != card) {
             self.stage.set_look(self.look.clone());
-            let mut picture = vec![0u8; video::W * video::H * 4];
-            video::paint(&self.stage.scene(clip, self.at), &mut picture);
-            let picture = egui::ColorImage::from_rgba_unmultiplied([video::W, video::H], &picture);
-            self.shot = Some((self.at, self.look.clone(), ui.ctx().load_texture("frame", picture, egui::TextureOptions::LINEAR)));
+            self.stage.until = until;
+            self.stage.credit = if card { self.at - 1.0 } else { f64::INFINITY };
+            let mut picture = vec![0u8; size[0] * size[1] * 4];
+            video::paint(&self.stage.scene(clip, self.at), size, &mut picture);
+            let picture = egui::ColorImage::from_rgba_unmultiplied(size, &picture);
+            self.shot = Some((self.at, self.look.clone(), until, card, ui.ctx().load_texture("frame", picture, egui::TextureOptions::LINEAR)));
         }
         let painter = ui.painter_at(rect);
-        if let Some((.., texture)) = &self.background {
-            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
-        }
-        if let Some((.., texture)) = &self.shot {
-            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+        for texture in [self.background.as_ref().map(|b| &b.2), self.shot.as_ref().map(|s| &s.4)].into_iter().flatten() {
+            // the middle of a picture that is wider than the video
+            let part = egui::Vec2::new((shape / texture.aspect_ratio()).min(1.0), 1.0);
+            painter.image(texture.id(), rect, egui::Rect::from_center_size(egui::Pos2::new(0.5, 0.5), part), egui::Color32::WHITE);
         }
         if own_video {
             ui.weak("วิดีโอจริงใช้ภาพจากเพลงเป็นพื้นหลัง (ตัวอย่างไม่แสดง)");
@@ -561,8 +612,74 @@ impl App {
         if self.at != shown {
             self.listening = None; // moved by hand
         }
+        ui.add_enabled_ui(self.job.is_none(), |ui| self.part_row(ui));
         if listen {
             self.listen(&ui.ctx().clone());
+        }
+    }
+
+    /// Which part of the song to export.
+    fn part_row(&mut self, ui: &mut egui::Ui) {
+        let Some(clip) = &self.clip else { return };
+        if self.total <= SHORTEST {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            let Range { start: mut from, end: mut to } = self.part.clone().unwrap_or(0.0..self.total);
+            let hint = "เลื่อนไปที่ท่อนที่ต้องการแล้วกด โปรแกรมขยับไปต้นหรือท้ายบรรทัดให้";
+            if ui.button("เริ่มตรงนี้").on_hover_text(hint).clicked() {
+                from = cut_near(clip, self.at, false).min(self.total - SHORTEST);
+                if to < from + SHORTEST {
+                    to = self.total;
+                }
+            }
+            if ui.button("จบตรงนี้").on_hover_text(hint).clicked() {
+                to = cut_near(clip, self.at, true).clamp(SHORTEST, self.total);
+                if from > to - SHORTEST {
+                    from = 0.0;
+                }
+            }
+            ui.add(time_box(&mut from, 0.0..=to - SHORTEST));
+            ui.label("ถึง");
+            ui.add(time_box(&mut to, from + SHORTEST..=self.total));
+            ui.weak(format!("{:.0} วินาที", to - from));
+            let whole = ui.add_enabled(self.part.is_some(), egui::Button::new("ทั้งเพลง")).clicked();
+            self.part = (!whole && (from > 0.0 || to < self.total)).then_some(from..to);
+        });
+    }
+
+    /// How the video begins and ends.
+    fn ends_panel(&mut self, ui: &mut egui::Ui) {
+        if ui.checkbox(&mut self.fade, "เฟดเสียงเข้าและออก").changed() {
+            library::set_setting(&self.db, "video_fade", if self.fade { "1" } else { "0" });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let hint = format!("โลโก้ ชื่อโปรแกรม และ ultrakaraoke.app ต่อท้ายอีก {:.0} วินาที", video::CREDIT);
+            if ui.checkbox(&mut self.credit, "ปิดท้ายด้วยเครดิต Ultra Karaoke").on_hover_text(hint).changed() {
+                library::set_setting(&self.db, "video_credit", if self.credit { "1" } else { "0" });
+                self.card_at = Some(self.at);
+            }
+            let shown = self.card_at == Some(self.at);
+            if self.credit && ui.add(egui::Button::new("ดูตัวอย่าง").selected(shown)).clicked() {
+                self.card_at = (!shown).then_some(self.at);
+            }
+        });
+    }
+
+    /// Lying or upright.
+    fn shape_panel(&mut self, ui: &mut egui::Ui) {
+        let before = self.look.tall;
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.look.tall, false, "แนวนอน 16:9");
+            ui.radio_value(&mut self.look.tall, true, "แนวตั้ง 9:16");
+        });
+        let card = if self.credit { video::CREDIT } else { 0.0 };
+        if self.look.tall && self.part.as_ref().map_or(self.total, |p| p.end - p.start) + card > 180.0 {
+            ui.weak("YouTube Shorts ยาวได้ไม่เกิน 3 นาที เลือกช่วงของเพลงได้ใต้ภาพตัวอย่าง");
+        }
+        if self.look.tall != before {
+            (self.background, self.still) = (None, None); // drawn in the other shape
+            save_look(&self.db, &self.look);
         }
     }
 
@@ -589,12 +706,11 @@ impl App {
             ui.end_row();
             ui.label("จัดวาง");
             ui.horizontal(|ui| {
-                let two = self.look.lines == 2;
-                if !two && self.look.align == 0 {
-                    self.look.align = 2; // one line alone is centered
-                }
+                let two = self.look.lines == 2 && !self.look.tall;
+                // one line alone is centered
+                let align = if !two && self.look.align == 0 { 2 } else { self.look.align };
                 for (i, name) in ["สลับข้าง", "ซ้าย", "กลาง", "ขวา"].into_iter().enumerate() {
-                    if ui.add_enabled(two || i > 0, egui::Button::new(name).selected(self.look.align == i as u8)).clicked() {
+                    if ui.add_enabled(two || i > 0, egui::Button::new(name).selected(align == i as u8)).clicked() {
                         self.look.align = i as u8;
                     }
                 }
@@ -616,10 +732,10 @@ impl App {
         });
         ui.horizontal(|ui| {
             if ui.button("ใช้ค่าจากตัวเล่น").clicked() {
-                self.look = player_look(&self.db);
+                self.look = Look { tall: self.look.tall, ..player_look(&self.db) };
             }
             if ui.button("คืนค่าเดิม").clicked() {
-                self.look = Look::default();
+                self.look = Look { tall: self.look.tall, ..Look::default() };
             }
         });
         if self.look != before {
@@ -679,7 +795,9 @@ impl App {
 
     fn start(&mut self, ctx: &egui::Context) {
         let Some(song) = self.picked.clone() else { return };
-        let name = format!("{} - {}.mp4", song.code, song.title).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        // not the name of the whole song's video
+        let kind = if self.look.tall { " (แนวตั้ง)" } else if self.part.is_some() { " (ตัดช่วง)" } else { "" };
+        let name = format!("{} - {}{kind}.mp4", song.code, song.title).replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
         let Some(out) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(name).save_file() else { return };
         let out = out.with_extension("mp4");
         if std::path::absolute(&out).ok() == std::path::absolute(&song.path).ok() {
@@ -690,7 +808,7 @@ impl App {
         self.listening = None;
         let (soundfont, engine) = self.sound_of(&song);
         let title = song.title.clone();
-        let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, engine, look: self.look.clone(), files: self.files.clone(), out };
+        let order = Order { song, vocals: self.vocals, back: self.back.clone(), soundfont, engine, look: self.look.clone(), cut: Cut { part: self.part.clone(), fade: self.fade, credit: self.credit }, files: self.files.clone(), out };
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         self.job = Some(Job { title, label: "กำลังเริ่ม".into(), since: Instant::now(), done: 0.0, cancel: cancel.clone(), rx });
@@ -756,6 +874,8 @@ impl App {
             ui.weak("ยังไม่ได้เลือกเพลง");
             return;
         };
+        theme::section(ui, "รูปแบบ");
+        self.shape_panel(ui);
         theme::section(ui, "เสียง");
         if !library::is_media(&song) {
             ui.radio_value(&mut self.vocals, false, "คาราโอเกะ (ปิดทำนองนำ)");
@@ -767,6 +887,8 @@ impl App {
         } else {
             ui.weak("ใช้เสียงในไฟล์ตามเดิม");
         }
+        theme::section(ui, "เปิดและปิดท้าย");
+        self.ends_panel(ui);
         theme::section(ui, "พื้นหลัง");
         video::choose(ui, &mut self.back, song.kind == "VIDEO");
         theme::section(ui, "เนื้อร้อง");
@@ -792,7 +914,8 @@ impl eframe::App for App {
                 None => {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         start = ui.add_enabled(self.clip.is_some(), egui::Button::new("ส่งออกวิดีโอ…").fill(theme::ACCENT)).clicked();
-                        ui.weak("MP4 1080p · คีย์ต้นฉบับ");
+                        let [w, h] = self.look.size();
+                        ui.weak(format!("MP4 {w}×{h} · คีย์ต้นฉบับ"));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             if let Some(dir) = self.done.as_ref().and_then(|p| p.parent())
                                 && ui.button("เปิดโฟลเดอร์").clicked()
@@ -873,7 +996,17 @@ pub fn run() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::duration;
+    use super::{Clip, Cue, clock, cut_near, duration, parse_clock};
+
+    #[test]
+    fn cuts_between_lines() {
+        let line = |a: f64, b: f64| Cue { text: "x".into(), times: vec![a, b] };
+        let clip = Clip { title: String::new(), artist: String::new(), beat: 0.5, cues: vec![line(10.0, 13.0), line(13.5, 16.0), line(20.0, 22.0)] };
+        assert_eq!([12.0, 14.0, 21.0, 18.0].map(|at| cut_near(&clip, at, false)), [9.0, 13.0, 19.0, 18.0]);
+        assert_eq!([12.0, 14.0, 21.0, 18.0].map(|at| cut_near(&clip, at, true)), [13.5, 17.0, 23.0, 18.0]);
+        assert_eq!((clock(62.46).as_str(), clock(59.97).as_str()), ("1:02.5", "1:00.0"));
+        assert_eq!((parse_clock("1:02.5"), parse_clock(" 62.5"), parse_clock("x")), (Some(62.5), Some(62.5), None));
+    }
 
     #[test]
     fn length_from_ffmpeg() {

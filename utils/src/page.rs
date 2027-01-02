@@ -3,9 +3,11 @@
 use crate::browser::Page;
 pub use crate::browser::close_all;
 use crate::spectrum::{self, Levels};
+use crate::video::Size;
 use crate::ytdlp::no_window;
 use serde_json::json;
 use std::io::Write;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,8 +19,8 @@ const CLIP: usize = 20;
 const FADE: usize = 1;
 
 /// A page whose clock stands at 0 until `step` moves it.
-fn open(file: &Path, work: &Path) -> Result<Page, String> {
-    let mut page = Page::open(file, work, &[include_str!("page.js")], false)?;
+fn open(file: &Path, work: &Path, size: Size) -> Result<Page, String> {
+    let mut page = Page::open(file, work, &[include_str!("page.js")], size, false)?;
     page.run("__step(0)")?;
     Ok(page)
 }
@@ -44,8 +46,8 @@ impl Clock for Page {
 }
 
 /// One picture of the page some seconds in, for the preview (JPEG).
-pub fn still(file: &Path, work: &Path) -> Result<Vec<u8>, String> {
-    let mut page = open(file, work)?;
+pub fn still(file: &Path, work: &Path, size: Size) -> Result<Vec<u8>, String> {
+    let mut page = open(file, work, size)?;
     // pages that build themselves up do it step by step
     let levels = spectrum::example();
     for n in 1..30 {
@@ -55,8 +57,8 @@ pub fn still(file: &Path, work: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Whether the page moves with the music.
-fn listens(file: &Path, work: &Path) -> Result<bool, String> {
-    let mut page = open(file, work)?;
+fn listens(file: &Path, work: &Path, size: Size) -> Result<bool, String> {
+    let mut page = open(file, work, size)?;
     // some ask for the music a little after loading
     page.step(1.0, None)?;
     Ok(page.run("__listens()")? == true)
@@ -102,7 +104,7 @@ fn room(spare: Option<usize>) -> usize {
 }
 
 /// Make all the recordings, some at the same time.
-fn record(takes: &[Take], levels: &[Levels], work: &Path, fps: usize, progress: &dyn Fn(f32)) -> Result<(), String> {
+fn record(takes: &[Take], levels: &[Levels], work: &Path, size: Size, fps: usize, progress: &dyn Fn(f32)) -> Result<(), String> {
     let (next, frames, stop) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicBool::new(false));
     // a browser keeps about two cores busy, and holds about 1 GB together with its encoder
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
@@ -113,7 +115,7 @@ fn record(takes: &[Take], levels: &[Levels], work: &Path, fps: usize, progress: 
             .map(|_| {
                 scope.spawn(|| {
                     while let Some(take) = takes.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let done = record_one(take, levels, work, fps, &frames, &stop);
+                        let done = record_one(take, levels, work, size, fps, &frames, &stop);
                         if done.is_err() {
                             stop.store(true, Ordering::Relaxed);
                             return done;
@@ -136,11 +138,12 @@ fn record(takes: &[Take], levels: &[Levels], work: &Path, fps: usize, progress: 
 
 const STOPPED: &str = "ยกเลิกแล้ว";
 
-fn record_one(take: &Take, levels: &[Levels], work: &Path, fps: usize, frames: &AtomicUsize, stop: &AtomicBool) -> Result<(), String> {
-    let mut page = open(&take.file, work)?;
+fn record_one(take: &Take, levels: &[Levels], work: &Path, size: Size, fps: usize, frames: &AtomicUsize, stop: &AtomicBool) -> Result<(), String> {
+    let mut page = open(&take.file, work, size)?;
+    let [w, h] = size;
     let mut child = no_window(Command::new("ffmpeg"))
         .args(["-hide_banner", "-loglevel", "error", "-y", "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", &fps.to_string(), "-i", "pipe:0"])
-        .args(["-vf", "scale=1920:1080:out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "12"])
+        .args(["-vf", &format!("scale={w}:{h}:out_color_matrix=bt709:out_range=tv,format=yuv420p"), "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "12"])
         .arg(&take.out)
         .stdin(Stdio::piped())
         .spawn()
@@ -159,19 +162,20 @@ fn record_one(take: &Take, levels: &[Levels], work: &Path, fps: usize, frames: &
     if child.wait().map_err(|e| e.to_string())?.success() { Ok(()) } else { Err("ffmpeg: บันทึกพื้นหลัง HTML ไม่สำเร็จ".into()) }
 }
 
-/// Record `files` and put them in a random order that lasts `secs`, each fading into the next.
+/// Record `files` and put them in a random order that lasts as long as the `part` of the song, each fading into the next.
 /// A page that only moves is recorded once and used again; one that moves with the music (`sound`)
 /// is recorded for each place it has in the song.
 /// Gives a list for ffmpeg's concat reader, which opens one piece at a time: a graph of all the
 /// clips would hold gigabytes of frames.
-pub fn sequence(files: &[PathBuf], sound: &[PathBuf], secs: f64, work: &Path, fps: usize, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
-    let mut order = order(files.len(), secs);
+pub fn sequence(files: &[PathBuf], sound: &[PathBuf], part: Range<f64>, size: Size, work: &Path, fps: usize, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
+    let mut order = order(files.len(), part.end - part.start);
     let mut hears = vec![false; files.len()];
     for (i, f) in files.iter().enumerate().filter(|(i, _)| order.contains(i)) {
         progress(0.0);
-        hears[i] = listens(f, work)?;
+        hears[i] = listens(f, work, size)?;
     }
-    let levels = if hears.contains(&true) { levels_of(sound, fps)? } else { Vec::new() };
+    let mut levels = if hears.contains(&true) { levels_of(sound, fps)? } else { Vec::new() };
+    levels.drain(..((part.start * fps as f64) as usize).min(levels.len()));
     let mut takes: Vec<Take> = Vec::new();
     for (place, clip) in order.iter_mut().enumerate() {
         let file = files[*clip].clone();
@@ -184,7 +188,7 @@ pub fn sequence(files: &[PathBuf], sound: &[PathBuf], secs: f64, work: &Path, fp
             takes.push(Take { file, out, from });
         }
     }
-    record(&takes, &levels, work, fps, progress)?;
+    record(&takes, &levels, work, size, fps, progress)?;
     join(&order, work, fps, progress)
 }
 
@@ -246,6 +250,7 @@ fn order(pages: usize, secs: f64) -> Vec<usize> {
 mod tests {
     use super::*;
     use crate::browser::{browser, running};
+    use crate::video::{TALL, WIDE};
 
     #[test]
     fn random_order_fills_the_song() {
@@ -304,7 +309,7 @@ mod tests {
             <script>let n=0;setInterval(()=>b.style.left=100*++n+'px',500);
             const f=t=>{a.style.left=t/2+'px';requestAnimationFrame(f)};requestAnimationFrame(f)</script>";
         std::fs::write(&file, html).unwrap();
-        let mut page = open(&file, &work).unwrap();
+        let mut page = open(&file, &work, WIDE).unwrap();
         let mut last = Vec::new();
         for n in 0..=60 {
             last = page.at(n as f64 / 30.0, None).unwrap();
@@ -315,7 +320,7 @@ mod tests {
             assert!(left(y).abs_diff(x) <= 2, "{what}: {} instead of {x}", left(y));
         }
         drop(page);
-        assert!(!listens(&file, &work).unwrap());
+        assert!(!listens(&file, &work, WIDE).unwrap());
 
         // a Wallpaper Engine page: a script and a picture beside it, its settings, and the music
         std::fs::write(work.join("project.json"), "\u{feff}{\"general\":{\"properties\":{\"size\":{\"value\":300}}}}").unwrap();
@@ -328,19 +333,20 @@ mod tests {
             window.wallpaperRegisterAudioListener(l => { bar.style.cssText = `background:rgb(${white} ${white} ${white});width:100px;height:100px;position:absolute;left:${size + l[3] * 1000 + l.length}px`; });").unwrap();
         let file = work.join("we.html");
         std::fs::write(&file, "<body style='margin:0;background:#000'><div id=bar></div><script src=main.js></script>").unwrap();
-        assert!(listens(&file, &work).unwrap());
+        assert!(listens(&file, &work, WIDE).unwrap());
         let mut levels = [0.0; 128];
         levels[3] = 0.5;
-        let mut page = open(&file, &work).unwrap();
+        let mut page = open(&file, &work, WIDE).unwrap();
         let picture = image::load_from_memory(&page.at(0.1, Some(&levels)).unwrap()).unwrap().to_luma8();
         assert_eq!((0..1920).find(|&x| picture.get_pixel(x, 50)[0] > 128), Some(300 + 500 + 128));
         drop(page);
-        let picture = image::load_from_memory(&still(&file, &work).unwrap()).unwrap().to_luma8();
+        let picture = image::load_from_memory(&still(&file, &work, TALL).unwrap()).unwrap().to_luma8();
+        assert_eq!(picture.dimensions(), (1080, 1920));
         let left = 300.0 + spectrum::example()[3] * 1000.0 + 128.0;
-        assert!((0..1920).find(|&x| picture.get_pixel(x, 50)[0] > 128).unwrap().abs_diff(left as u32) <= 2);
+        assert!((0..1080).find(|&x| picture.get_pixel(x, 50)[0] > 128).unwrap().abs_diff(left as u32) <= 2);
 
         // the program closes in the middle: the browser goes too
-        let mut page = open(&file, &work).unwrap();
+        let mut page = open(&file, &work, WIDE).unwrap();
         assert_eq!(running().len(), 1);
         close_all();
         assert!(running().is_empty() && page.at(0.1, None).is_err());

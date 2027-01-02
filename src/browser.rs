@@ -160,7 +160,7 @@ impl Drop for Page {
 
 impl Page {
     /// `scripts` run before the page's own. `live` = somebody watches it as it plays.
-    pub fn open(file: &Path, work: &Path, scripts: &[&str], live: bool) -> Result<Page, String> {
+    pub fn open(file: &Path, work: &Path, scripts: &[&str], [w, h]: [usize; 2], live: bool) -> Result<Page, String> {
         let browser = browser().ok_or_else(|| t("พื้นหลัง HTML ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง"))?;
         if !file.is_file() {
             return Err(format!("{} {}", t("ไม่พบไฟล์"), file.display()));
@@ -174,7 +174,6 @@ impl Page {
         c.args(["--password-store=basic", "--use-mock-keychain"]);
         // canvas pages with WebGL also work where there is no graphics card to use
         c.arg("--enable-unsafe-swiftshader");
-        let [w, h] = if live { LIVE } else { [1920, 1080] };
         c.arg(format!("--window-size={w},{h}"));
         if !live {
             // nobody watches: a picture need not wait for the next refresh of a screen

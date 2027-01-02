@@ -1554,7 +1554,7 @@ impl App {
             };
             let secs = if length > 0.0 { length } else { last + 3.0 };
             let mut stage = video::Stage::new(video::Look::default());
-            video::export(&mut stage, &clip, &background, &sound, secs, &temp_dir(), &out, progress)?;
+            video::export(&mut stage, &clip, &background, &sound, secs, &video::Cut::default(), &temp_dir(), &out, progress)?;
             Ok(Box::new(move |app: &mut App| {
                 if rendered.is_some() {
                     app.rendered = rendered;

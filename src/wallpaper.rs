@@ -114,7 +114,7 @@ impl Wallpaper {
 #[cfg(not(target_os = "android"))]
 fn play(s: &Shared, news: &dyn Fn()) -> Result<(), String> {
     let mut file = s.want.lock().unwrap().0.clone();
-    let mut page = Page::open(&file, &work_dir(), &[include_str!("live.js")], true)?;
+    let mut page = Page::open(&file, &work_dir(), &[include_str!("live.js")], browser::LIVE, true)?;
     let mut awake = false;
     // the picture the browser waits to hear about, and when it was last told something
     let (mut seen, mut told) = (None::<Value>, Instant::now());
