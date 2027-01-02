@@ -37,6 +37,7 @@ pub struct Scene {
     kind: Kind,
     sprites: Option<TextureHandle>,
     logo: Option<(TextureHandle, Rect)>,
+    bare: bool,
     start: Option<f64>,
     last: f64,
 }
@@ -207,7 +208,17 @@ impl Scene {
             file if is_module(Path::new(file)) => Kind::File(Module::open(Path::new(file), r.any(1.0, 1e6) as u32).map(Box::new)),
             _ => Kind::Forest(Box::new(Forest::new(news))),
         };
-        Scene { kind, sprites: None, logo: None, start: None, last: 0.0 }
+        Scene { kind, sprites: None, logo: None, bare: false, start: None, last: 0.0 }
+    }
+
+    /// Without the logo: a video has its own, over every background.
+    #[allow(dead_code)] // only the video export asks
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        if let Kind::Forest(f) = &mut self.kind {
+            f.bare = true;
+        }
+        self
     }
 
     /// Why there will never be anything to draw.
@@ -274,9 +285,11 @@ impl Scene {
             Kind::Plasma { hue, from } => plasma(&mut c, *from + t, *hue),
         }
         c.flush();
-        let k = rect.height() / 1080.0;
-        let at = Rect::from_min_size(rect.min + at.min.to_vec2() * k, at.size() * k);
-        painter.image(logo.id(), at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        if !self.bare {
+            let k = rect.height() / 1080.0;
+            let at = Rect::from_min_size(rect.min + at.min.to_vec2() * k, at.size() * k);
+            painter.image(logo.id(), at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        }
         shade(&painter, rect);
     }
 }

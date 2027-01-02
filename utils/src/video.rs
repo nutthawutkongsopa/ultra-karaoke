@@ -284,7 +284,7 @@ impl Stage {
         let mut items = Vec::new();
         let center = |image: &Rendered| (w as i32 - image.w as i32) / 2;
         let title = self.text("title".into(), &clip.title, 68.0, None);
-        let y = (h * 0.11) as i32;
+        let y = (h * 0.13) as i32; // below the logo
         let below = y + title.h as i32;
         items.push(Item { x: center(&title), y, wipe: 0, alpha: 255, scale: 1.0, image: title });
         if !clip.artist.is_empty() {
@@ -380,6 +380,9 @@ impl Stage {
         // the card takes the place of the words in half a second
         let card = (((t - self.credit) / 0.5).clamp(0.0, 1.0) * 255.0) as u32;
         let mut items = if card < 255 { self.words(clip, t) } else { Vec::new() };
+        if card < 255 {
+            items.insert(0, self.logo());
+        }
         if card > 0 {
             for i in &mut items {
                 i.alpha = (i.alpha as u32 * (255 - card) / 255) as u8;
@@ -387,6 +390,17 @@ impl Stage {
             items.extend(self.card().into_iter().map(|i| Item { alpha: (i.alpha as u32 * card / 255) as u8, ..i }));
         }
         items
+    }
+
+    /// The app's logo: in the corner, or in the middle above the title of a tall picture.
+    fn logo(&mut self) -> Item {
+        let (x, y) = if self.look.tall { ((TALL[0] as i32 - 400) / 2, 130) } else { (20, 20) };
+        let image = self.cache.entry("logo".into()).or_insert_with(|| {
+            let (logo, _) = crate::forest::logo();
+            let [w, h] = logo.resolution();
+            Rc::new(still(w, h, logo.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect()))
+        });
+        Item { x, y, wipe: 0, alpha: 255, scale: 1.0, image: image.clone() }
     }
 
     /// The app's icon, name and address over a dimmed background.
@@ -719,13 +733,13 @@ mod tests {
         let mut stage = Stage::new(Look::default());
         let clip = clip();
         // before singing: title, artist, the first two lines and four count-in dots
-        assert_eq!(stage.scene(&clip, 0.0).len(), 4);
-        assert_eq!(stage.scene(&clip, 9.0).len(), 4 + 2);
-        let at = stage.scene(&clip, 11.0);
+        assert_eq!(stage.words(&clip, 0.0).len(), 4);
+        assert_eq!(stage.words(&clip, 9.0).len(), 4 + 2);
+        let at = stage.words(&clip, 11.0);
         assert_eq!(at.len(), 2);
         assert!(at[0].wipe > 0 && at[1].wipe == 0 && at[0].x == 40 && at[1].x + at[1].image.w as i32 == 1880 && at[0].y < at[1].y);
         stage.set_look(Look { lines: 1, ..Look::default() });
-        let one = stage.scene(&clip, 11.0);
+        let one = stage.words(&clip, 11.0);
         assert!(one.len() == 1 && (one[0].x * 2 + one[0].image.w as i32 - W as i32).abs() <= 1);
         let mut picture = vec![0u8; W * H * 4];
         paint(&one, WIDE, &mut picture);
@@ -740,7 +754,7 @@ mod tests {
         let sung = |text: &str, a: f64| Cue { text: text.into(), times: (0..=text.chars().count()).map(|i| a + i as f64 * 0.1).collect() };
         let clip = Clip { cues: vec![sung(line, 10.0), sung("ab", 20.0)], ..clip() };
         // title, artist, two rows and the next phrase
-        let at = |stage: &mut Stage, t| stage.scene(&clip, t).iter().map(|i| (i.x, i.y, i.wipe, i.size()[0] as i32)).collect::<Vec<_>>();
+        let at = |stage: &mut Stage, t| stage.words(&clip, t).iter().map(|i| (i.x, i.y, i.wipe, i.size()[0] as i32)).collect::<Vec<_>>();
         let begun = at(&mut stage, 10.3);
         assert_eq!(begun.len(), 5);
         assert!(begun.iter().all(|i| i.0 >= 60 && i.0 + i.3 <= 1020 && (2 * i.0 + i.3 - 1080).abs() <= 2), "{begun:?}");
@@ -754,7 +768,7 @@ mod tests {
         // the next grows into the middle while this one rises and fades
         stage.until = f64::INFINITY;
         let end = 10.0 + n as f64 * 0.1;
-        let moving = |stage: &mut Stage, t: f64| stage.scene(&clip, t).iter().map(|i| (i.y, i.alpha, i.scale)).collect::<Vec<_>>();
+        let moving = |stage: &mut Stage, t: f64| stage.words(&clip, t).iter().map(|i| (i.y, i.alpha, i.scale)).collect::<Vec<_>>();
         let (still, going, done) = (moving(&mut stage, end), moving(&mut stage, end + 0.25), moving(&mut stage, end + 0.6));
         assert!(still.len() == 5 && still[2].1 == 255 && still[4].2 == 0.5, "{still:?}");
         assert!(going.len() == 5 && going[2].0 < still[2].0 && going[2].1 < 255 && going[4].0 < still[4].0 && going[4].2 > 0.5 && going[4].2 < 1.0, "{going:?}");
@@ -823,6 +837,10 @@ mod tests {
         for tall in [false, true] {
             let mut stage = Stage::new(Look { tall, ..Look::default() });
             let words = stage.scene(&clip(), 11.0).len();
+            let logo = stage.logo();
+            let first = &stage.scene(&clip(), 11.0)[0];
+            assert!(Rc::ptr_eq(&first.image, &logo.image) && words == stage.words(&clip(), 11.0).len() + 1);
+            assert!(logo.image.unsung.chunks(4).any(|p| p[3] == 255) && logo.y + 120 < if tall { stage.words(&clip(), 11.0)[0].y + 10 } else { H as i32 });
             stage.credit = 11.0;
             assert_eq!(stage.scene(&clip(), 11.0).len(), words);
             assert_eq!(stage.scene(&clip(), 11.25).len(), words + 7);

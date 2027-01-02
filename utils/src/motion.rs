@@ -28,7 +28,7 @@ impl Motion {
         // nothing but the one white pixel of the fonts' picture is used
         let mut images = HashMap::from([(TextureId::default(), Arc::new(ColorImage::filled([1, 1], Color32::WHITE)))]);
         let mut textures = Vec::new();
-        let mut scene = Scene::new(path, || {});
+        let mut scene = Scene::new(path, || {}).bare();
         if let Some(e) = scene.failure() {
             return Err(e.into());
         }

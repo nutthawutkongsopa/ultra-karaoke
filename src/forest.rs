@@ -70,6 +70,8 @@ pub struct Forest {
     stars: Vec<(Pos2, f32, f32)>,
     random: Random,
     last: f64,
+    /// Without the logo.
+    pub bare: bool,
 }
 
 pub struct Random(u64);
@@ -256,7 +258,7 @@ impl Forest {
             Fly { near, at, way: r.any(0.0, TAU), turn: 0.0, speed: r.any(14.0, 34.0) * (0.5 + near), size: 1.6 + near * 3.6, clock: r.any(0.0, 9.0), rest: r.any(1.5, 5.0), lit: r.any(1.2, 3.0), hue: r.any(0.0, 1.0), on: 0.0 }
         }).collect();
         let stars = (0..60).map(|_| (pos2(r.any(0.0, W), r.any(0.0, 480.0)), 2.0 + r.any(0.0, 6.0).floor(), r.any(0.0, 1.0))).collect();
-        Forest { coming: Some(rx), layers: Vec::new(), sprites: None, level: [0.0; 128], bass: 0.0, flies, stars, random: r, last: 0.0 }
+        Forest { coming: Some(rx), layers: Vec::new(), sprites: None, level: [0.0; 128], bass: 0.0, flies, stars, random: r, last: 0.0, bare: false }
     }
 
     /// Whether there is something to draw. `texture` makes one.
@@ -379,7 +381,9 @@ impl Forest {
         put(FRONT, 0.0, full);
         fireflies(true);
         // in the corner of the screen, which may be wider than the picture
-        layer(LOGO, rect.min, rect.height() / H, 0.0, full);
+        if !self.bare {
+            layer(LOGO, rect.min, rect.height() / H, 0.0, full);
+        }
         shade(painter, rect);
     }
 }
