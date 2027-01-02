@@ -300,9 +300,8 @@ impl Heard {
 fn listen(song: &str, stop: &AtomicBool) -> Result<Vec<Levels>, String> {
     use std::io::Read;
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let work = work_dir();
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let raw = work.join(format!("sound-{}.raw", COUNT.fetch_add(1, Ordering::Relaxed)));
+    // beside that folder, which is removed when a page closes
+    let raw = work_dir().with_extension(format!("{}.raw", COUNT.fetch_add(1, Ordering::Relaxed)));
     let read = || {
         crate::media::decode(song, &raw, spectrum::RATE, stop)?;
         let file = std::io::BufReader::new(std::fs::File::open(&raw).map_err(|e| e.to_string())?);
@@ -315,7 +314,6 @@ fn listen(song: &str, stop: &AtomicBool) -> Result<Vec<Levels>, String> {
     };
     let found = read();
     let _ = std::fs::remove_file(raw);
-    let _ = std::fs::remove_dir(work); // unless a browser has its files there
     found
 }
 
@@ -407,6 +405,17 @@ mod tests {
         println!("200 s read in {:?}", t.elapsed());
         let loud = |secs: f64| h.at(secs).iter().fold(0.0f32, |m, v| m.max(*v));
         assert!(loud(50.0) < 0.1 && loud(150.0) > 0.8 && loud(500.0) == 0.0, "{} {}", loud(50.0), loud(150.0));
+        // the next song starts while one is still being read
+        let short = file.with_extension("short.mp3");
+        assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=2"]).arg(&short).status().unwrap().success());
+        for ms in [200, 600, 1000, 2000] {
+            let old = Heard::start(&file.to_string_lossy());
+            std::thread::sleep(Duration::from_millis(ms));
+            drop(old);
+            let next = listen(&short.to_string_lossy(), &AtomicBool::new(false));
+            assert!(next.as_ref().is_ok_and(|l| l.len() > 50), "after {ms} ms: {:?}", next.err());
+        }
+        let _ = std::fs::remove_file(short);
         let _ = std::fs::remove_file(file);
     }
 
