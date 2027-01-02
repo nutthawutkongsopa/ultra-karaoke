@@ -202,6 +202,8 @@ ultra-karaoke settings export backup.json       # / import backup.json
 
 คีย์ที่ไม่รู้จัก JSON ของ `engine` ที่อ่านไม่ได้ และชื่อโปรไฟล์ที่ไม่มีอยู่ จะถูกปฏิเสธ (exit code 2) บน Windows ผลลัพธ์จะออกเมื่อส่งต่อผ่าน pipe เช่น `ultra-karaoke.exe settings list | more` เพราะตัวโปรแกรมเป็นแอปหน้าต่าง
 
+ทำเพลงและส่งออกวิดีโอด้วยคำสั่งได้เช่นกัน ดู `ultra-karaoke-utils --help` และ `ultra-karaoke-video --help`
+
 ## เปิดแล้วไม่ขึ้นอะไรเลย
 
 สั่ง `ultra-karaoke --debug` แล้วดูบรรทัดท้าย ๆ ของ log: Linux ออกทางเทอร์มินัล ส่วน Windows เขียนลงไฟล์ `%APPDATA%\ultra-karaoke\debug.log` (เขียนใหม่ทุกครั้งที่เปิดด้วย `--debug`) บอกรุ่น การ์ดจอที่พบ ข้อผิดพลาด และชื่อไฟล์ที่ทำให้โปรแกรมล้ม ถ้าไม่มีไฟล์นี้เลย แปลว่า Windows ไม่ได้เริ่มโปรแกรม เช่น ไฟล์ DLL หาย
@@ -265,7 +267,20 @@ cargo run --release -p ultra-karaoke-utils            # ต้องมี ffmpe
 
 โมเดลโหลดครั้งแรกที่ใช้ (ถามก่อน) เก็บใน `<data>/models` และตรวจ SHA-256 สิทธิ์ใช้งานของแต่ละโมเดลเป็นของเจ้าของโมเดลนั้น
 
-ขั้นตอนเดียวกันสั่งจาก command line ได้: `split "<ข้อความ>"`, `separate <ไฟล์> <โฟลเดอร์> [--best]`, `align <เสียงร้อง> <เนื้อ.txt>`, `youtube <ลิงก์> <โฟลเดอร์> [--video]`, `cut <เพลง> <ไฟล์ใหม่> <ช่วงที่ตัดออก>...` (เช่น `0-0:12.5 3:40-`)
+### สั่งจาก command line (สำหรับ AI และสคริปต์)
+
+ทำเพลงได้ครบทุกขั้นโดยไม่ต้องเปิดหน้าจอ `ultra-karaoke-utils --help` อธิบายทุกคำสั่ง ผลลัพธ์ออกทาง stdout (ส่วนใหญ่เป็น JSON) ความคืบหน้าและข้อผิดพลาดออกทาง stderr และ exit code เป็น 0 เมื่อสำเร็จ
+
+```sh
+ultra-karaoke-utils youtube "https://youtu.be/..." .                  # โหลดเพลง (หรือใช้ไฟล์ที่มีอยู่)
+ultra-karaoke-utils lyrics "ชื่อเพลง" --artist "ศิลปิน"                   # ค้นเนื้อจาก LRCLIB ตรวจแล้วบันทึกเป็น lyrics.txt
+ultra-karaoke-utils make เพลง.mp3 lyrics.txt เพลง.ukproj --title "ชื่อเพลง" --artist "ศิลปิน" --code "N#####"   # แยกเสียงร้อง ตัดคำ ปาดเนื้อ
+ultra-karaoke-utils lines เพลง.ukproj                                  # เวลาของทุกบรรทัด พร้อมคำเตือนบรรทัดที่น่าสงสัย
+ultra-karaoke-utils retime เพลง.ukproj 12 1:02-1:06.5                  # ปาดบรรทัดที่ 12 ใหม่ โดยฟังเฉพาะช่วงนี้
+ultra-karaoke-utils save เพลง.ukproj                                   # เข้าคลังของ Ultra Karaoke และพิมพ์รหัสที่ได้
+```
+
+โปรเจกต์ที่ได้เปิดแก้ต่อในหน้าจอได้ และสั่งทีละขั้นได้ด้วย `split` `separate` `align` `cut`
 
 ## Ultra Karaoke Video
 
@@ -287,6 +302,19 @@ cargo run --release -p ultra-karaoke-video            # ต้องมี ffmpe
 - **แอนิเมชัน… › เลือกไฟล์ฉาก…** ใช้ไฟล์ `.ukbg` ที่ทำเองหรือได้มาจากที่อื่น วิธีเขียนฉากอยู่ใน [ultra-karaoke-scenes](https://github.com/ultrakaraoke/ultra-karaoke-scenes)
 - วอลเปเปอร์ชนิด**เว็บ**ของ Wallpaper Engine ใช้ได้ (เลือกไฟล์ `.html` ในโฟลเดอร์ของวอลเปเปอร์) ทั้งที่ขยับตามเสียงเพลงผ่าน `wallpaperRegisterAudioListener` และค่าตั้งต้นใน `project.json` ส่วนชนิด scene และ application ใช้ไม่ได้ หน้าที่ฟังเสียงต้องอัดใหม่ตลอดทั้งเพลง จึงส่งออกนานกว่าแบบอื่น
 - เพลง MIDI เล่นด้วยตัวสร้างเสียงเดียวกับตัวเล่น (ซาวด์ฟ้อนท์ มิกเซอร์ เอฟเฟกต์) ใช้โปรไฟล์มิกเซอร์ที่ผูกกับเพลงหรือของแนวเพลงนั้น หรือเลือกโปรไฟล์อื่นเองได้ และออกคีย์ตามต้นฉบับ
+
+### สั่งจาก command line (สำหรับ AI และสคริปต์)
+
+```sh
+ultra-karaoke-video --help                                   # อธิบายทุกคำสั่ง
+ultra-karaoke-video search "ชื่อเพลงหรือศิลปิน"                   # หารหัสเพลง (JSON)
+ultra-karaoke-video scenes                                   # ฉากพื้นหลังที่มี
+ultra-karaoke-video export N00001 song.mp4 --background moonlit-forest
+ultra-karaoke-video lines N00001                             # เนื้อเพลงและเวลา ไว้เลือกท่อน
+ultra-karaoke-video export N00001 short.mp4 --short --lines 12-18   # แนวตั้ง เฟดเสียง ปิดท้ายด้วยเครดิต
+```
+
+ฟอนต์ ขนาด และสีเนื้อร้องใช้ค่าที่เลือกไว้ล่าสุดในหน้าจอ ไฟล์ที่มีอยู่แล้วจะไม่ถูกเขียนทับถ้าไม่ใส่ `--force`
 
 Ultra Karaoke Utils ก็ส่งออกวิดีโอของเพลงที่กำลังปาดได้จากปุ่ม **ส่งออกวิดีโอ…**
 

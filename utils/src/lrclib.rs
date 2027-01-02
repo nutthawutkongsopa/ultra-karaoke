@@ -14,6 +14,9 @@ pub struct Found {
     pub duration: Option<f64>,
     #[serde(rename = "plainLyrics", default)]
     lyrics: Option<String>,
+    /// With the second every line starts, `[mm:ss.xx] text`, if somebody timed them.
+    #[serde(rename = "syncedLyrics", default)]
+    pub synced: Option<String>,
     /// The lyrics as lines on screen, none of them empty.
     #[serde(skip)]
     pub text: String,
@@ -35,7 +38,9 @@ pub fn search(query: &str, artist: &str, secs: f64) -> Result<Vec<Found>, String
 fn read(json: &str, artist: &str, secs: f64) -> Result<Vec<Found>, String> {
     let mut all: Vec<Found> = serde_json::from_str(json).map_err(|e| format!("LRCLIB ตอบกลับมาอ่านไม่ได้: {e}"))?;
     for f in &mut all {
-        let lines = f.lyrics.take().unwrap_or_default();
+        // ำ is often there as two characters, which the player's files cannot hold
+        let lines = f.lyrics.take().unwrap_or_default().replace("\u{e4d}า", "ำ");
+        f.synced = f.synced.take().map(|s| s.replace("\u{e4d}า", "ำ"));
         f.text = lines.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
     }
     all.retain(|f| !f.text.is_empty());

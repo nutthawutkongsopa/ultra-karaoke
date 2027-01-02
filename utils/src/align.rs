@@ -26,10 +26,10 @@ pub fn align(vocals: &[f32], words: &[String], progress: Progress) -> Result<Vec
             Some((c, id.parse().ok()?))
         })
         .collect();
-    // characters the model does not know (ๆ, digits...) are left to their neighbours
+    // characters the model does not know (digits...) are left to their neighbours
     let mut tokens = Vec::new();
     let mut owner = Vec::new();
-    for (w, word) in words.iter().enumerate() {
+    for (w, word) in heard(words).iter().enumerate() {
         for c in word.chars().flat_map(char::to_lowercase) {
             if let Some(&id) = vocab.get(&c) {
                 tokens.push(id);
@@ -93,6 +93,17 @@ pub fn align(vocals: &[f32], words: &[String], progress: Progress) -> Result<Vec
         .collect())
 }
 
+/// The words as they are sung: ๆ says what is before it once more.
+fn heard(words: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    for w in words {
+        let own = w.trim_end_matches('ๆ');
+        let said = if own.is_empty() { out.last().cloned().unwrap_or_default() } else { own.repeat(if own.len() < w.len() { 2 } else { 1 }) };
+        out.push(said);
+    }
+    out
+}
+
 /// Best CTC path through `emit` (`frames × width` log-probabilities) spelling `tokens`;
 /// returns each token's (first, last) frame.
 fn viterbi(emit: &[f32], width: usize, blank: usize, tokens: &[usize]) -> Result<Vec<(usize, usize)>, String> {
@@ -139,6 +150,13 @@ fn viterbi(emit: &[f32], width: usize, blank: usize, tokens: &[usize]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mai_yamok_repeats() {
+        let words = ["จริง", "ๆ", "มากๆ", "นะ"].map(String::from);
+        assert_eq!(heard(&words), ["จริง", "จริง", "มากมาก", "นะ"]);
+    }
+
 
     #[test]
     fn viterbi_finds_the_tokens() {

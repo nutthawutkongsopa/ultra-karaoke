@@ -10,7 +10,7 @@ pub fn valid_code(code: &str) -> bool {
 
 /// A code template such as `YT######`: the text before the number, its digits, the text after.
 /// `None` unless it has exactly one run of up to 9 `#` and gives usable codes.
-fn parse(template: &str) -> Option<(&str, usize, &str)> {
+pub fn parse(template: &str) -> Option<(&str, usize, &str)> {
     let template = template.trim();
     let (a, b) = (template.find('#')?, template.rfind('#')? + 1);
     let one_run = template[a..b].bytes().all(|c| c == b'#') && b - a <= 9;

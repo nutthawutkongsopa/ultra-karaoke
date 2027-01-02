@@ -60,7 +60,11 @@ const USAGE: &str = "usage: ultra-karaoke [song files...]    open the player; th
        ultra-karaoke settings <command>  read and change settings (`settings --help` lists the commands)
        ultra-karaoke vst-info <file>     print the VST plugins in a file as JSON
        ultra-karaoke --debug             open the player and log what it does (Windows: to %APPDATA%\\ultra-karaoke\\debug.log)
-       ultra-karaoke --help              show this help";
+       ultra-karaoke --help              show this help
+
+Two more programs come with it and can be used from a shell too:
+  ultra-karaoke-utils --help    make a karaoke song: download, lyrics, remove the vocals, time the words, save to the library
+  ultra-karaoke-video --help    export a song of the library as a video: find it, choose a part and a background";
 
 const HELP: &str = "usage: ultra-karaoke settings <command>
   keys                         list every key and its format

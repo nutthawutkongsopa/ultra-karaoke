@@ -138,6 +138,19 @@ pub fn all(ctx: &egui::Context) -> Vec<Entry> {
             });
         }
     }
+    entries(&list)
+}
+
+/// All there are, read anew here and now: for a command line.
+#[allow(dead_code)] // only the video app has one
+pub fn all_now() -> Vec<Entry> {
+    entries(&refresh().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        known()
+    }))
+}
+
+fn entries(list: &[Listed]) -> Vec<Entry> {
     let own = std::fs::read_dir(dir()).into_iter().flatten().flatten().map(|f| f.path());
     let mut own: Vec<String> = own.filter(|p| is_module(p)).filter_map(|p| Some(p.file_stem()?.to_str()?.to_string())).filter(|id| list.iter().all(|s| s.id != *id)).collect();
     own.sort();

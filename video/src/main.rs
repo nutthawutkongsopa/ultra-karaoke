@@ -1,14 +1,18 @@
 //! Ultra Karaoke Video: find a song in the player's library and export it as a karaoke video.
+//! With no arguments it opens the window; anything else is a command, see `cli`.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 // the player's song loading, compiled in as it is
 #![allow(dead_code)]
 
+#[path = "../../src/args.rs"]
+mod args;
 #[path = "../../utils/src/audio.rs"]
 mod audio;
 #[path = "../../src/browser.rs"]
 #[allow(dead_code)]
 mod browser;
+mod cli;
 #[path = "../../src/codes.rs"]
 mod codes;
 #[path = "../../src/dbf.rs"]
@@ -54,6 +58,8 @@ mod rhythm;
 mod scene_pick;
 #[path = "../../src/scenes.rs"]
 mod scenes;
+#[path = "../../utils/src/show.rs"]
+mod show;
 #[path = "../../src/spectrum.rs"]
 #[allow(dead_code)]
 mod spectrum;
@@ -76,5 +82,13 @@ mod zipfile;
 use library::data_dir;
 
 fn main() -> eframe::Result {
-    ui::run()
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return ui::run();
+    }
+    if let Err(e) = cli::run(&args) {
+        eprintln!("\n{e}");
+        std::process::exit(1);
+    }
+    Ok(())
 }

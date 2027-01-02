@@ -6,6 +6,7 @@ use crate::media::Media;
 use crate::models::{self, Progress};
 use crate::workfile::{self, Work};
 use crate::project::{self, Info, Kind, Word};
+use crate::save::{self, Dest, Save};
 use crate::prepare::{Done, Prepare};
 use crate::{align, audio, cut, data_dir, lrclib, separate, theme, video, words, youtube, ytdlp};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
@@ -62,16 +63,7 @@ const BROWSE_LIMIT: usize = 200;
 
 const CUT_FIRST: &str = "ตัดได้ก่อนแยกเสียงร้อง เพราะแทร็กที่แยกแล้วจะไม่ตรงกัน";
 const CUT_AGAIN: &str = "ถ้าจะตัด ให้เลือก \"ใช้เสียงไฟล์เดิม\" ในขั้น 2 ก่อน เพราะแทร็กที่แยกแล้วจะไม่ตรงกัน";
-const BAD_TEMPLATE: &str = "รูปแบบรหัสต้องมี # ติดกันชุดเดียว ไม่เกิน 9 ตัว เช่น YT######";
-
-/// Where an export goes.
-#[derive(Clone)]
-enum Dest {
-    /// The player's folder layout under the root, and into its library.
-    Library,
-    /// Song, `.lyr` and `.cur` side by side in a folder.
-    Files(PathBuf),
-}
+pub const BAD_TEMPLATE: &str = "รูปแบบรหัสต้องมี # ติดกันชุดเดียว ไม่เกิน 9 ตัว เช่น YT######";
 
 /// Shift+click marks everything from `sel` to `i`, Ctrl+click adds or removes `i`.
 fn mark(marked: &mut BTreeSet<usize>, sel: usize, i: usize, shift: bool) {
@@ -115,7 +107,7 @@ struct Find {
 }
 
 /// The code a downloaded clip gets, as in the player, until another template is used.
-const TEMPLATE: &str = "YT#####";
+pub const TEMPLATE: &str = "YT#####";
 
 /// The "download from YouTube" window.
 #[derive(Default)]
@@ -213,16 +205,12 @@ fn modal(id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(egui::Frame::new().fill(theme::NAVY).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(10).inner_margin(16))
 }
 
-fn config_path() -> PathBuf {
-    data_dir().join("utils.txt")
-}
-
-fn temp_dir() -> PathBuf {
+pub fn temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("ultra-karaoke-utils-{}", std::process::id()))
 }
 
 /// A name without the characters Windows refuses in a file's.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
 }
 
@@ -276,8 +264,7 @@ impl App {
         cc.egui_ctx.all_styles_mut(|s| s.spacing.interact_size.y = 34.0);
         let renderer = Renderer::new();
         crate::lyrics::ui_font(&cc.egui_ctx);
-        let config = std::fs::read_to_string(config_path()).unwrap_or_default();
-        let get = |k: &str| config.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string);
+        let get = crate::setting;
         let (tx, rx) = channel();
         App {
             ctx: cc.egui_ctx.clone(),
@@ -348,7 +335,7 @@ impl App {
 
     fn save_config(&self) {
         let _ = std::fs::create_dir_all(data_dir());
-        let _ = std::fs::write(config_path(), format!(
+        let _ = std::fs::write(crate::config_path(), format!(
             "root={}\nsoundfont={}\ndownloads={}\nyoutube={}\ntemplate={}\n",
             self.root,
             self.soundfont,
@@ -897,20 +884,7 @@ impl App {
         if !self.code.contains('#') {
             return Some(self.code.clone());
         }
-        // without a library only the files count
-        let db = library::open(&data_dir().join("library.db")).or_else(|_| rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())).ok()?;
-        let root = Path::new(self.root.trim());
-        let exts: &[&str] = match kind {
-            Kind::Audio => &crate::media::AUDIO_EXTS,
-            Kind::Video => &crate::media::VIDEO_EXTS,
-            Kind::Midi => &["mid"],
-        };
-        let file = |code: &str, folder: &str, ext: &str| match dest {
-            Dest::Library => project::target(root, kind, folder, code, ext),
-            Dest::Files(dir) => dir.join(format!("{code}.{ext}")),
-        };
-        let free = |code: &str| !file(code, "Lyrics", "lyr").exists() && !exts.iter().any(|e| file(code, "Song", e).exists());
-        Some(crate::codes::Codes::new(&db, &self.code, &Default::default())?.next(free))
+        save::next_code(&self.code, Path::new(self.root.trim()), kind, dest)
     }
 
     /// Under the code field, while it holds a template: the code to be.
@@ -1092,100 +1066,20 @@ impl App {
             let Some(code) = self.code_of(kind, &dest) else { return self.fail(BAD_TEMPLATE) };
             self.template = std::mem::replace(&mut self.code, code);
         }
-        let root = PathBuf::from(self.root.trim());
-        let ext = input.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let song_ext = match kind {
-            Kind::Midi => "mid".to_string(),
-            Kind::Audio if self.separated || ext == "wav" => "mp3".to_string(),
-            // containers that cannot take an mp3 track move to mkv
-            Kind::Video if self.separated && !["mp4", "mkv", "mov", "avi", "mpg", "mpeg"].contains(&ext.as_str()) => "mkv".to_string(),
-            _ => ext.clone(),
-        };
-        let file = |folder: &str, ext: &str| match &dest {
-            Dest::Library => project::target(&root, kind, folder, &self.code, ext),
-            Dest::Files(dir) => dir.join(format!("{}.{ext}", self.code)),
-        };
-        let song = file("Song", &song_ext);
-        let vocal = file("Vocal", "mp3");
-        let (lyr_path, cur_path) = (file("Lyrics", "lyr"), file("Cursor", "cur"));
-        let same = |a: &Path, b: &Path| a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
-        let stems = self.stems.clone().filter(|_| self.separated);
-        let carried = self.stems.as_ref().filter(|_| !self.separated).map(|s| {
-            let ext = s.1.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            (s.1.clone(), file("Vocal", &ext))
-        });
-        // the three files of an export have no place for the vocal track
-        let library = matches!(dest, Dest::Library);
-        let carried = carried.filter(|(from, to)| library && !same(from, to));
-        let replaced: Vec<String> = [Some(&song).filter(|s| stems.is_some() || !same(&input, s)), stems.as_ref().filter(|_| library).map(|_| &vocal), carried.as_ref().map(|c| &c.1), Some(&lyr_path), Some(&cur_path)]
-            .into_iter()
-            .flatten()
-            .filter(|p| p.exists())
-            .map(|p| p.display().to_string())
-            .collect();
+        let job = Save::new(&input, kind, &self.code, Path::new(self.root.trim()), &dest, self.stems.as_ref(), self.separated);
+        let replaced = job.replaces();
         if !replaced.is_empty() && !overwrite {
             self.ask = Some((Ask::Save(dest), "เขียนทับไฟล์เดิม?", replaced.join("\n")));
             return;
         }
         self.player = None;
         self.save_config();
-        let overwritten = library && stems.is_some() && same(&input, &song);
-        let entry = library::Song {
-            kind: match kind {
-                Kind::Audio => "MP3",
-                Kind::Video => "VIDEO",
-                Kind::Midi => "NCN",
-            }
-            .into(),
-            code: self.code.clone(),
-            title: self.info.title.clone(),
-            artist: self.info.artist.clone(),
-            key: self.info.key.clone(),
-            path: song.to_string_lossy().into_owned(),
-        };
+        let library = matches!(dest, Dest::Library);
+        let overwritten = job.overwrites_input();
+        let info = self.info.clone();
         self.spawn(false, move |progress| {
-            progress("กำลังบันทึก", 0.5);
-            let mkdir = |p: &Path| std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| e.to_string());
-            let copy = |from: &Path, to: &Path| {
-                mkdir(to)?;
-                std::fs::copy(from, to).map(drop).map_err(|e| format!("{}: {e}", to.display()))
-            };
-            let write = |to: &Path, data: &[u8]| {
-                mkdir(to)?;
-                std::fs::write(to, data).map_err(|e| format!("{}: {e}", to.display()))
-            };
-            match (&stems, kind) {
-                (Some((inst, voc)), Kind::Video) => {
-                    mkdir(&song)?;
-                    // written beside and renamed: the source may be the target itself
-                    let part = song.with_extension(format!("part.{song_ext}"));
-                    audio::replace_audio(&input, inst, &part)?;
-                    std::fs::rename(&part, &song).map_err(|e| e.to_string())?;
-                    if library {
-                        copy(voc, &vocal)?;
-                    }
-                }
-                (Some((inst, voc)), _) => {
-                    copy(inst, &song)?;
-                    if library {
-                        copy(voc, &vocal)?;
-                    }
-                }
-                (None, _) if same(&input, &song) => {}
-                (None, Kind::Audio) if ext == "wav" => {
-                    mkdir(&song)?;
-                    audio::encode(&audio::decode(&input, 44100, 2)?, &song)?;
-                }
-                (None, _) => copy(&input, &song)?,
-            }
-            if let Some((from, to)) = &carried {
-                copy(from, to)?;
-            }
-            write(&lyr_path, &lyr)?;
-            write(&cur_path, &cur)?;
-            if library {
-                library::add(&data_dir().join("library.db"), &entry)?;
-            }
+            job.write(&info, &lyr, &cur, progress)?;
+            let Save { song, vocal, .. } = job;
             Ok(Box::new(move |app: &mut App| {
                 if overwritten {
                     (app.stems, app.separated) = (Some((song.clone(), vocal)), false);

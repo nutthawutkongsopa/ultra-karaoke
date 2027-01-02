@@ -83,19 +83,19 @@ struct App {
 }
 
 /// Everything an export needs, gathered before the job leaves the UI thread.
-struct Order {
-    song: Song,
-    vocals: bool,
-    back: Option<Background>,
-    soundfont: String,
-    engine: EngineCfg,
-    look: Look,
-    cut: Cut,
-    files: Option<(PathBuf, PathBuf)>,
-    out: PathBuf,
+pub struct Order {
+    pub song: Song,
+    pub vocals: bool,
+    pub back: Option<Background>,
+    pub soundfont: String,
+    pub engine: EngineCfg,
+    pub look: Look,
+    pub cut: Cut,
+    pub files: Option<(PathBuf, PathBuf)>,
+    pub out: PathBuf,
 }
 
-fn work_dir() -> PathBuf {
+pub fn work_dir() -> PathBuf {
     // on Linux /tmp is often kept in memory, and the recordings of a song are large
     let disk = Path::new("/var/tmp");
     let root = if cfg!(target_os = "linux") && disk.is_dir() { disk.to_path_buf() } else { std::env::temp_dir() };
@@ -135,7 +135,7 @@ fn cues_of(lyr: &Path, cur: &Path, midi: Option<&player::Midi>) -> Result<(ncn::
 }
 
 /// `[title, artist, key]` header and kind of a file picked by hand.
-fn picked_file(path: &Path, lyr: &Path) -> Result<Song, String> {
+pub fn picked_file(path: &Path, lyr: &Path) -> Result<Song, String> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let kind = if matches!(ext.as_str(), "mid" | "midi" | "kar") {
         "MIDI"
@@ -201,13 +201,13 @@ fn render_midi(midi: &[u8], mute: Option<u8>, soundfont: &str, cfg: EngineCfg, p
 }
 
 /// Lyrics of a song, and for a MIDI one its bytes and guide-melody channel.
-struct Loaded {
-    clip: Clip,
-    secs: Option<f64>,
-    midi: Option<(Vec<u8>, u8)>,
+pub struct Loaded {
+    pub clip: Clip,
+    pub secs: Option<f64>,
+    pub midi: Option<(Vec<u8>, u8)>,
 }
 
-fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, String> {
+pub fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, String> {
     let path = PathBuf::from(&song.path);
     let clip = |cues, beat| Clip { title: song.title.clone(), artist: song.artist.clone(), cues, beat };
     if library::is_media(song) {
@@ -237,7 +237,7 @@ fn load(song: &Song, files: Option<&(PathBuf, PathBuf)>) -> Result<Loaded, Strin
     Ok(Loaded { clip: clip(cues, beat), secs: Some(secs), midi: Some((bytes, vocal_ch)) })
 }
 
-fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
+pub fn export(order: Order, progress: Progress) -> Result<PathBuf, String> {
     let Order { song, vocals, back, soundfont, engine, look, cut, files, out } = order;
     let path = PathBuf::from(&song.path);
     let Loaded { clip, midi, .. } = load(&song, files.as_ref())?;
@@ -292,7 +292,7 @@ fn progress_text(title: &str, label: &str, done: f32, passed: f32) -> String {
 }
 
 /// What the system says about a file, in words that help.
-fn plain(error: &str) -> String {
+pub fn plain(error: &str) -> String {
     if let Some((ours, _)) = error.split_once("ก่อน): ") {
         return format!("{ours}ก่อน)"); // no ffmpeg
     }
@@ -323,7 +323,7 @@ fn clock(secs: f64) -> String {
 
 /// Seconds of "1:02.5" or "62.5".
 fn parse_clock(text: &str) -> Option<f64> {
-    text.trim().split(':').try_fold(0.0, |sum, part| Some(sum * 60.0 + part.parse::<f64>().ok()?))
+    crate::args::seconds(text)
 }
 
 fn time_box(secs: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::DragValue<'_> {
@@ -331,12 +331,17 @@ fn time_box(secs: &mut f64, range: std::ops::RangeInclusive<f64>) -> egui::DragV
 }
 
 /// Least seconds of a video.
-const SHORTEST: f64 = 1.0;
+pub const SHORTEST: f64 = 1.0;
 
 /// A good place to begin (or `end`) a part near `at`: a moment off the line sung then, and not into the one beside it.
 fn cut_near(clip: &Clip, at: f64, end: bool) -> f64 {
+    let sung = clip.cues.iter().filter(|c| c.start().is_finite()).find(|c| (c.start()..c.end()).contains(&at));
+    sung.map_or(at, |line| cut_beside(clip, line, end))
+}
+
+/// The same for a line.
+pub fn cut_beside(clip: &Clip, line: &Cue, end: bool) -> f64 {
     let lines = || clip.cues.iter().filter(|c| c.start().is_finite());
-    let Some(line) = lines().find(|c| (c.start()..c.end()).contains(&at)) else { return at };
     if end {
         let next = lines().map(Cue::start).filter(|&s| s >= line.end()).fold(f64::INFINITY, f64::min);
         (line.end() + 1.0).min(next)
@@ -344,6 +349,25 @@ fn cut_near(clip: &Clip, at: f64, end: bool) -> f64 {
         let before = lines().map(Cue::end).filter(|&e| e <= line.start()).fold(0.0, f64::max);
         (line.start() - 1.0).max(before)
     }
+}
+
+/// Index of the mixer profile the player would use for a song.
+pub fn usual_profile(db: &Connection, prefs: &Prefs, song: &Song) -> usize {
+    if prefs.synth_keep {
+        return prefs.engine.profile;
+    }
+    let name = prefs.profile_for(db, &song.path);
+    prefs.engine.profiles.iter().position(|p| p.name == name).unwrap_or(0)
+}
+
+/// The player's own SoundFont, else the one in a song folder.
+pub fn main_soundfont(db: &Connection) -> String {
+    let set = library::get_setting(db, "soundfont");
+    if !set.is_empty() {
+        return set;
+    }
+    let dirs = library::get_setting(db, "song_dirs");
+    dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default()
 }
 
 /// `listen::SECS` of the song's sound from a moment on, as the export would have it.
@@ -386,7 +410,7 @@ fn player_look(db: &Connection) -> Look {
 }
 
 /// What was last used here, else the player's settings.
-fn load_look(db: &Connection) -> Look {
+pub fn load_look(db: &Connection) -> Look {
     let saved = library::get_setting(db, "video_look2");
     let v: Vec<&str> = saved.split('\n').collect();
     let mut look = player_look(db);
@@ -426,11 +450,7 @@ impl App {
 
     /// The one the player would use.
     fn usual_profile(&self, song: &Song) -> usize {
-        if self.prefs.synth_keep {
-            return self.prefs.engine.profile;
-        }
-        let name = self.prefs.profile_for(&self.db, &song.path);
-        self.prefs.engine.profiles.iter().position(|p| p.name == name).unwrap_or(0)
+        usual_profile(&self.db, &self.prefs, song)
     }
 
     fn pick(&mut self, song: Song, files: Option<(PathBuf, PathBuf)>) {
@@ -746,15 +766,9 @@ impl App {
 
     /// The main SoundFont, and the mixer with the song's profile.
     fn sound_of(&self, song: &Song) -> (String, EngineCfg) {
-        // the player's own SoundFont, else the one in a song folder
-        let mut soundfont = library::get_setting(&self.db, "soundfont");
-        if soundfont.is_empty() {
-            let dirs = library::get_setting(&self.db, "song_dirs");
-            soundfont = dirs.lines().find_map(|d| library::root_soundfont(Path::new(d.trim()))).map(|p| p.display().to_string()).unwrap_or_default();
-        }
         let mut engine = self.prefs.engine.clone();
         engine.set_profile(self.profile_of(song));
-        (soundfont, engine)
+        (main_soundfont(&self.db), engine)
     }
 
     /// Start or stop hearing the song from the moment shown.

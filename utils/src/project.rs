@@ -62,6 +62,17 @@ pub fn words_of(text: &str) -> (Vec<String>, Vec<Word>) {
     (lines, words)
 }
 
+/// Aligned words of one line that nearly touch run into each other, as tapped ones do.
+pub fn join_near(words: &mut [Word]) {
+    for i in 1..words.len() {
+        let (line, start) = (words[i].line, words[i].start);
+        let p = &mut words[i - 1];
+        if p.end > start || (p.line == line && start - p.end < 0.3) {
+            p.end = start.max(p.start);
+        }
+    }
+}
+
 /// Keep the times of words that survived an edit of the text (longest common subsequence).
 pub fn carry_times(old: &[Word], new: &mut [Word]) {
     let (n, m) = (old.len(), new.len());
@@ -294,6 +305,7 @@ fn cur_unit(midi: Option<&Midi>, secs: f64) -> u16 {
     units.round().min(u16::MAX as f64) as u16
 }
 
+#[derive(Clone)]
 pub struct Info {
     pub title: String,
     pub artist: String,
