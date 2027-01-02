@@ -11,16 +11,12 @@ mod audio;
 mod browser;
 #[path = "../../src/codes.rs"]
 mod codes;
-#[path = "../../utils/src/backdrop.rs"]
-mod backdrop;
 #[path = "../../src/dbf.rs"]
 mod dbf;
 #[path = "../../src/emk.rs"]
 mod emk;
 #[path = "../../src/engine.rs"]
 mod engine;
-#[path = "../../src/forest.rs"]
-mod forest;
 #[path = "../../src/fx.rs"]
 mod fx;
 #[path = "../../src/genre.rs"]
@@ -54,6 +50,8 @@ mod module;
 mod raster;
 #[path = "../../src/rhythm.rs"]
 mod rhythm;
+#[path = "../../src/scene_pick.rs"]
+mod scene_pick;
 #[path = "../../src/scenes.rs"]
 mod scenes;
 #[path = "../../src/spectrum.rs"]
@@ -74,6 +72,8 @@ mod vst3_host;
 mod ytdlp;
 #[path = "../../src/zipfile.rs"]
 mod zipfile;
+
+use library::data_dir;
 
 fn main() -> eframe::Result {
     ui::run()

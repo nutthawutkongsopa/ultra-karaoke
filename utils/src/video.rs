@@ -1,8 +1,8 @@
 //! Export the timed lyrics as a karaoke video. The picture is laid out and drawn with the player's
 //! own lyric renderer, so it looks like the stage; ffmpeg lays it over the background and encodes.
 
-use crate::backdrop::{self, Scene};
 use crate::motion::Motion;
+use crate::scene_pick::{self, Picked, ScenePick};
 use crate::{page, scenes};
 use crate::lyrics::{self, Rendered, Renderer, Style};
 use std::collections::HashMap;
@@ -94,11 +94,8 @@ impl Default for Look {
 pub enum Background {
     /// The stage's own gradient.
     Gradient,
-    Motion(Scene),
-    /// One of the player's (`scenes::ALL`).
-    Player(&'static str),
-    /// A scene in a file (`module.rs`).
-    File(PathBuf),
+    /// As `scenes` has it: one of the repository, or a file.
+    Scene(String),
     Image(PathBuf),
     /// Animated pages, played in a random order over and over.
     Html(Vec<PathBuf>),
@@ -106,69 +103,61 @@ pub enum Background {
 }
 
 impl Background {
-    /// Used until something else is chosen: the song's own video, or lights that move.
+    /// Used until something else is chosen: the song's own video, or stage lights.
     pub fn usual(video: Option<PathBuf>) -> Self {
-        video.map_or(Background::Motion(Scene::Stage), Background::Video)
+        video.map_or(Background::Scene(":stage".into()), Background::Video)
     }
 }
 
-/// Radio buttons for the background; `None` = `Background::usual`.
-pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: bool) {
-    if has_video && ui.radio(choice.is_none(), "วิดีโอของเพลง").clicked() {
-        *choice = None;
-    }
-    ui.weak("ขยับตามเสียงเพลง");
-    let players = |ui: &mut egui::Ui, choice: &mut Option<Background>, hears: bool| {
-        for (path, name) in scenes::ALL.into_iter().filter(|s| scenes::hears(s.0) == hears) {
-            if ui.radio(*choice == Some(Background::Player(path)), name).clicked() {
-                *choice = Some(Background::Player(path));
-            }
-        }
+/// Radio buttons for the background; `None` = `Background::usual`. `scenes`: the window to choose an animation in.
+pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: bool, scenes: &mut Option<ScenePick>) {
+    let usual = Background::usual(None);
+    let shown = match choice {
+        None if has_video => None,
+        None => Some(&usual),
+        Some(c) => Some(&*c),
     };
-    ui.horizontal_wrapped(|ui| players(ui, choice, true));
-    ui.weak("เคลื่อนไหวช้าๆ");
+    let name = |p: &Path| crate::theme::file_name(&p.to_string_lossy()).to_string();
+    let text = match shown {
+        Some(Background::Image(p)) => name(p),
+        Some(Background::Scene(p)) => scenes::name(p).unwrap_or_else(|| name(Path::new(p))),
+        Some(Background::Html(files)) => match &files[..] {
+            [one] => name(one),
+            _ => format!("สุ่มวน {} ไฟล์: {}", files.len(), files.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")),
+        },
+        _ => String::new(),
+    };
+    let moving = matches!(shown, Some(Background::Scene(_) | Background::Html(_)));
+    let used = if let Some(Background::Scene(p)) = shown { p.clone() } else { String::new() };
+    let (gradient, image) = (shown == Some(&Background::Gradient), matches!(shown, Some(Background::Image(_))));
     ui.horizontal_wrapped(|ui| {
-        for (scene, name) in backdrop::SCENES {
-            let motion = Background::Motion(scene);
-            let on = choice.as_ref().map_or(!has_video && Background::usual(None) == motion, |c| *c == motion);
-            if ui.radio(on, name).clicked() {
-                *choice = Some(motion);
-            }
+        if has_video && ui.radio(choice.is_none(), "วิดีโอของเพลง").clicked() {
+            *choice = None;
         }
-        players(ui, choice, false);
-    });
-    ui.weak("อื่นๆ");
-    ui.horizontal_wrapped(|ui| {
-        if ui.radio(*choice == Some(Background::Gradient), "สีไล่ระดับ").clicked() {
+        if ui.radio(moving, "แอนิเมชัน…").clicked() {
+            *scenes = Some(ScenePick::default());
+        }
+        if ui.radio(gradient, "สีไล่ระดับ").clicked() {
             *choice = Some(Background::Gradient);
         }
-        if ui.radio(matches!(choice, Some(Background::Image(_))), "รูปภาพ…").clicked()
+        if ui.radio(image, "รูปภาพ…").clicked()
             && let Some(p) = rfd::FileDialog::new().add_filter("รูปภาพ", &["jpg", "jpeg", "png", "webp"]).pick_file()
         {
             *choice = Some(Background::Image(p));
         }
-        if ui.radio(matches!(choice, Some(Background::File(_))), "ไฟล์ฉาก…").on_hover_text("ฉากสำเร็จรูป .ukbg ที่ขยับตามเสียงเพลง ไม่ต้องมีเบราว์เซอร์ ส่งออกเร็วกว่า HTML").clicked()
-            && let Some(p) = rfd::FileDialog::new().add_filter("ไฟล์ฉาก", &["ukbg"]).pick_file()
-        {
-            *choice = Some(Background::File(p));
-        }
-        if ui.radio(matches!(choice, Some(Background::Html(_))), "HTML…").on_hover_text("หน้าเว็บแอนิเมชัน รวมถึงวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง เลือกได้หลายไฟล์ (Ctrl/Shift+คลิก) จะสุ่มสลับวนจนจบเพลง ต้องมี Chrome หรือ Edge ในเครื่อง").clicked()
-            && let Some(files) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_files()
-            && !files.is_empty()
-        {
-            *choice = Some(Background::Html(files));
-        }
     });
-    let name = |p: &Path| crate::theme::file_name(&p.to_string_lossy()).to_string();
-    match choice {
-        Some(Background::Image(p) | Background::File(p)) => _ = ui.weak(name(p)),
-        Some(Background::Html(files)) => {
-            ui.weak(match &files[..] {
-                [one] => name(one),
-                _ => format!("สุ่มวน {} ไฟล์: {}", files.len(), files.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")),
-            });
-        }
-        _ => {}
+    if !text.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text);
+            if moving && ui.button("เปลี่ยน…").clicked() {
+                *scenes = Some(ScenePick::default());
+            }
+        });
+    }
+    match scene_pick::dialog(ui.ctx(), scenes, &used, true) {
+        Some(Picked::Scene(p)) => *choice = Some(Background::Scene(p)),
+        Some(Picked::Html(files)) => *choice = Some(Background::Html(files)),
+        None => {}
     }
 }
 
@@ -396,9 +385,8 @@ impl Stage {
     fn logo(&mut self) -> Item {
         let (x, y) = if self.look.tall { ((TALL[0] as i32 - 400) / 2, 130) } else { (20, 20) };
         let image = self.cache.entry("logo".into()).or_insert_with(|| {
-            let (logo, _) = crate::forest::logo();
-            let [w, h] = logo.resolution();
-            Rc::new(still(w, h, logo.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect()))
+            let logo = image::load_from_memory(include_bytes!("../../assets/logo.webp")).expect("our own picture").into_rgba8();
+            Rc::new(still(logo.width() as usize, logo.height() as usize, logo.into_raw()))
         });
         Item { x, y, wipe: 0, alpha: 255, scale: 1.0, image: image.clone() }
     }
@@ -602,16 +590,17 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
     c.args(["-hide_banner", "-loglevel", "error", "-y"]);
     // the player's scenes are drawn here, under the words; ffmpeg gets one picture
     let scene = match background {
-        Background::Player(path) => Some(path.to_string()),
-        Background::File(p) => Some(p.to_string_lossy().into_owned()),
+        Background::Scene(path) => Some(path),
         _ => None,
     };
-    let mut moving = match &scene {
+    let mut moving = match scene {
         Some(path) => {
+            progress("กำลังเตรียมฉาก", 0.0);
+            let motion = Motion::new(path, size)?;
             progress("กำลังอ่านเสียงเพลง", 0.0);
             let mut levels = if scenes::hears(path) { page::levels_of(sound, FPS as usize)? } else { Vec::new() };
             levels.drain(..skipped.min(levels.len()));
-            Some((Motion::new(path, size)?, levels))
+            Some((motion, levels))
         }
         None => None,
     };
@@ -622,13 +611,7 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(path);
             "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,".to_string()
         }
-        Background::Motion(scene) => {
-            let path = work.join("backdrop.mkv");
-            backdrop::render(*scene, &path, FPS as usize, &|done| progress("กำลังสร้างพื้นหลัง", done))?;
-            c.args(["-stream_loop", "-1", "-i"]).arg(path);
-            format!("fps=30,scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,crop={w}:{h},")
-        }
-        Background::Player(_) | Background::File(_) => String::new(),
+        Background::Scene(_) => String::new(),
         Background::Image(p) => {
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(absolute(p)?);
             // cover the screen, dimmed like the stage so the words stay readable; not with `drawbox`, which
@@ -800,7 +783,9 @@ mod tests {
             assert!(out.metadata().unwrap().len() > 1000 && !out.with_extension("part.mp4").exists());
         };
         make(Background::Gradient, &out);
-        make(Background::Player(":visualizer"), &work.join("over-scene.mp4"));
+        let scene = work.join("example.ukbg");
+        std::fs::write(&scene, crate::module::EXAMPLE).unwrap();
+        make(Background::Scene(scene.to_str().unwrap().into()), &work.join("over-scene.mp4"));
         make(Background::Video(out.clone()), &work.join("over-video.mp4"));
         let picture = work.join("picture.png");
         image::RgbImage::from_pixel(64, 64, image::Rgb([200, 40, 40])).save(&picture).unwrap();
@@ -864,8 +849,7 @@ mod tests {
         let cues = vec![text("ลมหนาวพัดมาในคืนที่ดาวเต็มฟ้า", 5.0), text("ฉันยังรอเธออยู่ตรงนี้", 8.5), text("ให้เพลงนี้พาเธอกลับมา", 28.5)];
         let clip = Clip { title: "เพลงตัวอย่าง".into(), artist: "มะลิ".into(), beat: 0.5, cues };
         let html = std::env::var("UK_HTML").map(|v| std::env::split_paths(&v).collect::<Vec<_>>()).unwrap_or_default();
-        let mut all: Vec<_> = backdrop::SCENES.map(|(scene, _)| (format!("{scene:?}"), Background::Motion(scene))).into();
-        all.extend(scenes::ALL.map(|(path, _)| (path[1..].into(), Background::Player(path))));
+        let mut all: Vec<_> = scenes::all(&egui::Context::default()).into_iter().map(|s| (s.bg[1..].to_string(), Background::Scene(s.bg))).collect();
         if !html.is_empty() {
             all = vec![("Html".into(), Background::Html(html))];
         }

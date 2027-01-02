@@ -4,6 +4,7 @@
 use super::*;
 use crate::engine::sf_name;
 use crate::fx_ui::Action;
+use crate::scene_pick::{self, Picked, ScenePick};
 use crate::theme;
 use egui::RichText;
 
@@ -133,6 +134,8 @@ pub(super) struct Rows {
     pub(super) ask: bool,
     /// The SoundFont whose instruments are shown: file name and list lines (`None` = could not be read).
     pub(super) info: Option<(String, Option<Vec<Line>>)>,
+    /// Choosing an animation.
+    pub(super) scenes: Option<ScenePick>,
 }
 
 /// A line of the instrument list: a family's heading (with its number of sounds) or a sound.
@@ -432,6 +435,18 @@ impl App {
         });
         if r.inner || r.should_close() {
             self.rows.info = None;
+        }
+    }
+
+    /// The animations there are, over the settings window.
+    fn scenes_dialog(&mut self, ctx: &egui::Context) {
+        let used = self.prefs.bg_path.clone();
+        if let Some(chosen) = scene_pick::dialog(ctx, &mut self.rows.scenes, &used, false) {
+            self.prefs.bg_path = match chosen {
+                Picked::Scene(bg) => bg,
+                Picked::Html(files) => files[0].to_string_lossy().into_owned(),
+            };
+            self.bg = Default::default(); // once more, if it could not be downloaded
         }
     }
 
@@ -1069,7 +1084,7 @@ impl App {
             let shown = if p.is_empty() {
                 t("ไม่มี (ใช้สีไล่ระดับ)").to_string()
             } else if let Some(name) = crate::scenes::name(p) {
-                t(name).to_string()
+                name
             } else if Path::new(p).is_dir() {
                 format!("{} {}", t("สไลด์จากโฟลเดอร์"), theme::file_name(p))
             } else {
@@ -1083,26 +1098,8 @@ impl App {
             {
                 self.prefs.bg_path = f.to_string_lossy().into_owned();
             }
-            let menu = ui.menu_button(t("แอนิเมชัน"), |ui| {
-                for (path, name) in crate::scenes::ALL {
-                    if ui.button(t(name)).clicked() {
-                        self.prefs.bg_path = path.into();
-                    }
-                }
-                ui.separator();
-                if ui.button(t("เลือกไฟล์ HTML…")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_file()
-                {
-                    self.prefs.bg_path = f.to_string_lossy().into_owned();
-                }
-                if ui.button(t("เลือกไฟล์ฉาก…")).on_hover_text(t("ฉากสำเร็จรูป .ukbg ไฟล์เดียวใช้ได้ทุกเครื่อง ไม่ต้องมีเบราว์เซอร์")).clicked()
-                    && let Some(f) = rfd::FileDialog::new().add_filter("Ultra Karaoke", &["ukbg"]).pick_file()
-                {
-                    self.prefs.bg_path = f.to_string_lossy().into_owned();
-                }
-            });
-            if !ANDROID {
-                menu.response.on_hover_text(t("หน้าเว็บแอนิเมชัน หรือวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง"));
+            if ui.button(t("แอนิเมชัน…")).clicked() {
+                self.rows.scenes = Some(Default::default());
             }
             if ui.button(t("เลือกโฟลเดอร์ (สไลด์)…")).clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
@@ -1447,6 +1444,7 @@ impl App {
         if !open {
             self.close_settings();
         }
+        self.scenes_dialog(ctx);
         if self.settings_ask {
             let mut choice = None;
             egui::Modal::new(egui::Id::unique("settings-unsaved")).show(ctx, |ui| {

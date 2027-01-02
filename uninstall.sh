@@ -48,7 +48,7 @@ fi
 # program's own files go, and only with --purge.
 if [ -e "$APPDATA/library.db" ] || [ -d "$APPDATA/icons" ]; then
     if [ "$PURGE" = 1 ]; then
-        step "Removing settings in $APPDATA (library.db, icons)" rm -rf "$APPDATA/library.db" "$APPDATA/icons"
+        step "Removing settings in $APPDATA (library.db, icons, scenes)" rm -rf "$APPDATA/library.db" "$APPDATA/icons" "$APPDATA/scenes"
         rmdir "$APPDATA" 2>/dev/null || true
         step "Removing kept YouTube videos" rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/ultra-karaoke"
     else

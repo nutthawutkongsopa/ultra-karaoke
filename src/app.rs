@@ -22,7 +22,6 @@ use crate::engine::EngineCfg;
 use crate::player::{Midi, Next, Player};
 use crate::prefs::Prefs;
 use crate::rhythm::Rhythm;
-use crate::module::is_module;
 use crate::scenes::{self, Scene};
 use crate::{spectrum, wallpaper::{Heard, Wallpaper, is_html, page_of}};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -2181,7 +2180,7 @@ impl App {
             files.sort();
             self.bg = Bg { source: self.prefs.bg_path.clone(), files, ..Default::default() };
         }
-        if scenes::name(&self.prefs.bg_path).is_some() || is_module(Path::new(&self.prefs.bg_path)) {
+        if scenes::is_scene(&self.prefs.bg_path) {
             if self.bg.failed {
                 return false; // the song goes on, over the usual colors
             }
@@ -3128,7 +3127,7 @@ impl eframe::App for App {
         } else if egui::Popup::is_any_open(&ctx) && ctx.input(|i| i.key_pressed(Key::Escape)) {
             // Esc closes an open menu or list first, which they do themselves
         } else if self.show_settings {
-            if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && self.cache_save.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
+            if !self.settings_ask && !self.rows.ask && self.rows.info.is_none() && self.rows.scenes.is_none() && self.cache_save.is_none() && ctx.input(|i| i.key_pressed(Key::F12) || i.key_pressed(Key::Escape)) {
                 self.close_settings();
             }
         } else if self.manage.is_some() {

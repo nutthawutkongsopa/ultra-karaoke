@@ -12,7 +12,6 @@ mod icons;
 mod level;
 mod emk;
 mod engine;
-mod forest;
 mod fx;
 mod fx_ui;
 mod genre;
@@ -29,6 +28,7 @@ mod prefs;
 mod raster;
 mod remote;
 mod rhythm;
+mod scene_pick;
 mod scenes;
 mod film;
 mod share;
@@ -44,6 +44,8 @@ mod youtube;
 mod ytcache;
 mod ytdlp;
 mod zipfile;
+
+use library::data_dir;
 
 fn main() -> eframe::Result {
     if let Some(code) = cli::run(&std::env::args().skip(1).collect::<Vec<_>>()) {

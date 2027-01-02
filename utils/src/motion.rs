@@ -22,16 +22,13 @@ pub struct Motion {
 }
 
 impl Motion {
-    /// `path`: one of `scenes::ALL` or a file. Takes the time its pictures need to be read.
+    /// `path`: as `scenes` has it. Takes the time it needs to be downloaded and read.
     pub fn new(path: &str, size: Size) -> Result<Self, String> {
         let ctx = Context::default();
         // nothing but the one white pixel of the fonts' picture is used
         let mut images = HashMap::from([(TextureId::default(), Arc::new(ColorImage::filled([1, 1], Color32::WHITE)))]);
         let mut textures = Vec::new();
-        let mut scene = Scene::new(path, || {}).bare();
-        if let Some(e) = scene.failure() {
-            return Err(e.into());
-        }
+        let mut scene = Scene::new(path, || {});
         while !scene.ready(|name, img| {
             let img = Arc::new(img);
             let tex = ctx.load_texture(name, egui::ImageData::Color(img.clone()), Default::default());
@@ -39,6 +36,9 @@ impl Motion {
             textures.push(tex.clone());
             tex
         }) {
+            if let Some(e) = scene.failure() {
+                return Err(e.into());
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(Motion { ctx, scene, images, _textures: textures, frames: 0, size, picture: ColorImage::default() })
@@ -93,21 +93,20 @@ mod tests {
     #[test]
     fn scenes_as_pictures() {
         let file = std::env::temp_dir().join(format!("uk-scene-{}-{}.ukbg", std::process::id(), env!("CARGO_PKG_NAME")));
-        std::fs::write(&file, crate::module::RIBBONS).unwrap();
-        for path in crate::scenes::ALL.map(|s| s.0).into_iter().chain(file.to_str()) {
-            let [w, h] = WIDE;
-            let m = still(path, WIDE).unwrap();
-            let lit = m.pixels().iter().filter(|p| u32::from(p.r()) + u32::from(p.g()) + u32::from(p.b()) > 40).count();
-            assert!(m.resolution() == [w, h] && lit > w * h / 50, "{path}: {lit}");
-        }
-        std::fs::write(&file, "no scene").unwrap();
-        assert!(still(file.to_str().unwrap(), WIDE).is_err());
-        let _ = std::fs::remove_file(&file);
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, crate::module::EXAMPLE).unwrap();
+        let [w, h] = WIDE;
+        let m = still(path, WIDE).unwrap();
+        let lit = m.pixels().iter().filter(|p| u32::from(p.r()) + u32::from(p.g()) + u32::from(p.b()) > 40).count();
+        assert!(m.resolution() == [w, h] && lit > w * h / 50, "{lit}");
         // words cover the scene, and where there are none it shows
-        let mut m = Motion::new(":neon-grid", TALL).unwrap();
+        let mut m = Motion::new(path, TALL).unwrap();
         let mut words = vec![0; TALL[0] * TALL[1] * 4];
         words[..8].copy_from_slice(&[255, 255, 255, 255, 10, 20, 30, 0]);
         let px = m.frame(&[0.0; 128], &words).unwrap();
         assert!(px[..4] == [255; 4] && px[4..8] != [10, 20, 30, 255] && px[7] == 255, "{:?}", &px[..8]);
+        std::fs::write(&file, "no scene").unwrap();
+        assert!(still(path, WIDE).is_err());
+        let _ = std::fs::remove_file(&file);
     }
 }

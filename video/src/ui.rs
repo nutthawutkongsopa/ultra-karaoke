@@ -2,10 +2,11 @@
 
 use crate::library::{self, Mode, Song};
 use crate::prefs::Prefs;
+use crate::scene_pick::ScenePick;
 use crate::video::{self, Background, Clip, Cue, Cut, Look, Progress, Size, Stage};
 use crate::engine::EngineCfg;
 use crate::listen::{self, Listening};
-use crate::{audio, backdrop, emk, media, motion, ncn, page, player, theme, vst};
+use crate::{audio, emk, media, motion, ncn, page, player, theme, vst};
 use rusqlite::Connection;
 use rustysynth::SoundFont;
 use std::ops::Range;
@@ -67,10 +68,12 @@ struct App {
     profile: Option<String>,
     /// `None` = the usual one for the song.
     back: Option<Background>,
+    /// Choosing an animation.
+    scenes: Option<ScenePick>,
     /// The preview picture and what it was drawn from.
     shot: Option<(f64, Look, f64, bool, egui::TextureHandle)>,
     /// The preview's background, and what and which second it shows.
-    background: Option<(Background, f64, egui::TextureHandle)>,
+    background: Option<(Background, egui::TextureHandle)>,
     /// First HTML page chosen, being drawn by the browser for the preview.
     still: Option<(Background, Receiver<Result<egui::ColorImage, String>>)>,
     job: Option<Job>,
@@ -271,8 +274,7 @@ fn still(back: &Background, size: Size) -> Result<egui::ColorImage, String> {
             let picture = page::still(&files[0], &work_dir(), size)?;
             Ok(covering(image::load_from_memory(&picture).map_err(|e| e.to_string())?, 100, size))
         }
-        Background::Player(path) => motion::still(path, size),
-        Background::File(p) => motion::still(&p.to_string_lossy(), size),
+        Background::Scene(path) => motion::still(path, size),
         _ => Err(String::new()),
     }
 }
@@ -413,7 +415,7 @@ impl App {
         let songs = library::search(&db, "", Mode::All, LIMIT);
         let prefs = Prefs::load(&db);
         let (fade, credit) = (library::get_setting(&db, "video_fade") != "0", library::get_setting(&db, "video_credit") == "1");
-        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, total: 0.0, part: None, fade, credit, card_at: None, listening: None, stage, look, families, vocals: false, prefs, profile: None, back: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
+        App { db, query: String::new(), mode: Mode::All, songs, picked: None, files: None, clip: None, at: 0.0, total: 0.0, part: None, fade, credit, card_at: None, listening: None, stage, look, families, vocals: false, prefs, profile: None, back: None, scenes: None, shot: None, background: None, still: None, job: None, status: (String::new(), false), done: None }
     }
 
     /// Index of the mixer profile the picked song is exported with.
@@ -525,12 +527,10 @@ impl App {
         let own_video = kind == "VIDEO" && self.back.is_none();
         // the song's own video is not shown here
         let back = if own_video { Background::Gradient } else { self.back.clone().unwrap_or_else(|| Background::usual(None)) };
-        let moment = if matches!(back, Background::Motion(_)) { self.at } else { 0.0 };
-        if self.background.as_ref().is_none_or(|b| b.0 != back || b.1 != moment) {
+        if self.background.as_ref().is_none_or(|b| b.0 != back) {
             let picture = match &back {
-                Background::Motion(scene) => Some(egui::ColorImage::from_rgb([backdrop::W, backdrop::H], &backdrop::rgb8(*scene, moment))),
                 Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57, size)),
-                Background::Html(_) | Background::Player(_) | Background::File(_) => {
+                Background::Html(_) | Background::Scene(_) => {
                     let (tx, rx) = channel();
                     let (wanted, ctx) = (back.clone(), ui.ctx().clone());
                     self.still = Some((back.clone(), rx));
@@ -546,7 +546,7 @@ impl App {
                 let rgb: Vec<u8> = (0..90).flat_map(|y| video::gradient(y, 90).repeat(160)).collect();
                 egui::ColorImage::from_rgb([160, 90], &rgb)
             });
-            self.background = Some((back, moment, ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
+            self.background = Some((back, ui.ctx().load_texture("background", picture, egui::TextureOptions::LINEAR)));
         }
         let pages = match &self.back {
             Some(Background::Html(files)) => files.as_slice(),
@@ -580,7 +580,7 @@ impl App {
             self.shot = Some((self.at, self.look.clone(), until, card, ui.ctx().load_texture("frame", picture, egui::TextureOptions::LINEAR)));
         }
         let painter = ui.painter_at(rect);
-        for texture in [self.background.as_ref().map(|b| &b.2), self.shot.as_ref().map(|s| &s.4)].into_iter().flatten() {
+        for texture in [self.background.as_ref().map(|b| &b.1), self.shot.as_ref().map(|s| &s.4)].into_iter().flatten() {
             // the middle of a picture that is wider than the video
             let part = egui::Vec2::new((shape / texture.aspect_ratio()).min(1.0), 1.0);
             painter.image(texture.id(), rect, egui::Rect::from_center_size(egui::Pos2::new(0.5, 0.5), part), egui::Color32::WHITE);
@@ -591,7 +591,7 @@ impl App {
 
         if self.still.is_some() {
             ui.weak("กำลังวาดตัวอย่างพื้นหลัง…");
-        } else if matches!(self.back, Some(Background::Player(_) | Background::File(_))) {
+        } else if !own_video && matches!(self.background, Some((Background::Scene(_), _))) {
             ui.weak("ตัวอย่างแสดงภาพนิ่ง วิดีโอจริงจะเคลื่อนไหว");
         } else if !pages.is_empty() {
             ui.weak("ตัวอย่างแสดงภาพนิ่งของไฟล์แรก วิดีโอจริงจะเคลื่อนไหวและสุ่มสลับทุกไฟล์");
@@ -891,7 +891,7 @@ impl App {
         theme::section(ui, "เปิดและปิดท้าย");
         self.ends_panel(ui);
         theme::section(ui, "พื้นหลัง");
-        video::choose(ui, &mut self.back, song.kind == "VIDEO");
+        video::choose(ui, &mut self.back, song.kind == "VIDEO", &mut self.scenes);
         theme::section(ui, "เนื้อร้อง");
         self.look_panel(ui);
     }

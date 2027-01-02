@@ -93,6 +93,8 @@ struct Export {
     vocals: bool,
     /// Behind the lyrics; `None` = the usual one for the song.
     back: Option<video::Background>,
+    /// Choosing an animation.
+    scenes: Option<crate::scene_pick::ScenePick>,
 }
 
 /// The "open from the library" window.
@@ -1499,7 +1501,7 @@ impl App {
                 ui.colored_label(theme::GOLD, "ยังไม่ได้แยกเสียงร้อง วิดีโอจะใช้เสียงต้นฉบับ");
             }
             ui.label("พื้นหลัง");
-            video::choose(ui, &mut choice.back, kind == Kind::Video);
+            video::choose(ui, &mut choice.back, kind == Kind::Video, &mut choice.scenes);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 go = ui.add(egui::Button::new("เลือกที่บันทึกและส่งออก…").fill(theme::ACCENT)).clicked();
@@ -1588,7 +1590,7 @@ impl App {
                         }
                         ui.menu_button("ส่งออก", |ui| {
                             if ui.button("วิดีโอ…").clicked() {
-                                self.export = Some(Export { vocals: false, back: None });
+                                self.export = Some(Export { vocals: false, back: None, scenes: None });
                             }
                             if ui.button("3 ไฟล์ (เพลง .lyr .cur)…").clicked()
                                 && let Some(dir) = rfd::FileDialog::new().pick_folder()

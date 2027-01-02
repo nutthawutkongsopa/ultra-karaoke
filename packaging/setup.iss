@@ -269,6 +269,7 @@ begin
     { the folder can also hold the user's own Songs, SoundFont and PlayLists }
     DeleteFile(Data + '\library.db');
     DelTree(Data + '\icons', True, True, True);
+    DelTree(Data + '\scenes', True, True, True);
     RemoveDir(Data);
     DelTree(ExpandConstant('{localappdata}\ultra-karaoke\youtube'), True, True, True);
     RemoveDir(ExpandConstant('{localappdata}\ultra-karaoke'));

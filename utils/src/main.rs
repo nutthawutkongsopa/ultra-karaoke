@@ -4,9 +4,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod align;
 mod audio;
-// their previews are only in Ultra Karaoke Video
-#[allow(dead_code)]
-mod backdrop;
 #[path = "../../src/browser.rs"]
 #[allow(dead_code)]
 mod browser;
@@ -16,8 +13,6 @@ mod cut;
 #[path = "../../src/emk.rs"]
 #[allow(dead_code)]
 mod emk;
-#[path = "../../src/forest.rs"]
-mod forest;
 #[path = "../../src/i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
@@ -43,6 +38,8 @@ mod project;
 mod module;
 #[path = "../../src/raster.rs"]
 mod raster;
+#[path = "../../src/scene_pick.rs"]
+mod scene_pick;
 #[path = "../../src/scenes.rs"]
 #[allow(dead_code)]
 mod scenes;
