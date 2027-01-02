@@ -1,0 +1,19 @@
+[package]
+name = "ribbons"
+version = "0.1.0"
+license = "MIT"
+description = "Background for Ultra Karaoke: ribbons of light that swell with the music"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# on its own, not a member of the app's
+[workspace]

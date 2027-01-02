@@ -1095,6 +1095,11 @@ impl App {
                 {
                     self.prefs.bg_path = f.to_string_lossy().into_owned();
                 }
+                if ui.button(t("เลือกไฟล์ฉาก…")).on_hover_text(t("ฉากสำเร็จรูป .ukbg ไฟล์เดียวใช้ได้ทุกเครื่อง ไม่ต้องมีเบราว์เซอร์")).clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("Ultra Karaoke", &["ukbg"]).pick_file()
+                {
+                    self.prefs.bg_path = f.to_string_lossy().into_owned();
+                }
             });
             if !ANDROID {
                 menu.response.on_hover_text(t("หน้าเว็บแอนิเมชัน หรือวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง ต้องมี Google Chrome, Chromium หรือ Microsoft Edge ในเครื่อง"));

@@ -27,6 +27,7 @@ serde_json = "1.0.157"
 ureq = "3.6.0"
 egui_extras = { version = "0.38", default-features = false }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38.1", features = ["glow"] } # for theme::run_native
@@ -54,3 +55,13 @@ memmap2 = "0.9"
 
 [workspace]
 members = ["utils", "video"]
+
+# a debug build of the interpreter takes seconds for each picture of a scene
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3

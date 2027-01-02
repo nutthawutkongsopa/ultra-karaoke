@@ -27,6 +27,7 @@ mod mixer_ui;
 mod ncn;
 mod package;
 mod player;
+mod module;
 mod prefs;
 mod raster;
 mod remote;

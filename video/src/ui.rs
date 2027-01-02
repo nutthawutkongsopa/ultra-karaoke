@@ -271,7 +271,8 @@ fn still(back: &Background, size: Size) -> Result<egui::ColorImage, String> {
             let picture = page::still(&files[0], &work_dir(), size)?;
             Ok(covering(image::load_from_memory(&picture).map_err(|e| e.to_string())?, 100, size))
         }
-        Background::Player(path) => Ok(motion::still(path, size)),
+        Background::Player(path) => motion::still(path, size),
+        Background::File(p) => motion::still(&p.to_string_lossy(), size),
         _ => Err(String::new()),
     }
 }
@@ -529,7 +530,7 @@ impl App {
             let picture = match &back {
                 Background::Motion(scene) => Some(egui::ColorImage::from_rgb([backdrop::W, backdrop::H], &backdrop::rgb8(*scene, moment))),
                 Background::Image(p) => image::open(p).ok().map(|i| covering(i, 57, size)),
-                Background::Html(_) | Background::Player(_) => {
+                Background::Html(_) | Background::Player(_) | Background::File(_) => {
                     let (tx, rx) = channel();
                     let (wanted, ctx) = (back.clone(), ui.ctx().clone());
                     self.still = Some((back.clone(), rx));
@@ -590,7 +591,7 @@ impl App {
 
         if self.still.is_some() {
             ui.weak("กำลังวาดตัวอย่างพื้นหลัง…");
-        } else if matches!(self.back, Some(Background::Player(_))) {
+        } else if matches!(self.back, Some(Background::Player(_) | Background::File(_))) {
             ui.weak("ตัวอย่างแสดงภาพนิ่ง วิดีโอจริงจะเคลื่อนไหว");
         } else if !pages.is_empty() {
             ui.weak("ตัวอย่างแสดงภาพนิ่งของไฟล์แรก วิดีโอจริงจะเคลื่อนไหวและสุ่มสลับทุกไฟล์");

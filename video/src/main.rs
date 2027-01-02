@@ -48,6 +48,8 @@ mod page;
 mod player;
 #[path = "../../src/prefs.rs"]
 mod prefs;
+#[path = "../../src/module.rs"]
+mod module;
 #[path = "../../src/raster.rs"]
 mod raster;
 #[path = "../../src/rhythm.rs"]

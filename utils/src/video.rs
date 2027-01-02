@@ -97,6 +97,8 @@ pub enum Background {
     Motion(Scene),
     /// One of the player's (`scenes::ALL`).
     Player(&'static str),
+    /// A scene in a file (`module.rs`).
+    File(PathBuf),
     Image(PathBuf),
     /// Animated pages, played in a random order over and over.
     Html(Vec<PathBuf>),
@@ -145,6 +147,11 @@ pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: boo
         {
             *choice = Some(Background::Image(p));
         }
+        if ui.radio(matches!(choice, Some(Background::File(_))), "ไฟล์ฉาก…").on_hover_text("ฉากสำเร็จรูป .ukbg ที่ขยับตามเสียงเพลง ไม่ต้องมีเบราว์เซอร์ ส่งออกเร็วกว่า HTML").clicked()
+            && let Some(p) = rfd::FileDialog::new().add_filter("ไฟล์ฉาก", &["ukbg"]).pick_file()
+        {
+            *choice = Some(Background::File(p));
+        }
         if ui.radio(matches!(choice, Some(Background::Html(_))), "HTML…").on_hover_text("หน้าเว็บแอนิเมชัน รวมถึงวอลเปเปอร์ชนิดเว็บของ Wallpaper Engine ที่ขยับตามเสียงเพลง เลือกได้หลายไฟล์ (Ctrl/Shift+คลิก) จะสุ่มสลับวนจนจบเพลง ต้องมี Chrome หรือ Edge ในเครื่อง").clicked()
             && let Some(files) = rfd::FileDialog::new().add_filter("HTML", &["html", "htm"]).pick_files()
             && !files.is_empty()
@@ -154,7 +161,7 @@ pub fn choose(ui: &mut egui::Ui, choice: &mut Option<Background>, has_video: boo
     });
     let name = |p: &Path| crate::theme::file_name(&p.to_string_lossy()).to_string();
     match choice {
-        Some(Background::Image(p)) => _ = ui.weak(name(p)),
+        Some(Background::Image(p) | Background::File(p)) => _ = ui.weak(name(p)),
         Some(Background::Html(files)) => {
             ui.weak(match &files[..] {
                 [one] => name(one),
@@ -580,14 +587,19 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
     let mut c = Command::new("ffmpeg");
     c.args(["-hide_banner", "-loglevel", "error", "-y"]);
     // the player's scenes are drawn here, under the words; ffmpeg gets one picture
-    let mut moving = match background {
-        Background::Player(path) => {
+    let scene = match background {
+        Background::Player(path) => Some(path.to_string()),
+        Background::File(p) => Some(p.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let mut moving = match &scene {
+        Some(path) => {
             progress("กำลังอ่านเสียงเพลง", 0.0);
             let mut levels = if scenes::hears(path) { page::levels_of(sound, FPS as usize)? } else { Vec::new() };
             levels.drain(..skipped.min(levels.len()));
-            Some((Motion::new(path, size), levels))
+            Some((Motion::new(path, size)?, levels))
         }
-        _ => None,
+        None => None,
     };
     let fit = match background {
         Background::Gradient => {
@@ -602,7 +614,7 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             c.args(["-stream_loop", "-1", "-i"]).arg(path);
             format!("fps=30,scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,crop={w}:{h},")
         }
-        Background::Player(_) => String::new(),
+        Background::Player(_) | Background::File(_) => String::new(),
         Background::Image(p) => {
             c.args(["-loop", "1", "-framerate", "30", "-i"]).arg(absolute(p)?);
             // cover the screen, dimmed like the stage so the words stay readable; not with `drawbox`, which
@@ -679,7 +691,7 @@ pub fn export(stage: &mut Stage, clip: &Clip, background: &Background, sound: &[
             drawn = state;
         }
         let sent = match &mut moving {
-            Some((motion, levels)) => stdin.write_all(motion.frame(levels.get(n).unwrap_or(&[0.0; 128]), &picture)),
+            Some((motion, levels)) => stdin.write_all(motion.frame(levels.get(n).unwrap_or(&[0.0; 128]), &picture)?),
             None => stdin.write_all(&picture),
         };
         if sent.is_err() {

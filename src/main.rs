@@ -24,6 +24,7 @@ mod media;
 mod ncn;
 mod package;
 mod player;
+mod module;
 mod prefs;
 mod raster;
 mod remote;

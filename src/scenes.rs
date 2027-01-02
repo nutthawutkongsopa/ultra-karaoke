@@ -2,10 +2,12 @@
 //! `assets/backgrounds` once more, drawn in units of 1/720 of the stage's height, as wide as it is.
 
 use crate::forest::{DISC, Forest, GLOW, Random, light, logo, mix, shade, sprites};
+use crate::module::{Module, is_module};
 use crate::spectrum::Levels;
 use egui::epaint::{Vertex, WHITE_UV};
 use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureId, pos2, vec2};
 use std::f32::consts::{PI, TAU};
+use std::path::Path;
 
 /// What `bg_path` says for each, and its name.
 pub const ALL: [(&str, &str); 5] = [
@@ -24,7 +26,7 @@ pub fn name(bg_path: &str) -> Option<&'static str> {
 /// Whether it moves with the music; the others go their own way.
 #[allow(dead_code)] // only the video export asks
 pub fn hears(bg_path: &str) -> bool {
-    matches!(bg_path, ":moonlit-forest" | ":visualizer")
+    matches!(bg_path, ":moonlit-forest" | ":visualizer") || is_module(Path::new(bg_path))
 }
 
 const H: f32 = 720.0;
@@ -45,6 +47,8 @@ enum Kind {
     Fireflies { hills: [f32; 3], flies: Vec<Fly> },
     Neon,
     Plasma { hue: f32, from: f32 },
+    /// From a file, or why not.
+    File(Result<Box<Module>, String>),
 }
 
 struct Dust {
@@ -182,7 +186,7 @@ impl Canvas<'_> {
 }
 
 impl Scene {
-    /// `news`: there is something to draw now. An unknown `bg_path` is the forest.
+    /// `bg_path`: one of `ALL`, or a file. `news`: there is something to draw now. An unknown `bg_path` is the forest.
     pub fn new(bg_path: &str, news: impl FnOnce() + Send + 'static) -> Self {
         let mut r = Random::new();
         let kind = match bg_path {
@@ -200,15 +204,27 @@ impl Scene {
             },
             ":neon-grid" => Kind::Neon,
             ":plasma" => Kind::Plasma { hue: r.any(0.0, TAU), from: r.any(0.0, 100.0) },
+            file if is_module(Path::new(file)) => Kind::File(Module::open(Path::new(file), r.any(1.0, 1e6) as u32).map(Box::new)),
             _ => Kind::Forest(Box::new(Forest::new(news))),
         };
         Scene { kind, sprites: None, logo: None, start: None, last: 0.0 }
+    }
+
+    /// Why there will never be anything to draw.
+    pub fn failure(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::File(Err(e)) => Some(e),
+            _ => None,
+        }
     }
 
     /// Whether there is something to draw. `texture` makes one.
     pub fn ready(&mut self, mut texture: impl FnMut(&str, ColorImage) -> TextureHandle) -> bool {
         if let Kind::Forest(f) = &mut self.kind {
             return f.ready(texture);
+        }
+        if let Kind::File(m) = &self.kind {
+            return m.is_ok();
         }
         if self.logo.is_none() {
             let (img, at) = logo();
@@ -222,6 +238,20 @@ impl Scene {
         if let Kind::Forest(f) = &mut self.kind {
             return f.draw(painter, rect, heard, now);
         }
+        if let Kind::File(file) = &mut self.kind {
+            let Ok(m) = file else { return };
+            if rect.width() < 1.0 || rect.height() < 1.0 {
+                return;
+            }
+            let dt = ((now - self.last) as f32).clamp(0.0, 0.1);
+            self.last = now;
+            let t = (now - *self.start.get_or_insert(now)) as f32;
+            match m.draw(rect, painter.pixels_per_point(), heard, t, dt) {
+                Ok(mesh) => _ = painter.with_clip_rect(painter.clip_rect().intersect(rect)).add(Shape::mesh(mesh)),
+                Err(e) => *file = Err(e),
+            }
+            return;
+        }
         let (Some(lights), Some((logo, at))) = (&self.sprites, &self.logo) else { return };
         if rect.width() < 1.0 || rect.height() < 1.0 {
             return;
@@ -234,7 +264,7 @@ impl Scene {
         let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
         let mut c = Canvas { painter: &painter, rect, unit, soft: 0.5 / painter.pixels_per_point() / unit, mesh: Mesh::default() };
         match &mut self.kind {
-            Kind::Forest(_) => {}
+            Kind::Forest(_) | Kind::File(_) => {}
             Kind::Bars { level, bass, hue, dust } => {
                 hear(level, bass, heard, dt);
                 bars(&mut c, lights, level, *bass, *hue + t * 4.0, dust, dt);

@@ -39,6 +39,8 @@ mod ncn;
 mod page;
 mod prepare;
 mod project;
+#[path = "../../src/module.rs"]
+mod module;
 #[path = "../../src/raster.rs"]
 mod raster;
 #[path = "../../src/scenes.rs"]

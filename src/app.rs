@@ -22,6 +22,7 @@ use crate::engine::EngineCfg;
 use crate::player::{Midi, Next, Player};
 use crate::prefs::Prefs;
 use crate::rhythm::Rhythm;
+use crate::module::is_module;
 use crate::scenes::{self, Scene};
 use crate::{spectrum, wallpaper::{Heard, Wallpaper, is_html, page_of}};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -118,6 +119,8 @@ struct Bg {
     shown: Option<(PathBuf, TextureHandle)>,
     live: Option<Live>,
     scene: Option<Scene>,
+    /// Its file is no good, which has been said.
+    failed: bool,
     sound: Option<Sound>,
 }
 
@@ -2178,14 +2181,24 @@ impl App {
             files.sort();
             self.bg = Bg { source: self.prefs.bg_path.clone(), files, ..Default::default() };
         }
-        if scenes::name(&self.prefs.bg_path).is_some() {
+        if scenes::name(&self.prefs.bg_path).is_some() || is_module(Path::new(&self.prefs.bg_path)) {
+            if self.bg.failed {
+                return false; // the song goes on, over the usual colors
+            }
             let levels = self.hear();
             let c = ctx.clone();
             let scene = self.bg.scene.get_or_insert_with(|| Scene::new(&self.prefs.bg_path, move || c.request_repaint()));
-            if !scene.ready(|name, img| self.share.texture(ctx, name.into(), img)) {
+            let ready = scene.ready(|name, img| self.share.texture(ctx, name.into(), img));
+            if ready {
+                scene.draw(painter, rect, &levels, now);
+            }
+            if let Some(e) = scene.failure().map(String::from) {
+                self.bg.failed = true;
+                self.toast(now, e);
+            }
+            if !ready || self.bg.failed {
                 return false;
             }
-            scene.draw(painter, rect, &levels, now);
             ctx.request_repaint_after(crate::wallpaper::STEP);
             return true;
         }
