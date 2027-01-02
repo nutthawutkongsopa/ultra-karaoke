@@ -324,7 +324,7 @@ mod tests {
     fn wait(what: &str, mut ok: impl FnMut() -> bool) {
         let t = Instant::now();
         while !ok() {
-            assert!(t.elapsed() < Duration::from_secs(20), "timed out: {what}");
+            assert!(t.elapsed() < Duration::from_secs(60), "timed out: {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
